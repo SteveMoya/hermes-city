@@ -1,6 +1,6 @@
 // Protocolo en vivo de agents.city (docs/IMPLEMENTATION.md §5).
 // Compartido por el Worker (worker/) y el frontend (src/): un único sitio para los mensajes.
-import type { AgentState, BuildingMetrics, ServerState, World } from "./types";
+import type { AgentState, BuildingMetrics, ConnectorInfo, ServerState, World } from "./types";
 
 export const ALERT_SEVERITIES = ["info", "warning", "critical"] as const;
 export type AlertSeverity = (typeof ALERT_SEVERITIES)[number];
@@ -72,6 +72,14 @@ export interface WorldChangedMessage {
   at: string;
 }
 
+/** Cambio de estado del connector de un edificio (alta, heartbeat, caída, revocación). */
+export interface ConnectorStatusMessage {
+  type: "connector.status";
+  buildingId: string;
+  connector: ConnectorInfo | null;
+  at: string;
+}
+
 export interface PongMessage {
   type: "pong";
   at: string;
@@ -85,6 +93,7 @@ export type ServerMessage =
   | AlertCreatedMessage
   | AlertResolvedMessage
   | WorldChangedMessage
+  | ConnectorStatusMessage
   | PongMessage;
 
 // --- Mensajes del cliente: solo ping. El resto de acciones van por REST. ---
@@ -109,6 +118,74 @@ export interface MetricsEvent {
   buildingId: string;
   metrics: BuildingMetrics; // measuredAt obligatorio
 }
+
+// --- Connectors (Fase 3, docs/IMPLEMENTATION.md §7) — REST con sesión de Access ---
+
+/** POST /api/connectors/token { buildingId } → token de un solo uso, válido 10 min. */
+export interface ConnectorTokenRequest {
+  buildingId: string;
+}
+export interface ConnectorTokenResponse {
+  token: string; // se muestra una sola vez; en D1 solo queda su hash
+  expiresAt: string;
+  /** Comando listo para copiar en el servidor (sin secretos aparte del token de un uso). */
+  installCommand: string;
+}
+
+/** PATCH /api/buildings/:id/terminal { enabled } → habilita/deshabilita la terminal PTY completa. */
+export interface TerminalToggleRequest {
+  enabled: boolean;
+}
+
+/** GET /api/audit?buildingId=…&limit=… → registro de auditoría (más reciente primero). */
+export interface AuditEntry {
+  id: string;
+  buildingId: string;
+  sessionId: string | null;
+  actor: string; // email de Access, o "dev" en local
+  kind: "terminal.open" | "terminal.close" | "command" | "connector.register" | "connector.revoke" | "terminal.toggle";
+  mode: TerminalMode | null;
+  /** Comando o línea enviada (descifrado al servirse; en D1 se guarda cifrado con AES-GCM). */
+  detail: string | null;
+  createdAt: string;
+}
+
+// --- Terminal web (WebSocket /ws/terminal?buildingId=…, con sesión de Access) ---
+
+/**
+ * readonly: solo comandos de la allowlist, ejecutados sin PTY (por defecto).
+ * pty: terminal completa; exige terminalEnabled en el edificio y confirmación explícita por sesión.
+ */
+export const TERMINAL_MODES = ["readonly", "pty"] as const;
+export type TerminalMode = (typeof TERMINAL_MODES)[number];
+
+/** Comandos permitidos en modo solo lectura (el connector y el Worker los validan los dos). */
+export const READONLY_COMMANDS = [
+  "uptime",
+  "df -h",
+  "free -m",
+  "uname -a",
+  "ps aux --sort=-%cpu | head -n 15",
+  "docker ps",
+  "docker stats --no-stream",
+  "systemctl --failed",
+  "journalctl -n 50 --no-pager",
+  "hermes status",
+] as const;
+export type ReadonlyCommand = (typeof READONLY_COMMANDS)[number];
+
+export type TerminalClientMessage =
+  | { type: "term.open"; mode: TerminalMode; cols: number; rows: number; confirm?: boolean }
+  | { type: "term.exec"; command: string } // solo modo readonly
+  | { type: "term.input"; b64: string } // solo modo pty
+  | { type: "term.resize"; cols: number; rows: number }
+  | { type: "term.close" };
+
+export type TerminalServerMessage =
+  | { type: "term.ready"; sessionId: string; mode: TerminalMode; allowlist: readonly string[]; idleTimeoutSec: number }
+  | { type: "term.output"; b64: string }
+  | { type: "term.exit"; code: number | null; reason: string }
+  | { type: "term.error"; message: string };
 
 /** Fuente de datos del frontend: el mismo componente sirve para el demo y para la API. */
 export type WorldSourceKind = "demo" | "api";

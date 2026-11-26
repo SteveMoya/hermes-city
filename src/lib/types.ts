@@ -58,7 +58,11 @@ export interface Agent {
   sprite: SpriteRef;
   tokensToday: number;
   lastSeenAt: string; // ISO 8601
+  /** Origen del agente: demo, creado a mano o descubierto por el connector en Hermes. */
+  source?: AgentSource;
 }
+
+export type AgentSource = "demo" | "manual" | "hermes";
 
 export interface Floor {
   id: string;
@@ -90,6 +94,22 @@ export interface Building {
   /** null = sin telemetría: se muestra así, nunca un número inventado. */
   metrics: BuildingMetrics | null;
   floors: Floor[];
+  /** Connector instalado en el servidor (Fase 3). Ausente o null = sin connector. */
+  connector?: ConnectorInfo | null;
+}
+
+export const CONNECTOR_STATUSES = ["pending", "online", "offline", "revoked"] as const;
+export type ConnectorStatus = (typeof CONNECTOR_STATUSES)[number];
+
+/** Estado público del connector de un edificio (nunca incluye secretos ni hashes). */
+export interface ConnectorInfo {
+  id: string;
+  status: ConnectorStatus;
+  version: string | null;
+  hostname: string | null;
+  lastHeartbeatAt: string | null; // ISO 8601
+  /** Terminal PTY completa habilitada para este servidor (por defecto false: solo lectura). */
+  terminalEnabled: boolean;
 }
 
 export interface World {
@@ -192,6 +212,9 @@ export interface CitySceneOptions {
   reducedMotion: boolean;
 }
 
+export const DAY_NIGHT_MODES = ["auto", "cycle", "day", "night"] as const;
+export type DayNightMode = (typeof DAY_NIGHT_MODES)[number];
+
 export interface CitySceneHandle {
   /**
    * Aplica un mundo actualizado (Fase 2: datos en vivo). Si solo cambian estados/tareas,
@@ -204,5 +227,11 @@ export interface CitySceneHandle {
   /** Desplazamiento vertical del encuadre en píxeles CSS (hoja inferior en móvil). */
   setViewportInset: (bottomPx: number) => void;
   setReducedMotion: (reduced: boolean) => void;
+  /** Gira la cámara alrededor del centro de la vista (radianes; positivo = antihorario visto desde arriba). */
+  rotateBy: (radians: number) => void;
+  /** Vuelve a la vista isométrica inicial (ángulo, zoom y encuadre). */
+  resetView: () => void;
+  /** Ciclo día/noche: "auto" sigue la hora local, "cycle" lo acelera para demo, "day"/"night" lo fijan. */
+  setDayNightMode: (mode: DayNightMode) => void;
   dispose: () => void;
 }
