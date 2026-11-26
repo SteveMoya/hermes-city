@@ -1,0 +1,456 @@
+# Cómo construirlo — agents.city
+
+Guía técnica del proyecto. El *qué* está en [`PRD.md`](PRD.md); aquí está el *cómo*.
+
+---
+
+## 1. Stack
+
+| Capa | Tecnología | Motivo |
+|------|-----------|--------|
+| Frontend | Astro 7 + React (island) + Tailwind v4 | Stack ya dominado; Astro sirve el shell, React solo el canvas |
+| Motor visual | Three.js con cámara ortográfica | 2.5D isométrico con pixel art nítido |
+| Terminal | xterm.js | Estándar de facto sobre WebSocket |
+| Backend | Cloudflare Worker + Hono | Requisito del producto; sin servidor propio |
+| Estado en vivo | Durable Objects + WebSocket | Un objeto por mundo, sin polling |
+| Persistencia | D1 (SQL) + R2 (assets) | Relaciones en SQL, sprites fuera de la base |
+| Connector | Go (binario único) | Sin dependencias en el VPS, multiplataforma |
+| Auth | Cloudflare Access (recomendado) o GitHub OAuth | No reinventar autenticación para un panel con SSH |
+
+**Versiones de referencia:** Node 22+, Astro 7.4+, React 19, Three 0.187+, TypeScript 6
+(astro check todavía no soporta TS 7).
+
+---
+
+## 2. Estructura del repositorio
+
+```
+agents-city/
+├── README.md
+├── PROMPT.md
+├── docs/
+│   ├── PRD.md
+│   ├── IMPLEMENTATION.md
+│   └── SPRITE-SPEC.md          # extraído de este documento en la Fase 1
+├── src/
+│   ├── pages/
+│   │   ├── index.astro         # ciudad
+│   │   └── debug.astro         # sprite lab (solo desarrollo)
+│   ├── components/
+│   │   ├── CityView.tsx        # canvas + HUD
+│   │   ├── Inspector.tsx       # mundo → servidor → piso → agente
+│   │   └── SpriteLab.tsx
+│   ├── game/
+│   │   ├── scene.ts            # Three.js: cámara, edificios, picking
+│   │   └── sprites.ts          # texturas procedurales / cargador de packs
+│   ├── data/
+│   │   └── demo-world.ts       # mundo simulado
+│   ├── lib/
+│   │   └── types.ts            # modelo compartido
+│   └── styles/
+│       └── global.css
+├── worker/
+│   ├── src/index.ts            # Hono: rutas
+│   ├── src/world-do.ts         # Durable Object
+│   ├── src/db.ts               # repositorio D1
+│   └── wrangler.toml
+├── connector/                  # Go
+│   ├── main.go
+│   ├── metrics.go
+│   ├── pty.go
+│   └── go.mod
+├── sprites/
+│   └── core/{pack.json,atlas.png,preview.png}
+├── tests/
+│   ├── unit/
+│   └── e2e/                    # Playwright + capturas
+├── docker-compose.yml
+└── LICENSE
+```
+
+---
+
+## 3. Fases de implementación
+
+Cada fase termina con un **DT (Definition of Done)** verificable. No se pasa a la siguiente
+sin cumplirlo.
+
+### Fase 1 — MVP visual con datos demo
+
+**Tareas**
+
+1. `pnpm create astro` con integración React y Tailwind v4 por plugin de Vite.
+2. Definir `src/lib/types.ts` (World, Building, Floor, Agent, estados y catálogo de departamentos).
+3. `src/data/demo-world.ts` con los entornos reales de Steve (VPS Dokploy, Hermes local, Workers edge).
+4. Escena Three.js:
+   - cámara ortográfica isométrica y `ResizeObserver`;
+   - edificio = losa + pared trasera con ventanas + pared lateral (corte abierto al frente);
+   - franja de color por departamento;
+   - muebles por tipo de piso (racks, escritorios, barra, bola de disco, plantas);
+   - sprites de agentes al borde del piso para que no los tape el forjado superior.
+5. Picking con `Raycaster` (pisos y sprites) y cursor.
+6. Inspector en React con los 3 niveles.
+7. HUD: servidores, agentes, pisos, alertas.
+8. Responsive y `prefers-reduced-motion`.
+9. QA con Playwright: WebGL activo, picking, navegación, 0 errores de consola.
+
+**DT**
+- `astro check` sin errores ni warnings.
+- Tres edificios visibles, sin solapamientos, con rótulos completos.
+- Click en el canvas selecciona edificio/piso/agente; el inspector lo refleja.
+- En móvil la ciudad cabe sobre el panel inferior.
+- Capturas guardadas en `tests/e2e/captures/`.
+
+**Lecciones ya aprendidas (no repetir errores)**
+- Los sprites se ocultan bajo el forjado del piso superior si la cámara está alta: baja la
+  cámara (~19° de elevación) y coloca los agentes cerca del borde frontal.
+- `SpriteMaterial` aplica tone mapping: usa `toneMapped: false` para conservar el color del pixel art.
+- Un wireframe de 1 px no se lee como selección: añade un chip con el nombre del piso y un
+  volumen translúcido.
+- En móvil, desplaza el frustum hacia arriba para que el panel inferior no tape la ciudad.
+
+### Fase 2 — Datos reales
+
+1. Worker Hono con `/api/world`, CRUD de edificios, pisos y agentes.
+2. D1 con el esquema de la sección 4 y capa de repositorio (para poder cambiar de base).
+3. Durable Object `WorldRoom` por mundo:
+   - guarda el estado en vivo en memoria;
+   - difunde cambios por WebSocket con el protocolo de la sección 5;
+   - evalúa reglas de alerta cada 30 s.
+4. Ingesta de métricas desde el connector (sección 7).
+5. Lector de estado de Hermes (API o archivos de estado, según respuesta de Steve).
+6. Alertas: disco > 90 %, RAM > 90 %, agente en error > 15 min, servidor sin heartbeat.
+7. Deploy en Workers + D1 + R2.
+
+**DT**
+- El mundo demo y el real usan el mismo componente.
+- El estado de un agente cambia en la UI en < 2 s tras el evento.
+- Ninguna métrica aparece sin `measured_at`.
+
+### Fase 3 — Connector y terminal
+
+1. Binario Go con: registro, heartbeat, métricas, logs y PTY.
+2. Protocolo de la sección 7, con token de un solo uso.
+3. Cifrado AES-GCM de credenciales; clave en Worker Secrets.
+4. Terminal xterm.js con sesión efímera, timeout y auditoría.
+5. Revocación desde la UI.
+6. Modo solo lectura por defecto; comandos destructivos requieren confirmación.
+
+**DT**
+- Instalar el connector en el VPS de Dokploy, ver métricas reales.
+- Abrir terminal, ejecutar `uptime`, cerrar.
+- Revocar el connector: la conexión muere y no se puede reabrir.
+- El log de auditoría registra cada comando con hora.
+
+### Fase 4 — Personalización
+
+1. Editor de skin por edificio.
+2. Editor de agente (sprite, paleta, rol, departamento).
+3. Mover agentes entre pisos respetando capacidad.
+4. Tres packs de sprites + `sprites/registry.json`.
+5. Presets de ciudad para demo.
+
+**DT**
+- Cambiar un skin sobrevive a recargar.
+- Añadir un pack nuevo no requiere recompilar el frontend.
+
+### Fase 5 — Lanzamiento
+
+1. Repo público, CONTRIBUTING y licencia.
+2. `docker compose up` con seed demo.
+3. Dominio `agents.stevemoya.me` (DNS Cloudflare + Access).
+4. GIF/video y caso de estudio en el portafolio.
+5. Artículo: "Convertí mi infraestructura en un city builder".
+
+**DT**
+- Un tercero clona, levanta y ve la ciudad en < 5 min.
+- HTTPS en el dominio propio verificado.
+- Panel no indexable y cerrado sin sesión.
+
+---
+
+## 4. Esquema de datos (D1)
+
+```sql
+CREATE TABLE worlds (
+  id          TEXT PRIMARY KEY,
+  name        TEXT NOT NULL,
+  owner_id    TEXT NOT NULL,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE buildings (
+  id            TEXT PRIMARY KEY,
+  world_id      TEXT NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+  name          TEXT NOT NULL,
+  host          TEXT,
+  provider      TEXT,
+  region        TEXT,
+  os            TEXT,
+  state         TEXT NOT NULL DEFAULT 'healthy'
+                CHECK (state IN ('healthy','warning','critical','offline')),
+  facade_color  TEXT NOT NULL DEFAULT '#35435F',
+  accent_color  TEXT NOT NULL DEFAULT '#38BDF8',
+  time_of_day   TEXT NOT NULL DEFAULT 'night' CHECK (time_of_day IN ('day','night')),
+  position_x    REAL NOT NULL DEFAULT 0,
+  position_z    REAL NOT NULL DEFAULT 0,
+  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE floors (
+  id           TEXT PRIMARY KEY,
+  building_id  TEXT NOT NULL REFERENCES buildings(id) ON DELETE CASCADE,
+  name         TEXT NOT NULL,
+  kind         TEXT NOT NULL
+               CHECK (kind IN ('infra','management','marketing','workspace','bar','disco','recreation')),
+  position     INTEGER NOT NULL,
+  capacity     INTEGER NOT NULL DEFAULT 3,
+  decoration   TEXT
+);
+
+CREATE TABLE agents (
+  id             TEXT PRIMARY KEY,
+  floor_id       TEXT NOT NULL REFERENCES floors(id) ON DELETE CASCADE,
+  name           TEXT NOT NULL,
+  role           TEXT,
+  state          TEXT NOT NULL DEFAULT 'idle'
+                 CHECK (state IN ('working','thinking','idle','error','offline')),
+  model          TEXT,
+  task           TEXT,
+  sprite_pack    TEXT NOT NULL DEFAULT 'core',
+  sprite_palette TEXT NOT NULL DEFAULT 'cobalt',
+  tokens_today   INTEGER NOT NULL DEFAULT 0,
+  last_seen_at   TEXT
+);
+
+CREATE TABLE connectors (
+  id             TEXT PRIMARY KEY,
+  building_id    TEXT NOT NULL REFERENCES buildings(id) ON DELETE CASCADE,
+  token_hash     TEXT NOT NULL,
+  version        TEXT,
+  last_heartbeat TEXT,
+  revoked_at     TEXT
+);
+
+CREATE TABLE agent_events (
+  id         TEXT PRIMARY KEY,
+  agent_id   TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL,          -- state_change | task | token_usage | error
+  payload    TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE alerts (
+  id          TEXT PRIMARY KEY,
+  building_id TEXT REFERENCES buildings(id) ON DELETE CASCADE,
+  agent_id    TEXT REFERENCES agents(id) ON DELETE CASCADE,
+  rule        TEXT NOT NULL,
+  severity    TEXT NOT NULL CHECK (severity IN ('info','warning','critical')),
+  message     TEXT NOT NULL,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  resolved_at TEXT
+);
+
+CREATE INDEX idx_floors_building  ON floors(building_id, position);
+CREATE INDEX idx_agents_floor     ON agents(floor_id);
+CREATE INDEX idx_events_agent     ON agent_events(agent_id, created_at DESC);
+CREATE INDEX idx_alerts_open      ON alerts(created_at DESC) WHERE resolved_at IS NULL;
+```
+
+---
+
+## 5. API y protocolo en vivo
+
+### REST
+
+| Método | Ruta | Uso |
+|--------|------|-----|
+| GET | `/api/world` | Mundo completo (edificios, pisos, agentes, métricas) |
+| POST | `/api/buildings` | Crear servidor |
+| PATCH | `/api/buildings/:id` | Editar skin, nombre, host |
+| DELETE | `/api/buildings/:id` | Eliminar servidor |
+| POST | `/api/floors` · PATCH · DELETE | Gestión de departamentos |
+| POST | `/api/agents` · PATCH · DELETE | Gestión de agentes |
+| POST | `/api/agents/:id/move` | Mover a otro piso |
+| POST | `/api/connectors/register` | Alta de connector (token de un solo uso) |
+| POST | `/api/connectors/:id/revoke` | Revocar |
+| GET | `/api/export` | Respaldo JSON |
+
+Todas las rutas exigen sesión válida (`Cf-Access-Jwt-Assertion` o cookie de OAuth).
+
+### WebSocket (`/ws/world`)
+
+Mensajes del servidor:
+
+```jsonc
+{ "type": "snapshot", "world": { /* ... */ } }
+{ "type": "agent.state", "agentId": "...", "state": "working", "task": "...", "at": "..." }
+{ "type": "metrics", "buildingId": "...", "metrics": { "cpu": 38, "ram": 61, "disk": 88 }, "at": "..." }
+{ "type": "alert.created", "alert": { "id": "...", "severity": "critical", "message": "..." } }
+{ "type": "alert.resolved", "alertId": "..." }
+```
+
+Mensajes del cliente: solo `{ "type": "ping" }`. El resto de acciones van por REST para
+mantener el flujo de permisos en un único sitio.
+
+### Durable Object `WorldRoom`
+
+- Un objeto por `world_id` (`idFromName(worldId)`).
+- Mantiene el estado en vivo y el conjunto de sockets conectados.
+- `alarm()` cada 30 s para evaluar reglas y detectar heartbeats vencidos.
+- No escribe cada evento en D1: agrupa (batch) cada 10 s o al cerrar sesión.
+
+---
+
+## 6. Sprite packs
+
+```
+sprites/core/
+├── pack.json
+├── atlas.png
+└── preview.png
+```
+
+`pack.json`:
+
+```json
+{
+  "name": "core",
+  "version": "1.0.0",
+  "author": "Steve Moya",
+  "license": "MIT",
+  "ai_assisted": false,
+  "tile": { "width": 16, "height": 24 },
+  "anchor": { "x": 8, "y": 24 },
+  "atlas": "atlas.png",
+  "palettes": {
+    "cobalt": { "skin": "#F3C9A5", "hair": "#111827", "shirt": "#2563EB", "accent": "#93C5FD", "pants": "#1E293B", "shoe": "#0B1220" }
+  },
+  "animations": {
+    "idle":     { "row": 0, "frames": 2, "fps": 2 },
+    "working":  { "row": 1, "frames": 4, "fps": 6 },
+    "thinking": { "row": 2, "frames": 4, "fps": 4 },
+    "error":    { "row": 3, "frames": 2, "fps": 6 },
+    "offline":  { "row": 4, "frames": 1, "fps": 1 }
+  }
+}
+```
+
+Reglas: 16×24 px por frame, fondo transparente, máximo 8 colores visibles, nearest-neighbor,
+estados obligatorios completos. El cargador sustituye a los sprites procedurales sin tocar
+la escena.
+
+---
+
+## 7. Protocolo del connector
+
+1. **Alta:** el usuario genera un token de un solo uso en la UI (válido 10 min).
+2. **Registro:** el connector llama `POST /api/connectors/register` con token + fingerprint;
+   el Worker devuelve un `connector_id` y un secreto de sesión. Solo se guarda el hash.
+3. **Conexión:** `WSS /ws/connector` con el secreto. La conexión la inicia el servidor, así
+   que no hace falta abrir puertos.
+4. **Heartbeat:** cada 15 s `{type:"heartbeat", metrics:{cpu,ram,disk,load,uptime}}`.
+5. **Logs:** `{type:"log", stream:"stdout", line:"..."}` bajo demanda.
+6. **PTY:** `{type:"pty.open", cols, rows}` → `{type:"pty.data", b64}` en ambos sentidos.
+7. **Revocación:** el Worker corta el socket y marca `revoked_at`; el connector reintenta y
+   recibe 401.
+
+**Permisos del connector:** usuario no-root, solo lectura de métricas por defecto. El modo
+terminal se habilita por servidor y por sesión.
+
+---
+
+## 8. Seguridad
+
+Modelo de amenaza resumido:
+
+| Amenaza | Mitigación |
+|---------|------------|
+| Robo del token del connector | Token de un solo uso, hash en base, revocación inmediata |
+| Worker comprometido | No guarda claves SSH; solo el secreto de sesión |
+| Inyección de comandos desde la UI | Allowlist + confirmación + auditoría; el PTY ejecuta lo que el usuario escribe, nunca el LLM |
+| Exposición del panel | Cloudflare Access, `noindex`, rate limiting |
+| Fuga de secretos al repo | `.dev.vars` y `.env` en `.gitignore`; revisión en CI |
+
+Checklist antes de cada deploy:
+
+- [ ] Ningún secreto en el diff (`git diff --stat` + búsqueda de patrones).
+- [ ] Rutas nuevas con autenticación.
+- [ ] Consultas D1 parametrizadas.
+- [ ] Logs sin datos sensibles.
+- [ ] CSP sin `unsafe-eval` salvo que sea imprescindible y documentado.
+
+---
+
+## 9. Pruebas
+
+| Nivel | Herramienta | Qué cubre |
+|-------|-------------|-----------|
+| Unitario | Vitest | Reglas de alerta, cálculo de estados, formato de métricas |
+| Componentes | Testing Library | Inspector: navegación entre niveles |
+| E2E visual | Playwright + Chromium | WebGL activo, picking en canvas, capturas por vista |
+| Contract | Vitest | API REST y mensajes del WebSocket |
+| Manual | Checklist | Instalación del connector en un VPS real |
+
+Parámetros de Chromium para WebGL en CI (headless):
+
+```
+--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader
+```
+
+Las capturas de Playwright son el artefacto que se revisa: si la ciudad se ve vacía o los
+rótulos se cortan, la prueba falla aunque no haya errores de consola.
+
+---
+
+## 10. Despliegue
+
+### Local
+
+```bash
+pnpm install
+pnpm dev                      # ciudad demo en http://localhost:4321
+
+# con backend
+wrangler d1 migrations apply agents-city --local
+wrangler dev
+docker compose up             # demo completo sin Cloudflare
+```
+
+### Producción
+
+1. `wrangler d1 create agents-city` y aplicar migraciones.
+2. `wrangler r2 bucket create agents-city-assets`.
+3. Worker con `wrangler deploy` (o Workers Builds conectado al repo).
+4. Dominio `agents.stevemoya.me` en Cloudflare, proxy activo.
+5. Cloudflare Access: política solo para el correo de Steve.
+6. Secrets: `AES_KEY`, `GITHUB_OAUTH_SECRET` (si aplica), `TELEGRAM_BOT_TOKEN` (opcional).
+
+### CI (GitHub Actions)
+
+- `pnpm check` y `pnpm build` en cada PR.
+- Playwright con capturas adjuntas al job.
+- Bloqueo de merge si falla el build o hay secretos detectados.
+
+---
+
+## 11. Convenciones
+
+- TypeScript estricto; `any` solo en bordes de Three.js y justificado.
+- Comentarios en español, identificadores de API en inglés.
+- Commits: `feat:`, `fix:`, `docs:`, `refactor:`, `test:`.
+- Un PR = una fase o una parte verificable de ella.
+- Toda decisión técnica relevante se anota en este documento (sección 12).
+
+---
+
+## 12. Registro de decisiones
+
+| Fecha | Decisión | Motivo |
+|-------|----------|--------|
+| 2026-11-24 | Connector Go en vez de SSH desde el Worker | Evita centralizar claves privadas en Cloudflare |
+| 2026-11-24 | Demo primero, servidor real después | Permite construir y demostrar sin tocar producción |
+| 2026-11-24 | Sprites procedurales en el MVP | El repo no arrastra assets; el spec queda definido igual |
+| 2026-11-24 | Astro + React island + Three.js | Stack conocido; el canvas queda aislado del shell |
+| 2026-11-24 | D1 + R2 + Durable Objects | Persistencia relacional + assets + estado en vivo sin servidor propio |
