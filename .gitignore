@@ -11,3 +11,4 @@ dist/
 tests/e2e/captures/*.png
 test-results/
 playwright-report/
+dist-connector/

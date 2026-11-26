@@ -2,3 +2,10 @@
 # DEV_AUTH_BYPASS=true permite usar la API sin Cloudflare Access SOLO en local.
 # Nunca lo definas en producción: allí se configuran ACCESS_TEAM_DOMAIN y ACCESS_AUD.
 DEV_AUTH_BYPASS=true
+
+# AES_KEY: 32 bytes aleatorios en base64 para cifrar (AES-GCM) el detalle de la auditoría de
+# la terminal. Genera la TUYA (nunca la copies de otro sitio ni la subas al repo):
+#   head -c 32 /dev/urandom | base64
+# En producción va como secreto: wrangler secret put AES_KEY --config worker/wrangler.toml
+# Sin AES_KEY las rutas de terminal y auditoría responden 503 (fallan cerradas).
+AES_KEY=

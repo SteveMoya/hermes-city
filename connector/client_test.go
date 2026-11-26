@@ -1,0 +1,232 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+func TestRegisterSavesConfigWithoutPrintingSecret(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/connectors/register" || r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" {
+			http.Error(w, "ruta", http.StatusNotFound)
+			return
+		}
+		var body struct {
+			Token       string      `json:"token"`
+			Fingerprint fingerprint `json:"fingerprint"`
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body.Token != "tok-123" || body.Fingerprint.Hostname == "" || body.Fingerprint.Arch == "" {
+			http.Error(w, `{"error":"cuerpo"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"connectorId":"c-1","secret":"super-secret-value","buildingId":"hermes-local"}`))
+	}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "connector.json")
+	var stdout, stderr bytes.Buffer
+	code := runCLI([]string{"register", "--url", srv.URL, "--token", "tok-123", "--config", path}, &stdout, &stderr)
+	if code != exitOK {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if strings.Contains(stdout.String()+stderr.String(), "super-secret-value") {
+		t.Fatal("el secreto no debe imprimirse")
+	}
+	cfg, err := loadConfig(path)
+	if err != nil || cfg.Secret != "super-secret-value" || cfg.ConnectorID != "c-1" {
+		t.Fatalf("config: %+v %v", cfg, err)
+	}
+}
+
+func TestRegisterRejectedToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusGone)
+		_, _ = w.Write([]byte(`{"error":"Token ya usado"}`))
+	}))
+	defer srv.Close()
+	var stdout, stderr bytes.Buffer
+	code := runCLI([]string{"register", "--url", srv.URL, "--token", "tok", "--config", filepath.Join(t.TempDir(), "c.json")}, &stdout, &stderr)
+	if code != exitError || !strings.Contains(stderr.String(), "registro rechazado") || !strings.Contains(stderr.String(), "Token ya usado") {
+		t.Fatalf("exit %d stderr=%q", code, stderr.String())
+	}
+}
+
+func writeTestConfig(t *testing.T, url string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "connector.json")
+	if err := saveConfig(path, Config{URL: url, ConnectorID: "c-1", Secret: "secret-abc", BuildingID: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestRunExitsWithRevokedMessageOn401(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer secret-abc" {
+			t.Errorf("Authorization inesperada")
+		}
+		http.Error(w, `{"error":"Connector revocado"}`, http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	var stdout, stderr bytes.Buffer
+	code := runCLI([]string{"run", "--config", writeTestConfig(t, srv.URL), "--hermes-home", t.TempDir()}, &stdout, &stderr)
+	if code != exitRevoked || !strings.Contains(stderr.String(), "connector revocado") {
+		t.Fatalf("exit %d stderr=%q", code, stderr.String())
+	}
+}
+
+// Servidor WebSocket falso que hace de Worker: comprueba hello + heartbeat, pide comandos y
+// al final cierra con 4001; la reconexión recibe 401 y Run devuelve errRevoked.
+func TestSessionProtocolEndToEnd(t *testing.T) {
+	home, db := fixtureHome(t, true)
+	now := time.Now()
+	insertSession(t, db, "main", "local", nil, now.Add(-time.Minute), now.Add(-2*time.Second), nil, "Probar el connector", "receiving stream response", 42)
+
+	var revoked atomic.Bool
+	results := make(chan error, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if revoked.Load() {
+			http.Error(w, "revocado", http.StatusUnauthorized)
+			return
+		}
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			results <- err
+			return
+		}
+		defer conn.CloseNow()
+		results <- fakeWorker(r.Context(), conn)
+		revoked.Store(true)
+		_ = conn.Close(closeRevoked, "revocado")
+	}))
+	defer srv.Close()
+
+	cfg := Config{URL: srv.URL, ConnectorID: "c-1", Secret: "secret-abc"}
+	c := newConnector(cfg, runOptions{hermesHome: home, allowPty: false}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err := c.Run(ctx)
+	if workerErr := <-results; workerErr != nil {
+		t.Fatalf("worker falso: %v", workerErr)
+	}
+	if !errors.Is(err, errRevoked) {
+		t.Fatalf("Run debe terminar con errRevoked tras el 401, devolvió %v", err)
+	}
+}
+
+func fakeWorker(ctx context.Context, conn *websocket.Conn) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	read := func() (map[string]any, error) {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var m map[string]any
+		return m, json.Unmarshal(data, &m)
+	}
+	write := func(v any) error {
+		data, _ := json.Marshal(v)
+		return conn.Write(ctx, websocket.MessageText, data)
+	}
+	hello, err := read()
+	if err != nil || hello["type"] != "hello" || hello["allowPty"] != false {
+		return errors.New("se esperaba hello con allowPty=false")
+	}
+	hb, err := read()
+	if err != nil || hb["type"] != "heartbeat" {
+		return errors.New("se esperaba heartbeat inmediato")
+	}
+	metrics, _ := hb["metrics"].(map[string]any)
+	if metrics == nil || metrics["measuredAt"] == nil {
+		return errors.New("heartbeat sin métricas con measuredAt")
+	}
+	hermes, _ := hb["hermes"].(map[string]any)
+	agents, _ := hermes["agents"].([]any)
+	if len(agents) != 1 || agents[0].(map[string]any)["state"] != "thinking" {
+		return errors.New("heartbeat sin el agente de Hermes en thinking")
+	}
+
+	// Comando permitido: salida + código 0.
+	if err := write(map[string]any{"type": "exec", "sessionId": "s-1", "command": "uptime"}); err != nil {
+		return err
+	}
+	var output strings.Builder
+	for {
+		m, err := read()
+		if err != nil {
+			return err
+		}
+		if m["sessionId"] != "s-1" {
+			continue // heartbeats o agents intercalados
+		}
+		if m["type"] == "exec.output" {
+			data, _ := base64.StdEncoding.DecodeString(m["b64"].(string))
+			output.Write(data)
+			continue
+		}
+		if m["type"] == "exec.exit" {
+			if code, _ := m["code"].(float64); code != 0 || !strings.Contains(output.String(), "load average") {
+				return errors.New("uptime sin salida o con código ≠ 0")
+			}
+			break
+		}
+	}
+	// Comando fuera de la allowlist: ni una línea de salida.
+	if err := write(map[string]any{"type": "exec", "sessionId": "s-2", "command": "cat /etc/passwd"}); err != nil {
+		return err
+	}
+	for {
+		m, err := read()
+		if err != nil {
+			return err
+		}
+		if m["sessionId"] != "s-2" {
+			continue
+		}
+		if m["type"] != "exec.exit" || m["code"] != nil || !strings.Contains(m["reason"].(string), "no permitido") {
+			return errors.New("un comando no permitido produjo salida o código")
+		}
+		break
+	}
+	// PTY sin --allow-pty: error explícito.
+	if err := write(map[string]any{"type": "pty.open", "sessionId": "s-3", "cols": 80, "rows": 24}); err != nil {
+		return err
+	}
+	for {
+		m, err := read()
+		if err != nil {
+			return err
+		}
+		if m["sessionId"] != "s-3" {
+			continue
+		}
+		if m["type"] != "error" || !strings.Contains(m["message"].(string), "--allow-pty") {
+			return errors.New("pty.open debía rechazarse sin --allow-pty")
+		}
+		return nil
+	}
+}
+
+func TestMain(m *testing.M) {
+	// Las pruebas no deben depender del HERMES_HOME del desarrollador.
+	_ = os.Unsetenv("HERMES_HOME")
+	os.Exit(m.Run())
+}

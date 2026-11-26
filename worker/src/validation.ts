@@ -1,6 +1,6 @@
 // Validación manual de cuerpos JSON (sin dependencias). Todo entra como `unknown` y se
 // estrecha campo a campo; los errores se devuelven en español para la API.
-import type { AgentStateEvent, MetricsEvent } from "../../src/lib/protocol";
+import type { AgentStateEvent, ConnectorTokenRequest, MetricsEvent, TerminalToggleRequest } from "../../src/lib/protocol";
 import {
   AGENT_STATES,
   FLOOR_KINDS,
@@ -329,6 +329,44 @@ export function parseMetricsEvent(body: unknown, now: number): Result<MetricsEve
     buildingId: buildingId.value,
     metrics: { ...fields.value, measuredAt: new Date(Date.parse(raw["measuredAt"])).toISOString() },
   });
+}
+
+// --- Fase 3: connectors, terminal y auditoría ---
+
+/** POST /api/connectors/token { buildingId }. */
+export function parseConnectorTokenRequest(body: unknown): Result<ConnectorTokenRequest> {
+  if (!isObject(body)) return fail("El cuerpo debe ser un objeto JSON");
+  const buildingId = idField(body, "buildingId", true);
+  if (!buildingId.ok || buildingId.value === undefined) return fail(buildingId.ok ? "buildingId es obligatorio" : buildingId.error);
+  return ok({ buildingId: buildingId.value });
+}
+
+/** PATCH /api/buildings/:id/terminal { enabled }. */
+export function parseTerminalToggle(body: unknown): Result<TerminalToggleRequest> {
+  if (!isObject(body)) return fail("El cuerpo debe ser un objeto JSON");
+  const enabled = body["enabled"];
+  if (typeof enabled !== "boolean") return fail("enabled es obligatorio y debe ser true o false");
+  return ok({ enabled });
+}
+
+/** Identificador de la URL (buildingId en query o :id en la ruta). */
+export function isValidId(value: unknown): value is string {
+  return typeof value === "string" && ID_PATTERN.test(value);
+}
+
+export const AUDIT_DEFAULT_LIMIT = 50;
+export const AUDIT_MAX_LIMIT = 200;
+
+/** GET /api/audit?buildingId=&limit= (limit por defecto 50, máximo 200). */
+export function parseAuditQuery(buildingId: string | undefined, limit: string | undefined): Result<{ buildingId: string | null; limit: number }> {
+  if (buildingId !== undefined && buildingId !== "" && !isValidId(buildingId)) return fail("buildingId no es un identificador válido");
+  let n = AUDIT_DEFAULT_LIMIT;
+  if (limit !== undefined && limit !== "") {
+    if (!/^\d{1,4}$/.test(limit)) return fail(`limit debe ser un entero entre 1 y ${AUDIT_MAX_LIMIT}`);
+    n = Number(limit);
+    if (n < 1 || n > AUDIT_MAX_LIMIT) return fail(`limit debe ser un entero entre 1 y ${AUDIT_MAX_LIMIT}`);
+  }
+  return ok({ buildingId: buildingId ? buildingId : null, limit: n });
 }
 
 /** Evento de estado normalizado: `at` siempre presente (por defecto, la hora de recepción). */

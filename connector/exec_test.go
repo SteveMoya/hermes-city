@@ -1,0 +1,123 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// La allowlist de Go debe ser idéntica (mismo orden) a READONLY_COMMANDS de src/lib/protocol.ts.
+func TestReadonlyCommandsMatchProtocolTS(t *testing.T) {
+	data, err := os.ReadFile("../src/lib/protocol.ts")
+	if err != nil {
+		t.Fatalf("no se pudo leer src/lib/protocol.ts: %v", err)
+	}
+	block := regexp.MustCompile(`(?s)export const READONLY_COMMANDS = \[(.*?)\] as const;`).FindSubmatch(data)
+	if block == nil {
+		t.Fatal("READONLY_COMMANDS no encontrado en protocol.ts")
+	}
+	var fromTS []string
+	for _, m := range regexp.MustCompile(`"((?:[^"\\]|\\.)*)"`).FindAllSubmatch(block[1], -1) {
+		value, err := strconv.Unquote(`"` + string(m[1]) + `"`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fromTS = append(fromTS, value)
+	}
+	if !slices.Equal(fromTS, ReadonlyCommands) {
+		t.Fatalf("allowlist desincronizada:\n protocol.ts: %q\n exec.go:     %q", fromTS, ReadonlyCommands)
+	}
+}
+
+func TestIsAllowedCommandIsExact(t *testing.T) {
+	for _, ok := range ReadonlyCommands {
+		if !IsAllowedCommand(ok) {
+			t.Errorf("%q debería estar permitido", ok)
+		}
+	}
+	for _, bad := range []string{"uptime ", " uptime", "UPTIME", "uptime; id", "uptime && rm -rf ~", "df -h | sh", "df  -h", "", "id", "uptime\n"} {
+		if IsAllowedCommand(bad) {
+			t.Errorf("%q NO debería estar permitido", bad)
+		}
+	}
+}
+
+type collector struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (c *collector) emit(b []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.buf.Write(b)
+}
+
+func (c *collector) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
+}
+
+func TestRunReadonlyUptime(t *testing.T) {
+	var out collector
+	res := runReadonly(context.Background(), "uptime", out.emit)
+	if res.Code == nil || *res.Code != 0 || !strings.Contains(out.String(), "load average") {
+		t.Fatalf("uptime: code=%v reason=%q out=%q", res.Code, res.Reason, out.String())
+	}
+}
+
+func TestRunReadonlyRejectsOtherCommands(t *testing.T) {
+	var out collector
+	res := runReadonly(context.Background(), "id", out.emit)
+	if res.Code != nil || !strings.Contains(res.Reason, "no permitido") || out.String() != "" {
+		t.Fatalf("un comando fuera de la allowlist se ejecutó: %+v %q", res, out.String())
+	}
+}
+
+func TestRunCommandTimeoutKillsPipeline(t *testing.T) {
+	var out collector
+	started := time.Now()
+	res := runCommand(context.Background(), "sleep 30 | cat", 300*time.Millisecond, out.emit)
+	if res.Code != nil || !strings.Contains(res.Reason, "tiempo agotado") {
+		t.Fatalf("timeout: %+v", res)
+	}
+	if time.Since(started) > 5*time.Second {
+		t.Fatalf("el grupo de procesos no murió a tiempo (%s)", time.Since(started))
+	}
+}
+
+func TestRunCommandCapsOutput(t *testing.T) {
+	var out collector
+	res := runCommand(context.Background(), "yes agents-city", 5*time.Second, out.emit)
+	if !strings.Contains(res.Reason, "truncada") || len(out.String()) != execMaxOutput {
+		t.Fatalf("salida no acotada: reason=%q len=%d", res.Reason, len(out.String()))
+	}
+}
+
+func TestCappedWriterChunks(t *testing.T) {
+	var chunks [][]byte
+	limited := false
+	w := &cappedWriter{limit: 20000, emit: func(b []byte) { chunks = append(chunks, b) }, onLimit: func() { limited = true }}
+	n, err := w.Write(bytes.Repeat([]byte("x"), 25000))
+	if err != nil || n != 25000 {
+		t.Fatalf("Write debe aceptar todo: n=%d err=%v", n, err)
+	}
+	total := 0
+	for _, c := range chunks {
+		if len(c) > execChunkSize {
+			t.Fatalf("trozo de %d bytes > %d", len(c), execChunkSize)
+		}
+		total += len(c)
+	}
+	if total != 20000 || !w.truncated || !limited {
+		t.Fatalf("total=%d truncated=%v limited=%v", total, w.truncated, limited)
+	}
+}

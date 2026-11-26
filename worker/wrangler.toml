@@ -5,6 +5,14 @@ compatibility_date = "2026-11-20"
 
 # Variables públicas (nada secreto aquí). Si ACCESS_TEAM_DOMAIN y ACCESS_AUD están vacíos,
 # la API solo responde con DEV_AUTH_BYPASS=true en worker/.dev.vars (local); si no, 401.
+#
+# Fase 3 — secretos (wrangler secret put …, nunca aquí): AES_KEY (32 bytes en base64, AES-GCM
+# de la auditoría; sin ella la terminal responde 503).
+# Cloudflare Access: el connector no tiene sesión de navegador. Hay que añadir una aplicación
+# de Access con política BYPASS SOLO para estas dos rutas (se autentican con credenciales
+# propias: token de un solo uso y secreto Bearer):
+#   POST /api/connectors/register   ·   GET /ws/connector
+# Todo lo demás (/api/*, /ws/world, /ws/terminal) sigue exigiendo Access.
 [vars]
 WORLD_ID = "demo"
 ACCESS_TEAM_DOMAIN = ""

@@ -4,9 +4,12 @@
 import type { Alert, AlertRule, AlertSeverity, WorldSnapshot } from "../../src/lib/protocol";
 import type {
   Agent,
+  AgentSource,
   AgentState,
   Building,
   BuildingMetrics,
+  ConnectorInfo,
+  ConnectorStatus,
   Floor,
   FloorKind,
   ServerState,
@@ -131,6 +134,36 @@ interface AgentRow {
   sprite_palette: SpritePaletteName;
   tokens_today: number;
   last_seen_at: string | null;
+  /** Fase 3 (migración 0003); ausente en bases sin migrar. */
+  source?: string | null;
+}
+
+/** Fila pública del connector vigente de cada servidor (nunca hashes ni secretos). */
+export interface ConnectorRow {
+  id: string;
+  building_id: string;
+  status: string;
+  version: string | null;
+  hostname: string | null;
+  last_heartbeat: string | null;
+  revoked_at: string | null;
+  terminal_enabled: number;
+}
+
+const AGENT_SOURCES: readonly AgentSource[] = ["demo", "manual", "hermes"];
+const CONNECTOR_STATUSES: readonly ConnectorStatus[] = ["pending", "online", "offline", "revoked"];
+
+export function toConnectorInfo(row: ConnectorRow): ConnectorInfo {
+  const revoked = row.revoked_at !== null;
+  const status = revoked ? "revoked" : (CONNECTOR_STATUSES.find((s) => s === row.status) ?? "offline");
+  return {
+    id: row.id,
+    status,
+    version: row.version,
+    hostname: row.hostname,
+    lastHeartbeatAt: row.last_heartbeat,
+    terminalEnabled: !revoked && row.terminal_enabled === 1,
+  };
 }
 
 interface MetricsRow {
@@ -169,7 +202,7 @@ function toMetrics(row: MetricsRow): BuildingMetrics {
 }
 
 function toAgent(row: AgentRow): Agent {
-  return {
+  const agent: Agent = {
     id: row.id,
     name: row.name,
     role: row.role ?? "",
@@ -180,6 +213,9 @@ function toAgent(row: AgentRow): Agent {
     tokensToday: row.tokens_today,
     lastSeenAt: row.last_seen_at ?? NEVER_SEEN,
   };
+  const source = AGENT_SOURCES.find((s) => s === row.source);
+  if (source) agent.source = source;
+  return agent;
 }
 
 function toAlert(row: AlertRow): Alert {
@@ -202,7 +238,9 @@ export function assembleWorld(
   floors: readonly FloorRow[],
   agents: readonly AgentRow[],
   latestMetrics: readonly MetricsRow[],
+  connectors: readonly ConnectorRow[] = [],
 ): World {
+  const connectorByBuilding = new Map(connectors.map((c) => [c.building_id, toConnectorInfo(c)]));
   const agentsByFloor = new Map<string, Agent[]>();
   for (const row of agents) {
     const list = agentsByFloor.get(row.floor_id) ?? [];
@@ -241,6 +279,7 @@ export function assembleWorld(
         metrics: metricsByBuilding.get(b.id) ?? null,
         // Orden por posición explícita, no por orden de creación.
         floors: (floorsByBuilding.get(b.id) ?? []).sort((x, y) => x.position - y.position),
+        connector: connectorByBuilding.get(b.id) ?? null,
       }),
     ),
   };
@@ -254,7 +293,7 @@ export class D1WorldRepository implements WorldRepository {
   constructor(private readonly db: D1Database) {}
 
   async getWorld(worldId: string): Promise<World | null> {
-    const [worlds, buildings, floors, agents, metrics] = await this.db.batch([
+    const [worlds, buildings, floors, agents, metrics, connectors] = await this.db.batch([
       this.db.prepare("SELECT id, name, owner_id FROM worlds WHERE id = ?").bind(worldId),
       this.db
         .prepare(
@@ -271,7 +310,7 @@ export class D1WorldRepository implements WorldRepository {
         .bind(worldId),
       this.db
         .prepare(
-          `SELECT id, floor_id, name, role, state, model, task, sprite_pack, sprite_palette, tokens_today, last_seen_at
+          `SELECT id, floor_id, name, role, state, model, task, sprite_pack, sprite_palette, tokens_today, last_seen_at, source
              FROM agents WHERE floor_id IN (${FLOOR_IN_WORLD}) ORDER BY rowid`,
         )
         .bind(worldId),
@@ -284,6 +323,16 @@ export class D1WorldRepository implements WorldRepository {
            ) WHERE rn = 1`,
         )
         .bind(worldId),
+      // Connector vigente por servidor (Fase 3): el activo más reciente; si no hay, el último revocado.
+      this.db
+        .prepare(
+          `SELECT id, building_id, status, version, hostname, last_heartbeat, revoked_at, terminal_enabled FROM (
+             SELECT *, ROW_NUMBER() OVER (
+                      PARTITION BY building_id ORDER BY (revoked_at IS NULL) DESC, created_at DESC, rowid DESC) AS rn
+               FROM connectors WHERE building_id IN (${BUILDING_IN_WORLD})
+           ) WHERE rn = 1`,
+        )
+        .bind(worldId),
     ]);
     const world = (worlds?.results as WorldRow[] | undefined)?.[0];
     if (!world) return null;
@@ -293,6 +342,7 @@ export class D1WorldRepository implements WorldRepository {
       (floors?.results ?? []) as FloorRow[],
       (agents?.results ?? []) as AgentRow[],
       (metrics?.results ?? []) as MetricsRow[],
+      (connectors?.results ?? []) as ConnectorRow[],
     );
   }
 

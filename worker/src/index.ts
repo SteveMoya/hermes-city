@@ -4,12 +4,20 @@
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
-import { accessAuth } from "./auth";
+import type { ConnectorTokenResponse } from "../../src/lib/protocol";
+import { openAuditRecord, sealAuditRecord, type AuditInput } from "./audit";
+import { accessAuth, type AuthVariables } from "./auth";
+import { D1ConnectorRepository } from "./connector-db";
+import { authenticateConnector, installCommand, mintConnectorToken, registerConnector } from "./connectors";
+import { auditKeyErrorMessage, importAuditKey, randomToken } from "./crypto";
 import { D1WorldRepository, RepoError, type WorldRepository } from "./db";
 import type { Env } from "./env";
 import { resolveAuthMode } from "./jwt";
 import {
+  isValidId,
   parseAgentStateEvent,
+  parseAuditQuery,
+  parseConnectorTokenRequest,
   parseCreateAgent,
   parseCreateBuilding,
   parseCreateFloor,
@@ -18,13 +26,14 @@ import {
   parsePatchAgent,
   parsePatchBuilding,
   parsePatchFloor,
+  parseTerminalToggle,
   type Result,
 } from "./validation";
 import type { RoomResult } from "./world-do";
 
 export { WorldRoom } from "./world-do";
 
-type AppEnv = { Bindings: Env };
+type AppEnv = { Bindings: Env; Variables: AuthVariables };
 type Ctx = Context<AppEnv>;
 
 const app = new Hono<AppEnv>();
@@ -38,6 +47,10 @@ function room(env: Env) {
 
 function repo(env: Env): WorldRepository {
   return new D1WorldRepository(env.DB);
+}
+
+function connectorRepo(env: Env): D1ConnectorRepository {
+  return new D1ConnectorRepository(env.DB);
 }
 
 // --- Cabeceras de seguridad (§8): panel no indexable, sin caché, sin incrustar ---
@@ -88,6 +101,50 @@ function badRequest(c: Ctx, result: Extract<Result<unknown>, { ok: false }>) {
 
 function roomError(c: Ctx, result: Extract<RoomResult, { ok: false }>) {
   return c.json({ error: result.error }, result.status);
+}
+
+/** Actor de la auditoría (lo fija el middleware de Access). */
+function actorOf(c: Ctx): string {
+  return c.get("actor") ?? "desconocido";
+}
+
+/** Escribe una entrada de auditoría; sin AES_KEY se registra el hecho pero no el detalle. */
+async function writeAudit(env: Env, input: AuditInput): Promise<void> {
+  const key = await importAuditKey(env.AES_KEY);
+  const record = await sealAuditRecord(key.ok ? key.key : null, input, crypto.randomUUID(), new Date().toISOString());
+  await connectorRepo(env).insertAudit(record);
+}
+
+/** Rutas de terminal y auditoría: sin AES_KEY válida responden 503 (fallan cerradas). */
+async function requireAuditKey(c: Ctx): Promise<CryptoKey | Response> {
+  const key = await importAuditKey(c.env.AES_KEY);
+  return key.ok ? key.key : c.json({ error: auditKeyErrorMessage(key.reason) }, 503);
+}
+
+/** Defensa contra secuestro de WebSocket entre sitios (mismo criterio en /ws/world y /ws/terminal). */
+function originAllowed(c: Ctx): boolean {
+  // Los clientes sin navegador no envían Origin.
+  const origin = c.req.header("Origin");
+  if (origin === undefined) return true;
+  const sameOrigin = origin === new URL(c.req.url).origin;
+  const devOrigin = resolveAuthMode(c.env) === "dev-bypass" && DEV_ORIGINS.has(origin);
+  return sameOrigin || devOrigin;
+}
+
+/**
+ * Reenvía un upgrade al WorldRoom con cabeceras internas X-AC-* fijadas por el Worker (las que
+ * mande el cliente se borran) y sin la cabecera Authorization (el secreto no viaja al objeto).
+ */
+async function forwardUpgrade(c: Ctx, internal: Record<string, string>): Promise<Response> {
+  const headers = new Headers(c.req.raw.headers);
+  for (const name of [...headers.keys()]) {
+    if (name.toLowerCase().startsWith("x-ac-")) headers.delete(name);
+  }
+  headers.delete("Authorization");
+  for (const [name, value] of Object.entries(internal)) headers.set(name, value);
+  const response = await room(c.env).fetch(new Request(c.req.raw, { headers }));
+  // Las respuestas que no son 101 se copian para poder añadir cabeceras de seguridad.
+  return response.status === 101 ? response : new Response(response.body, response);
 }
 
 /**
@@ -213,26 +270,143 @@ app.post("/api/ingest/agent-state", async (c) => {
   return c.json({ ok: true, at: result.at }, 202);
 });
 
-// Connector: Fase 3 (token de un solo uso, hash, revocación). Aún no implementado.
-app.post("/api/connectors/register", (c) => c.json({ error: "El registro de connectors llega en la Fase 3" }, 501));
-app.post("/api/connectors/:id/revoke", (c) => c.json({ error: "La revocación de connectors llega en la Fase 3" }, 501));
+// --- Connectors (Fase 3, IMPLEMENTATION §7) ---
+
+/** Token de instalación de un solo uso (10 min). En D1 solo queda su SHA-256. */
+app.post("/api/connectors/token", async (c) => {
+  const parsed = parseConnectorTokenRequest(await readJson(c));
+  if (!parsed.ok) return badRequest(c, parsed);
+  const { buildingId } = parsed.value;
+  const store = connectorRepo(c.env);
+  if (!(await store.buildingExists(c.env.WORLD_ID, buildingId))) return c.json({ error: `No existe el servidor ${buildingId}` }, 404);
+  const minted = await mintConnectorToken(Date.now());
+  await store.insertToken({ tokenHash: minted.tokenHash, buildingId, expiresAt: minted.expiresAt, createdAt: minted.createdAt, createdBy: actorOf(c) });
+  const body: ConnectorTokenResponse = {
+    token: minted.token,
+    expiresAt: minted.expiresAt,
+    installCommand: installCommand(new URL(c.req.url).origin, minted.token),
+  };
+  return c.json(body, 201);
+});
+
+/**
+ * Alta del connector. Ruta de MÁQUINA: no pasa por Access (Bypass en Cloudflare Access); la
+ * credencial es el token de un solo uso, consumido de forma atómica. 401 desconocido, 410 usado
+ * o caducado. Devuelve el secreto una sola vez (en D1 solo su hash).
+ */
+app.post("/api/connectors/register", async (c) => {
+  const store = connectorRepo(c.env);
+  const result = await registerConnector(await readJson(c), store, Date.now(), { newId: () => crypto.randomUUID(), newSecret: () => randomToken(32) });
+  if (!result.ok) return c.json({ error: result.error }, result.status);
+  await room(c.env).connectorRegistered(result.buildingId, result.revokedConnectorIds);
+  const fp = result.fingerprint;
+  try {
+    await writeAudit(c.env, {
+      buildingId: result.buildingId,
+      sessionId: null,
+      actor: result.createdBy,
+      kind: "connector.register",
+      mode: null,
+      detail: `connector=${result.connectorId} hostname=${fp.hostname} os=${fp.os} arch=${fp.arch} version=${fp.version}`,
+    });
+  } catch (error) {
+    // El token ya se consumió: perder el secreto por un fallo de auditoría sería peor.
+    console.error(JSON.stringify({ level: "error", msg: "api: no se pudo auditar el alta del connector", error: String(error) }));
+  }
+  return c.json({ connectorId: result.connectorId, secret: result.secret, buildingId: result.buildingId }, 201);
+});
+
+/** Revocación inmediata: D1 (revoked_at) → corte del socket → connector.status → auditoría. */
+app.post("/api/connectors/:id/revoke", async (c) => {
+  const id = c.req.param("id");
+  if (!isValidId(id)) return c.json({ error: "id de connector no válido" }, 400);
+  const revoked = await connectorRepo(c.env).revoke(c.env.WORLD_ID, id, new Date().toISOString());
+  if (!revoked) return c.json({ error: `No existe el connector ${id}` }, 404);
+  await room(c.env).connectorRevoked(id, revoked.buildingId);
+  // La revocación nunca depende de AES_KEY ni de la auditoría: sin clave se audita sin detalle.
+  try {
+    await writeAudit(c.env, { buildingId: revoked.buildingId, sessionId: null, actor: actorOf(c), kind: "connector.revoke", mode: null, detail: `connector=${id}` });
+  } catch (error) {
+    console.error(JSON.stringify({ level: "error", msg: "api: no se pudo auditar la revocación", error: String(error) }));
+  }
+  return c.json({ id, buildingId: revoked.buildingId, revokedAt: revoked.revokedAt });
+});
+
+/** Habilita/deshabilita la terminal PTY completa del servidor (por defecto, solo lectura). */
+app.patch("/api/buildings/:id/terminal", async (c) => {
+  const key = await requireAuditKey(c);
+  if (key instanceof Response) return key;
+  const parsed = parseTerminalToggle(await readJson(c));
+  if (!parsed.ok) return badRequest(c, parsed);
+  const buildingId = c.req.param("id");
+  if (!isValidId(buildingId)) return c.json({ error: "id de servidor no válido" }, 400);
+  const store = connectorRepo(c.env);
+  const connectorId = await store.setTerminalEnabled(c.env.WORLD_ID, buildingId, parsed.value.enabled);
+  if (!connectorId) return c.json({ error: "El servidor no tiene un connector activo" }, 409);
+  try {
+    await writeAudit(c.env, {
+      buildingId,
+      sessionId: null,
+      actor: actorOf(c),
+      kind: "terminal.toggle",
+      mode: parsed.value.enabled ? "pty" : "readonly",
+      detail: parsed.value.enabled ? "terminal completa habilitada" : "terminal completa deshabilitada (solo lectura)",
+    });
+  } catch (error) {
+    // Sin auditoría no se habilita nada: se vuelve a solo lectura (el lado seguro).
+    if (parsed.value.enabled) await store.setTerminalEnabled(c.env.WORLD_ID, buildingId, false);
+    throw error;
+  }
+  await room(c.env).terminalToggled(buildingId, parsed.value.enabled);
+  return c.json({ buildingId, connectorId, enabled: parsed.value.enabled });
+});
+
+/** Registro de auditoría descifrado, más reciente primero. */
+app.get("/api/audit", async (c) => {
+  const key = await requireAuditKey(c);
+  if (key instanceof Response) return key;
+  const query = parseAuditQuery(c.req.query("buildingId"), c.req.query("limit"));
+  if (!query.ok) return badRequest(c, query);
+  const records = await connectorRepo(c.env).listAudit(c.env.WORLD_ID, query.value.buildingId, query.value.limit);
+  return c.json(await Promise.all(records.map((r) => openAuditRecord(key, r))));
+});
+
+/**
+ * Socket del connector. Ruta de MÁQUINA: sin Access; "Authorization: Bearer <secret>".
+ * Revocado o desconocido → 401 (el connector se detiene al verlo).
+ */
+app.get("/ws/connector", async (c) => {
+  if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") {
+    return c.json({ error: "Se esperaba una conexión WebSocket" }, 426);
+  }
+  const auth = await authenticateConnector(c.req.header("Authorization"), connectorRepo(c.env));
+  if (!auth.ok) return c.json({ error: auth.error }, auth.status);
+  return forwardUpgrade(c, { "X-AC-Connector-Id": auth.connectorId, "X-AC-Building-Id": auth.buildingId });
+});
 
 // WebSocket en vivo: autenticado por el middleware, servido por el WorldRoom.
 app.get("/ws/world", async (c) => {
   if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") {
     return c.json({ error: "Se esperaba una conexión WebSocket" }, 426);
   }
-  // Defensa contra secuestro de WebSocket entre sitios: el Origin del navegador debe ser el
-  // propio sitio (o el dev server en modo local). Los clientes sin navegador no envían Origin.
-  const origin = c.req.header("Origin");
-  if (origin !== undefined) {
-    const sameOrigin = origin === new URL(c.req.url).origin;
-    const devOrigin = resolveAuthMode(c.env) === "dev-bypass" && DEV_ORIGINS.has(origin);
-    if (!sameOrigin && !devOrigin) return c.json({ error: "Origen no permitido" }, 403);
-  }
+  // El Origin del navegador debe ser el propio sitio (o el dev server en modo local).
+  if (!originAllowed(c)) return c.json({ error: "Origen no permitido" }, 403);
   const response = await room(c.env).fetch(c.req.raw);
   // Las respuestas que no son 101 se copian para poder añadir cabeceras de seguridad.
   return response.status === 101 ? response : new Response(response.body, response);
+});
+
+/** Terminal web (Access + Origin como /ws/world). Sin AES_KEY → 503: sin auditoría no hay terminal. */
+app.get("/ws/terminal", async (c) => {
+  if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") {
+    return c.json({ error: "Se esperaba una conexión WebSocket" }, 426);
+  }
+  if (!originAllowed(c)) return c.json({ error: "Origen no permitido" }, 403);
+  const key = await requireAuditKey(c);
+  if (key instanceof Response) return key;
+  const buildingId = c.req.query("buildingId");
+  if (!isValidId(buildingId)) return c.json({ error: "buildingId es obligatorio y debe ser un identificador" }, 400);
+  return forwardUpgrade(c, { "X-AC-Building-Id": buildingId, "X-AC-Actor": actorOf(c) });
 });
 
 app.notFound((c) => c.json({ error: "Ruta no encontrada" }, 404));

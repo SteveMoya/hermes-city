@@ -12,4 +12,9 @@ export interface Env {
   ACCESS_AUD: string;
   /** "true" solo en worker/.dev.vars (local). Cualquier otro valor = desactivado. */
   DEV_AUTH_BYPASS?: string;
+  /**
+   * Secreto (Worker Secrets / .dev.vars): 32 bytes en base64 para AES-GCM de la auditoría.
+   * Sin él, las rutas de terminal responden 503 (fallan cerradas).
+   */
+  AES_KEY?: string;
 }

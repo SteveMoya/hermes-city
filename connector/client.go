@@ -1,0 +1,304 @@
+package main
+
+// Sesión WebSocket con el Worker: hello, heartbeat cada 15 s (métricas + Hermes), sondeo de
+// Hermes cada 4 s (envío solo al cambiar), comandos de solo lectura y PTY. Reconexión con
+// backoff exponencial; un 401 en el handshake detiene el proceso (connector revocado).
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"math/rand/v2"
+	"net/http"
+	"os"
+	"runtime"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+var errRevoked = errors.New("connector revocado")
+
+const (
+	heartbeatInterval = 15 * time.Second
+	hermesInterval    = 4 * time.Second
+	maxBackoff        = 60 * time.Second
+	writeTimeout      = 10 * time.Second
+	// closeRevoked es el código con el que el Worker corta un connector revocado.
+	closeRevoked websocket.StatusCode = 4001
+)
+
+type connector struct {
+	cfg     Config
+	opts    runOptions
+	log     *slog.Logger
+	metrics *MetricsSampler
+	hermes  *HermesReader
+
+	// intervalos configurables solo para pruebas
+	heartbeatEvery time.Duration
+	hermesEvery    time.Duration
+}
+
+func newConnector(cfg Config, opts runOptions, logger *slog.Logger) *connector {
+	return &connector{
+		cfg:            cfg,
+		opts:           opts,
+		log:            logger,
+		metrics:        NewMetricsSampler(),
+		hermes:         NewHermesReader(opts.hermesHome),
+		heartbeatEvery: heartbeatInterval,
+		hermesEvery:    hermesInterval,
+	}
+}
+
+// Close libera los manejadores de SQLite del lector de Hermes.
+func (c *connector) Close() {
+	c.hermes.Close()
+}
+
+// Run conecta y reconecta hasta que el contexto termina o el Worker revoca el connector.
+func (c *connector) Run(ctx context.Context) error {
+	backoff := time.Second
+	for {
+		started := time.Now()
+		err := c.session(ctx)
+		if errors.Is(err, errRevoked) {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		wait := backoff
+		var closeErr websocket.CloseError
+		if errors.As(err, &closeErr) && closeErr.Code == closeRevoked {
+			// El Worker dice "revocado": se reintenta ya para confirmarlo con el 401.
+			wait = 0
+		} else if time.Since(started) > time.Minute {
+			backoff, wait = time.Second, time.Second
+		}
+		if jitter := int64(wait / 4); jitter > 0 {
+			wait += time.Duration(rand.Int64N(jitter))
+		}
+		c.log.Warn("conexión perdida; reintento", "en", wait.Round(time.Millisecond).String(), "error", errString(err))
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+		backoff = min(backoff*2, maxBackoff)
+	}
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// session mantiene una conexión hasta que se corta. Devuelve errRevoked ante un 401.
+func (c *connector) session(parent context.Context) error {
+	dialCtx, cancelDial := context.WithTimeout(parent, 20*time.Second)
+	conn, resp, err := websocket.Dial(dialCtx, websocketURL(c.cfg.URL), &websocket.DialOptions{
+		HTTPHeader: http.Header{
+			"Authorization": []string{"Bearer " + c.cfg.Secret},
+			"User-Agent":    []string{"agents-city-connector/" + version},
+		},
+	})
+	cancelDial()
+	if resp != nil && resp.Body != nil {
+		resp.Body.Close()
+	}
+	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
+			return errRevoked
+		}
+		return err
+	}
+	defer conn.CloseNow()
+	conn.SetReadLimit(1 << 20)
+	c.log.Info("conectado al Worker", "url", c.cfg.URL)
+
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	s := &wsSession{ctx: ctx, conn: conn, log: c.log}
+	s.execs = NewExecManager(s.send)
+	s.ptys = NewPTYManager(c.opts.allowPty, s.send)
+	defer s.ptys.CloseAll("connector desconectado")
+	defer s.execs.CancelAll()
+
+	host, _ := os.Hostname()
+	if err := s.send(helloMessage{Type: "hello", Version: version, Hostname: host, OS: osName(), Arch: runtime.GOARCH, AllowPty: c.opts.allowPty}); err != nil {
+		return err
+	}
+	// Primer heartbeat inmediato: la ciudad pasa a "online" con datos reales sin esperar 15 s.
+	snapshot := c.hermes.Snapshot(ctx)
+	s.setHermes(snapshot)
+	if err := s.send(c.heartbeat(&snapshot)); err != nil {
+		return err
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		c.heartbeatLoop(s, cancel)
+	}()
+	go func() {
+		defer wg.Done()
+		c.hermesLoop(s, cancel)
+	}()
+	err = s.readLoop()
+	cancel()
+	wg.Wait()
+	return err
+}
+
+func (c *connector) heartbeat(snapshot *HermesSnapshot) heartbeatMessage {
+	msg := heartbeatMessage{Type: "heartbeat", Hermes: snapshot}
+	if m, err := c.metrics.Sample(); err == nil {
+		msg.Metrics = &m
+	} else {
+		// Sin métricas no se inventa nada: el Worker mostrará "sin telemetría".
+		c.log.Warn("no se pudieron leer las métricas", "error", err)
+	}
+	return msg
+}
+
+func (c *connector) heartbeatLoop(s *wsSession, cancel context.CancelFunc) {
+	ticker := time.NewTicker(c.heartbeatEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+			snapshot := s.hermesSnapshot()
+			if err := s.send(c.heartbeat(&snapshot)); err != nil {
+				c.log.Warn("heartbeat fallido", "error", err)
+				cancel()
+				return
+			}
+		}
+	}
+}
+
+func (c *connector) hermesLoop(s *wsSession, cancel context.CancelFunc) {
+	ticker := time.NewTicker(c.hermesEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+			snapshot := c.hermes.Snapshot(s.ctx)
+			if !s.setHermes(snapshot) {
+				continue // sin cambios: no se envía nada
+			}
+			if err := s.send(agentsMessage{Type: "agents", Hermes: snapshot}); err != nil {
+				c.log.Warn("envío de agentes fallido", "error", err)
+				cancel()
+				return
+			}
+		}
+	}
+}
+
+// wsSession agrupa el estado de una conexión concreta.
+type wsSession struct {
+	ctx   context.Context
+	conn  *websocket.Conn
+	log   *slog.Logger
+	execs *ExecManager
+	ptys  *PTYManager
+
+	mu         sync.Mutex
+	hermesLast HermesSnapshot
+	hermesJSON []byte
+}
+
+// setHermes guarda la instantánea y devuelve true si cambió respecto a la anterior.
+func (s *wsSession) setHermes(snapshot HermesSnapshot) bool {
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := !bytes.Equal(data, s.hermesJSON)
+	s.hermesLast, s.hermesJSON = snapshot, data
+	return changed
+}
+
+func (s *wsSession) hermesSnapshot() HermesSnapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hermesLast
+}
+
+// send escribe un mensaje JSON. coder/websocket permite Write concurrente.
+func (s *wsSession) send(v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, writeTimeout)
+	defer cancel()
+	return s.conn.Write(ctx, websocket.MessageText, data)
+}
+
+func (s *wsSession) readLoop() error {
+	for {
+		kind, data, err := s.conn.Read(s.ctx)
+		if err != nil {
+			return err
+		}
+		if kind != websocket.MessageText {
+			continue
+		}
+		var msg inboundMessage
+		if err := json.Unmarshal(data, &msg); err != nil {
+			s.log.Warn("mensaje del Worker ilegible; se ignora")
+			continue
+		}
+		s.dispatch(msg)
+	}
+}
+
+func (s *wsSession) dispatch(msg inboundMessage) {
+	if msg.Type != "" && msg.Type != "ping" && !validSessionID(msg.SessionID) {
+		s.log.Warn("mensaje sin sessionId válido; se ignora", "type", msg.Type)
+		return
+	}
+	switch msg.Type {
+	case "exec":
+		// La allowlist se comprueba otra vez aquí (el Worker ya lo hizo): defensa en profundidad.
+		s.log.Info("exec", "session", msg.SessionID, "command", truncateRunes(msg.Command, 80), "allowed", IsAllowedCommand(msg.Command))
+		s.execs.Start(s.ctx, msg.SessionID, msg.Command)
+	case "pty.open":
+		s.log.Info("pty.open", "session", msg.SessionID)
+		if err := s.ptys.Open(msg.SessionID, clampSize(msg.Cols, 80), clampSize(msg.Rows, 24)); err != nil {
+			_ = s.send(errorMessage{Type: "error", SessionID: msg.SessionID, Message: err.Error()})
+			return
+		}
+		_ = s.send(sessionMessage{Type: "pty.opened", SessionID: msg.SessionID})
+	case "pty.data":
+		data, err := base64.StdEncoding.DecodeString(msg.B64)
+		if err != nil {
+			return
+		}
+		if err := s.ptys.Write(msg.SessionID, data); err != nil {
+			_ = s.send(errorMessage{Type: "error", SessionID: msg.SessionID, Message: err.Error()})
+		}
+	case "pty.resize":
+		_ = s.ptys.Resize(msg.SessionID, clampSize(msg.Cols, 80), clampSize(msg.Rows, 24))
+	case "session.close":
+		s.execs.CancelSession(msg.SessionID)
+		s.ptys.Close(msg.SessionID, "sesión cerrada")
+	}
+}

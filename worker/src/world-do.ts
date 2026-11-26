@@ -5,9 +5,21 @@
 //   cada evento se guarda antes en el SQLite propio del objeto (tabla `pending`), así un
 //   desalojo o una hibernación no pierde datos; al recargar se reaplica sobre lo leído de D1.
 // - alarm(): vacía el lote pendiente y, cada 30 s, evalúa las reglas de alerta.
+// Fase 3 (IMPLEMENTATION §7): el mismo objeto guarda los sockets de los connectors (por
+// servidor) y las sesiones de terminal, y hace de relé navegador ⇄ connector:
+// - heartbeat → métricas por la ruta de ingesta de siempre (measuredAt obligatorio) y
+//   last_heartbeat; sin heartbeat > 45 s → connector offline (alarma) y sus agentes de Hermes
+//   pasan a offline. La regla heartbeat_missing sigue mirando la edad de la última métrica.
+// - agentes de Hermes → altas/bajas en D1 (piso "Hermes") y estados por la ruta de ingesta.
+// - terminal: solo lectura por allowlist o PTY (habilitada + confirmada); cada apertura,
+//   cierre, comando y línea tecleada se audita (detalle cifrado con AES-GCM) ANTES de enviarse.
 import { DurableObject } from "cloudflare:workers";
-import type { Alert, ServerMessage, WorldSnapshot } from "../../src/lib/protocol";
-import type { Agent, Building, BuildingMetrics, ServerState, World } from "../../src/lib/types";
+import { READONLY_COMMANDS, type Alert, type ServerMessage, type TerminalServerMessage, type WorldSnapshot } from "../../src/lib/protocol";
+import type { Agent, Building, BuildingMetrics, ConnectorStatus, ServerState, World } from "../../src/lib/types";
+import { sealAuditRecord, type AuditInput } from "./audit";
+import { D1ConnectorRepository } from "./connector-db";
+import { metricsEventBody, parseConnectorMessage, type ConnectorInbound, type ConnectorOutbound, type HermesSnapshot } from "./connector-protocol";
+import { base64ToBytes, importAuditKey } from "./crypto";
 import {
   D1WorldRepository,
   type AgentStateWrite,
@@ -17,11 +29,41 @@ import {
   type WorldRepository,
 } from "./db";
 import type { Env } from "./env";
+import { isStructural, offlineUpdates, planHermesUpsert, type HermesStateUpdate } from "./hermes";
+import {
+  attachmentOf,
+  closeQuietly,
+  connectorBuildingTag,
+  connectorTag,
+  jsonResponse,
+  sendJson,
+  TAG_CONNECTOR,
+  TAG_TERMINAL,
+  TAG_WORLD,
+  terminalAttachment,
+  terminalBuildingTag,
+  terminalSessionTag,
+  WS_OPEN,
+  type ConnectorAttachment,
+  type TerminalAttachment,
+} from "./room-sockets";
 import { buildingStateChanges, evaluateRules } from "./rules";
-import type { NormalizedAgentStateEvent } from "./validation";
+import {
+  feedLine,
+  flushLine,
+  isReadonlyCommand,
+  newLineState,
+  parseTerminalClientMessage,
+  ptyOpenError,
+  TERMINAL_IDLE_TIMEOUT_SEC,
+  TERMINAL_MAX_SESSION_MS,
+} from "./terminal";
+import { parseMetricsEvent, type NormalizedAgentStateEvent } from "./validation";
 
 export const RULES_INTERVAL_MS = 30_000;
 export const FLUSH_INTERVAL_MS = 10_000;
+/** Sin heartbeat durante más de esto, el connector pasa a offline. */
+export const CONNECTOR_HEARTBEAT_TIMEOUT_MS = 45_000;
 /** Filas de `pending` por batch de D1. */
 const FLUSH_CHUNK = 100;
 /** Mensajes del cliente más largos que esto se ignoran (solo se espera {"type":"ping"}). */
@@ -85,10 +127,17 @@ export class WorldRoom extends DurableObject<Env> {
   private loading: Promise<void> | null = null;
   private flushing: Promise<void> | null = null;
   private nextRulesAt = 0;
+  private readonly connectors: D1ConnectorRepository;
+  /** Última instantánea de Hermes pendiente por servidor (se procesan en serie, la más nueva gana). */
+  private readonly hermesLatest = new Map<string, HermesSnapshot>();
+  private hermesDraining: Promise<void> | null = null;
+  /** Cola por sesión de terminal: el orden de la entrada se respeta aunque haya awaits (auditoría). */
+  private readonly terminalChains = new Map<string, Promise<void>>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.repo = new D1WorldRepository(env.DB);
+    this.connectors = new D1ConnectorRepository(env.DB);
     void ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(
         `CREATE TABLE IF NOT EXISTS pending (
@@ -176,7 +225,8 @@ export class WorldRoom extends DurableObject<Env> {
 
   private broadcast(message: ServerMessage): void {
     const data = JSON.stringify(message);
-    for (const ws of this.ctx.getWebSockets()) {
+    // Solo navegadores de /ws/world: los connectors y las terminales tienen su propio protocolo.
+    for (const ws of this.ctx.getWebSockets(TAG_WORLD)) {
       try {
         ws.send(data);
       } catch {
@@ -261,9 +311,24 @@ export class WorldRoom extends DurableObject<Env> {
     }
     const world = await this.ensureLoaded();
     if (world && now >= this.nextRulesAt) await this.runRules(now);
+    if (world) {
+      try {
+        await this.checkConnectorsAndTerminals(now);
+      } catch (error) {
+        console.error(JSON.stringify({ level: "error", msg: "world-room: fallo al revisar connectors/terminales", error: String(error) }));
+      }
+    }
     const hasPending = flushFailed || this.readPending(1).length > 0;
-    const next = hasPending ? Math.min(now + FLUSH_INTERVAL_MS, this.nextRulesAt) : this.nextRulesAt;
+    let next = hasPending ? Math.min(now + FLUSH_INTERVAL_MS, this.nextRulesAt) : this.nextRulesAt;
+    const deadline = this.nextConnectorDeadline();
+    if (deadline !== null) next = Math.min(next, deadline);
     await this.ctx.storage.setAlarm(Math.max(next, now + 1_000));
+  }
+
+  /** Adelanta la alarma si hace falta que suene antes de `at` (un DO solo tiene una). */
+  private async ensureAlarmBy(at: number): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
   }
 
   // --- RPC: lectura ---
@@ -360,32 +425,70 @@ export class WorldRoom extends DurableObject<Env> {
     this.broadcast({ type: "world.changed", at });
   }
 
+  // --- RPC: connectors (las rutas REST escriben en D1 y después avisan aquí) ---
+
+  /** Tras un alta: recarga (aparece el connector en estado pending) y difunde su estado. */
+  async connectorRegistered(buildingId: string, revokedConnectorIds: readonly string[]): Promise<void> {
+    for (const id of revokedConnectorIds) {
+      for (const ws of this.ctx.getWebSockets(connectorTag(id))) closeQuietly(ws, 4001, "revocado");
+    }
+    await this.reloadFromStore();
+    const building = this.world?.buildings.find((b) => b.id === buildingId);
+    if (building) this.broadcastConnector(building);
+  }
+
+  /** Revocación inmediata: corta el socket (4001), cierra terminales y deja sus agentes offline. */
+  async connectorRevoked(connectorId: string, buildingId: string): Promise<void> {
+    const world = await this.ensureLoaded();
+    const building = world?.buildings.find((b) => b.id === buildingId);
+    // Primero la memoria: un cierre de socket que llegue mientras tanto ya ve "revoked".
+    if (building?.connector?.id === connectorId) {
+      building.connector.status = "revoked";
+      building.connector.terminalEnabled = false;
+    }
+    for (const ws of this.ctx.getWebSockets(connectorTag(connectorId))) closeQuietly(ws, 4001, "revocado");
+    await this.closeBuildingTerminals(buildingId, "connector revocado", false);
+    await this.reloadFromStore();
+    const fresh = this.world?.buildings.find((b) => b.id === buildingId);
+    if (!fresh) return;
+    this.broadcastConnector(fresh);
+    if (fresh.connector?.status !== "online") await this.applyStateUpdates(offlineUpdates(fresh, new Date().toISOString()));
+  }
+
+  /** Cambio de la terminal completa: difunde y, si se deshabilita, corta las PTY abiertas. */
+  async terminalToggled(buildingId: string, enabled: boolean): Promise<void> {
+    await this.reloadFromStore();
+    const building = this.world?.buildings.find((b) => b.id === buildingId);
+    if (building) this.broadcastConnector(building);
+    if (!enabled) await this.closeBuildingTerminals(buildingId, "terminal completa deshabilitada", true);
+  }
+
   // --- WebSocket (hibernación) ---
 
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
-      return new Response(JSON.stringify({ error: "Se esperaba una conexión WebSocket" }), {
-        status: 426,
-        headers: { "content-type": "application/json; charset=utf-8" },
-      });
+      return jsonResponse(426, { error: "Se esperaba una conexión WebSocket" });
     }
     const world = await this.ensureLoaded();
-    if (!world) {
-      return new Response(JSON.stringify({ error: "Mundo no cargado (¿migraciones aplicadas?)" }), {
-        status: 503,
-        headers: { "content-type": "application/json; charset=utf-8" },
-      });
-    }
+    if (!world) return jsonResponse(503, { error: "Mundo no cargado (¿migraciones aplicadas?)" });
+    // El Worker ya autenticó y fija las cabeceras X-AC-* (borra las que mande el cliente).
+    const path = new URL(request.url).pathname;
+    if (path === "/ws/connector") return this.acceptConnector(request);
+    if (path === "/ws/terminal") return this.acceptTerminal(request);
+
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
-    this.ctx.acceptWebSocket(server);
+    this.ctx.acceptWebSocket(server, [TAG_WORLD]);
     const message: ServerMessage = { type: "snapshot", world: this.snapshot(world) };
     server.send(JSON.stringify(message));
     return new Response(null, { status: 101, webSocket: client });
   }
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    // El cliente solo puede enviar {"type":"ping"}; cualquier otra cosa se ignora.
+    const att = attachmentOf(ws);
+    if (att.kind === "connector") return this.onConnectorMessage(ws, att, message);
+    if (att.kind === "terminal") return this.onTerminalMessage(ws, att.sessionId, message);
+    // El navegador de /ws/world solo puede enviar {"type":"ping"}; cualquier otra cosa se ignora.
     if (typeof message !== "string" || message.length > MAX_CLIENT_MESSAGE) return;
     let parsed: unknown;
     try {
@@ -400,19 +503,485 @@ export class WorldRoom extends DurableObject<Env> {
   }
 
   override async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    // 1005/1006 no se pueden reenviar: se cierra con 1000.
+    closeQuietly(ws, code === 1005 || code === 1006 ? 1000 : code, reason);
+    await this.onSocketGone(ws);
+  }
+
+  override async webSocketError(ws: WebSocket): Promise<void> {
+    await this.onSocketGone(ws);
+  }
+
+  private async onSocketGone(ws: WebSocket): Promise<void> {
+    const att = attachmentOf(ws);
     try {
-      // 1005/1006 no se pueden reenviar: se cierra con 1000.
-      ws.close(code === 1005 || code === 1006 ? 1000 : code, reason);
-    } catch {
-      // Ya cerrado.
+      if (att.kind === "connector") return await this.onConnectorClosed(ws, att);
+      if (att.kind === "terminal") {
+        if (att.mode !== null) await this.closeTerminal(ws, att, "conexión del navegador cerrada", null, { notifyConnector: true, sendExit: false });
+        return;
+      }
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", msg: "world-room: fallo al cerrar un socket", error: String(error) }));
+      return;
     }
     // Último cliente fuera: se vacía el lote ("batch cada 10 s o al cerrar sesión", §5).
-    if (this.ctx.getWebSockets().filter((s) => s !== ws).length === 0) {
+    if (this.ctx.getWebSockets(TAG_WORLD).filter((s) => s !== ws).length === 0) {
       try {
         await this.flushPending();
       } catch (error) {
         console.error(JSON.stringify({ level: "error", msg: "world-room: fallo al persistir al cerrar", error: String(error) }));
       }
+    }
+  }
+
+  // --- Connector ---
+
+  private broadcastConnector(building: Building): void {
+    this.broadcast({ type: "connector.status", buildingId: building.id, connector: building.connector ?? null, at: new Date().toISOString() });
+  }
+
+  private connectorSocket(buildingId: string): WebSocket | null {
+    return this.ctx.getWebSockets(connectorBuildingTag(buildingId)).find((ws) => ws.readyState === WS_OPEN) ?? null;
+  }
+
+  private sendToConnector(ws: WebSocket, message: ConnectorOutbound): void {
+    sendJson(ws, message);
+  }
+
+  private async acceptConnector(request: Request): Promise<Response> {
+    const connectorId = request.headers.get("X-AC-Connector-Id");
+    const buildingId = request.headers.get("X-AC-Building-Id");
+    if (!connectorId || !buildingId) return jsonResponse(400, { error: "Petición de connector incompleta" });
+    let building = this.world?.buildings.find((b) => b.id === buildingId);
+    if (building?.connector?.id !== connectorId) {
+      // Alta reciente que esta instancia aún no vio.
+      await this.reloadFromStore();
+      building = this.world?.buildings.find((b) => b.id === buildingId);
+    }
+    if (!building) return jsonResponse(404, { error: `No existe el servidor ${buildingId}` });
+    if (building.connector?.id !== connectorId || building.connector.status === "revoked") {
+      return jsonResponse(401, { error: "Connector revocado" });
+    }
+    // Una sola conexión por connector: la nueva sustituye a la anterior.
+    for (const old of this.ctx.getWebSockets(connectorTag(connectorId))) closeQuietly(old, 4000, "reemplazado");
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
+    this.ctx.acceptWebSocket(server, [TAG_CONNECTOR, connectorTag(connectorId), connectorBuildingTag(buildingId)]);
+    const attachment: ConnectorAttachment = { kind: "connector", connectorId, buildingId };
+    server.serializeAttachment(attachment);
+    await this.setConnectorStatus(building, "online", new Date().toISOString());
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** Actualiza estado y último heartbeat en memoria y en D1, y lo difunde. */
+  private async setConnectorStatus(building: Building, status: Exclude<ConnectorStatus, "revoked">, heartbeatAt: string | null): Promise<void> {
+    const info = building.connector;
+    if (!info || info.status === "revoked") return;
+    info.status = status;
+    if (heartbeatAt) info.lastHeartbeatAt = heartbeatAt;
+    try {
+      await this.connectors.setStatus(info.id, status, heartbeatAt);
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudo guardar el estado del connector", error: String(error) }));
+    }
+    this.broadcastConnector(building);
+    if (status === "online" && info.lastHeartbeatAt) {
+      await this.ensureAlarmBy(Date.parse(info.lastHeartbeatAt) + CONNECTOR_HEARTBEAT_TIMEOUT_MS + 1_000);
+    }
+  }
+
+  private nextConnectorDeadline(): number | null {
+    let next: number | null = null;
+    for (const building of this.world?.buildings ?? []) {
+      const info = building.connector;
+      if (info?.status !== "online" || !info.lastHeartbeatAt) continue;
+      const deadline = Date.parse(info.lastHeartbeatAt) + CONNECTOR_HEARTBEAT_TIMEOUT_MS + 1_000;
+      if (!Number.isNaN(deadline) && (next === null || deadline < next)) next = deadline;
+    }
+    return next;
+  }
+
+  private async onConnectorMessage(ws: WebSocket, att: ConnectorAttachment, raw: string | ArrayBuffer): Promise<void> {
+    if (typeof raw !== "string") return;
+    const now = Date.now();
+    const message = parseConnectorMessage(raw, now);
+    if (!message) return;
+    const world = await this.ensureLoaded();
+    const building = world?.buildings.find((b) => b.id === att.buildingId);
+    // Un connector que ya no es el vigente (revocado o sustituido) no puede hablar.
+    if (!building || building.connector?.id !== att.connectorId || building.connector.status === "revoked") {
+      closeQuietly(ws, 4001, "revocado");
+      return;
+    }
+    const nowIso = new Date(now).toISOString();
+    switch (message.type) {
+      case "hello": {
+        building.connector.version = message.version || building.connector.version;
+        building.connector.hostname = message.hostname || building.connector.hostname;
+        try {
+          await this.connectors.updateHello(att.connectorId, message);
+        } catch (error) {
+          console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudo guardar el hello", error: String(error) }));
+        }
+        await this.setConnectorStatus(building, "online", nowIso);
+        return;
+      }
+      case "heartbeat": {
+        if (message.metrics) {
+          // Misma validación que /api/ingest/metrics: measuredAt obligatorio y no futuro.
+          const parsed = parseMetricsEvent(metricsEventBody(building.id, message.metrics), now);
+          if (parsed.ok) await this.ingestMetrics(building.id, parsed.value.metrics);
+        }
+        await this.setConnectorStatus(building, "online", nowIso);
+        if (message.hermes) await this.queueHermes(building.id, message.hermes);
+        return;
+      }
+      case "agents":
+        await this.queueHermes(building.id, message.hermes);
+        return;
+      default:
+        await this.relayToTerminal(att, message);
+    }
+  }
+
+  private async onConnectorClosed(ws: WebSocket, att: ConnectorAttachment): Promise<void> {
+    const others = this.ctx.getWebSockets(connectorTag(att.connectorId)).filter((s) => s !== ws && s.readyState === WS_OPEN);
+    if (others.length > 0) return; // ya hay una conexión nueva
+    const world = await this.ensureLoaded();
+    const building = world?.buildings.find((b) => b.id === att.buildingId);
+    if (!building || building.connector?.id !== att.connectorId || building.connector.status === "revoked") return;
+    await this.connectorWentOffline(building, "connector desconectado");
+  }
+
+  private async connectorWentOffline(building: Building, reason: string): Promise<void> {
+    if (building.connector && building.connector.status !== "offline") await this.setConnectorStatus(building, "offline", null);
+    await this.closeBuildingTerminals(building.id, reason, false);
+    // Sin connector no sabemos qué hacen los agentes de Hermes: offline, nunca un estado inventado.
+    await this.applyStateUpdates(offlineUpdates(building, new Date().toISOString()));
+  }
+
+  /** Alarma: connectors sin heartbeat > 45 s y terminales inactivas o demasiado largas. */
+  private async checkConnectorsAndTerminals(now: number): Promise<void> {
+    for (const building of this.world?.buildings ?? []) {
+      const info = building.connector;
+      if (info?.status !== "online") continue;
+      const last = info.lastHeartbeatAt ? Date.parse(info.lastHeartbeatAt) : Number.NaN;
+      if (!Number.isNaN(last) && now - last <= CONNECTOR_HEARTBEAT_TIMEOUT_MS) continue;
+      for (const ws of this.ctx.getWebSockets(connectorTag(info.id))) closeQuietly(ws, 4002, "sin heartbeat");
+      await this.connectorWentOffline(building, "connector sin heartbeat");
+    }
+    for (const ws of this.ctx.getWebSockets(TAG_TERMINAL)) {
+      const att = terminalAttachment(ws);
+      if (!att) continue;
+      if (now - att.lastActivityAt > TERMINAL_IDLE_TIMEOUT_SEC * 1000) {
+        await this.closeTerminal(ws, att, "inactividad (10 min)", null, { notifyConnector: true, sendExit: true });
+      } else if (now - att.openedAt > TERMINAL_MAX_SESSION_MS) {
+        await this.closeTerminal(ws, att, "duración máxima (60 min)", null, { notifyConnector: true, sendExit: true });
+      }
+    }
+  }
+
+  // --- Agentes de Hermes ---
+
+  /** Encola la instantánea del servidor; se procesan en serie y solo la más reciente. */
+  private queueHermes(buildingId: string, snapshot: HermesSnapshot): Promise<void> {
+    this.hermesLatest.set(buildingId, snapshot);
+    if (!this.hermesDraining) {
+      this.hermesDraining = (async () => {
+        for (;;) {
+          const next = this.hermesLatest.entries().next();
+          if (next.done) return;
+          const [id, latest] = next.value;
+          this.hermesLatest.delete(id);
+          try {
+            await this.applyHermes(id, latest);
+          } catch (error) {
+            console.error(JSON.stringify({ level: "error", msg: "world-room: fallo al aplicar agentes de Hermes", error: String(error) }));
+          }
+        }
+      })().finally(() => {
+        this.hermesDraining = null;
+      });
+    }
+    return this.hermesDraining;
+  }
+
+  private async applyHermes(buildingId: string, snapshot: HermesSnapshot): Promise<void> {
+    const world = await this.ensureLoaded();
+    const building = world?.buildings.find((b) => b.id === buildingId);
+    if (!building || building.connector?.status === "revoked") return;
+    const plan = planHermesUpsert(building, snapshot.agents);
+    if (isStructural(plan)) {
+      // Mismo patrón que las mutaciones REST: vaciar pendientes → D1 → recargar → world.changed.
+      await this.flushPending();
+      await this.connectors.applyHermesPlan(plan);
+      await this.reloadFromStore();
+    }
+    await this.applyStateUpdates(plan.stateUpdates);
+  }
+
+  /** Cambios de estado de agentes de Hermes por la ruta de ingesta (difusión inmediata). */
+  private async applyStateUpdates(updates: readonly HermesStateUpdate[]): Promise<void> {
+    for (const u of updates) {
+      const event: NormalizedAgentStateEvent = { agentId: u.agentId, state: u.state, at: u.at, task: u.task, tokensToday: u.tokensToday };
+      await this.ingestAgentState(event);
+    }
+  }
+
+  // --- Auditoría ---
+
+  /** Escribe la entrada (detalle cifrado con AES_KEY). Lanza si D1 falla: el llamador decide. */
+  private async audit(input: AuditInput): Promise<void> {
+    const key = await importAuditKey(this.env.AES_KEY);
+    const record = await sealAuditRecord(key.ok ? key.key : null, input, crypto.randomUUID(), new Date().toISOString());
+    await this.connectors.insertAudit(record);
+  }
+
+  // --- Terminal ---
+
+  private async acceptTerminal(request: Request): Promise<Response> {
+    const buildingId = request.headers.get("X-AC-Building-Id");
+    const actor = request.headers.get("X-AC-Actor");
+    if (!buildingId || !actor) return jsonResponse(400, { error: "Petición de terminal incompleta" });
+    if (!this.world?.buildings.some((b) => b.id === buildingId)) return jsonResponse(404, { error: `No existe el servidor ${buildingId}` });
+    const sessionId = crypto.randomUUID();
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
+    this.ctx.acceptWebSocket(server, [TAG_TERMINAL, terminalBuildingTag(buildingId), terminalSessionTag(sessionId)]);
+    const now = Date.now();
+    const attachment: TerminalAttachment = {
+      kind: "terminal",
+      buildingId,
+      sessionId,
+      actor,
+      mode: null,
+      ready: false,
+      openedAt: now,
+      lastActivityAt: now,
+      line: newLineState(),
+    };
+    server.serializeAttachment(attachment);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private sendTerminal(ws: WebSocket, message: TerminalServerMessage): void {
+    sendJson(ws, message);
+  }
+
+  private terminalReady(ws: WebSocket, att: TerminalAttachment): void {
+    this.sendTerminal(ws, {
+      type: "term.ready",
+      sessionId: att.sessionId,
+      mode: att.mode ?? "readonly",
+      allowlist: READONLY_COMMANDS,
+      idleTimeoutSec: TERMINAL_IDLE_TIMEOUT_SEC,
+    });
+  }
+
+  /** Serializa por sesión: la auditoría (await) no puede desordenar la entrada. */
+  private onTerminalMessage(ws: WebSocket, sessionId: string, raw: string | ArrayBuffer): Promise<void> {
+    const previous = this.terminalChains.get(sessionId) ?? Promise.resolve();
+    const next = previous
+      .then(() => this.handleTerminalMessage(ws, raw))
+      .catch((error: unknown) => {
+        console.error(JSON.stringify({ level: "error", msg: "world-room: fallo en la terminal", error: String(error) }));
+        this.sendTerminal(ws, { type: "term.error", message: "Error interno de la terminal: la sesión se cierra." });
+        closeQuietly(ws, 1011, "error");
+      });
+    this.terminalChains.set(sessionId, next);
+    void next.finally(() => {
+      if (this.terminalChains.get(sessionId) === next) this.terminalChains.delete(sessionId);
+    });
+    return next;
+  }
+
+  private async handleTerminalMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {
+    const att = terminalAttachment(ws); // fresco: el mensaje anterior pudo cambiarlo
+    if (!att || typeof raw !== "string") return;
+    const message = parseTerminalClientMessage(raw);
+    if (!message) {
+      this.sendTerminal(ws, { type: "term.error", message: "Mensaje de terminal no válido" });
+      return;
+    }
+    const world = await this.ensureLoaded();
+    const building = world?.buildings.find((b) => b.id === att.buildingId);
+    if (!building) {
+      await this.closeTerminal(ws, att, "el servidor ya no existe", null, { notifyConnector: false, sendExit: true });
+      return;
+    }
+    const now = Date.now();
+    const base = { buildingId: att.buildingId, sessionId: att.sessionId, actor: att.actor };
+
+    switch (message.type) {
+      case "term.open": {
+        if (att.mode !== null) {
+          this.sendTerminal(ws, { type: "term.error", message: "La sesión ya está abierta" });
+          return;
+        }
+        const connector = building.connector;
+        const socket = this.connectorSocket(building.id);
+        if (!connector || connector.status !== "online" || !socket) {
+          this.sendTerminal(ws, { type: "term.error", message: "El connector de este servidor no está en línea." });
+          return;
+        }
+        if (message.mode === "pty") {
+          const reason = ptyOpenError(connector.terminalEnabled, message.confirm);
+          if (reason) {
+            this.sendTerminal(ws, { type: "term.error", message: reason });
+            return;
+          }
+        }
+        // Auditar ANTES de abrir: si no se puede registrar, no se abre.
+        const detail = message.mode === "pty" ? `terminal completa ${message.cols}x${message.rows}` : "solo lectura";
+        await this.audit({ ...base, kind: "terminal.open", mode: message.mode, detail });
+        att.mode = message.mode;
+        att.lastActivityAt = now;
+        att.ready = message.mode === "readonly";
+        ws.serializeAttachment(att);
+        if (message.mode === "readonly") this.terminalReady(ws, att);
+        else this.sendToConnector(socket, { type: "pty.open", sessionId: att.sessionId, cols: message.cols, rows: message.rows });
+        return;
+      }
+      case "term.exec": {
+        if (att.mode !== "readonly" || !att.ready) {
+          this.sendTerminal(ws, { type: "term.error", message: "term.exec solo existe en una sesión de solo lectura abierta" });
+          return;
+        }
+        const command = message.command;
+        if (!isReadonlyCommand(command)) {
+          // El intento queda auditado; el comando NUNCA llega al servidor.
+          await this.audit({ ...base, kind: "command", mode: "readonly", detail: `RECHAZADO: ${command}` });
+          this.sendTerminal(ws, { type: "term.error", message: "Comando no permitido en modo solo lectura." });
+          return;
+        }
+        const socket = this.connectorSocket(building.id);
+        if (!socket) {
+          this.sendTerminal(ws, { type: "term.error", message: "El connector de este servidor no está en línea." });
+          return;
+        }
+        await this.audit({ ...base, kind: "command", mode: "readonly", detail: command });
+        att.lastActivityAt = now;
+        ws.serializeAttachment(att);
+        this.sendToConnector(socket, { type: "exec", sessionId: att.sessionId, command });
+        return;
+      }
+      case "term.input": {
+        if (att.mode !== "pty" || !att.ready) {
+          this.sendTerminal(ws, { type: "term.error", message: "La entrada solo se admite en una terminal completa abierta" });
+          return;
+        }
+        if (!building.connector?.terminalEnabled) {
+          await this.closeTerminal(ws, att, "terminal completa deshabilitada", null, { notifyConnector: true, sendExit: true });
+          return;
+        }
+        const socket = this.connectorSocket(building.id);
+        const bytes = base64ToBytes(message.b64);
+        if (!socket || !bytes) {
+          this.sendTerminal(ws, { type: "term.error", message: "El connector de este servidor no está en línea." });
+          return;
+        }
+        // Cada línea completa (Enter) se audita antes de que el carácter llegue al shell.
+        for (const line of feedLine(att.line, bytes)) {
+          await this.audit({ ...base, kind: "command", mode: "pty", detail: line });
+        }
+        att.lastActivityAt = now;
+        ws.serializeAttachment(att);
+        this.sendToConnector(socket, { type: "pty.data", sessionId: att.sessionId, b64: message.b64 });
+        return;
+      }
+      case "term.resize": {
+        const socket = this.connectorSocket(building.id);
+        if (att.mode === "pty" && att.ready && socket) {
+          this.sendToConnector(socket, { type: "pty.resize", sessionId: att.sessionId, cols: message.cols, rows: message.rows });
+        }
+        return;
+      }
+      case "term.close":
+        await this.closeTerminal(ws, att, "sesión cerrada", null, { notifyConnector: true, sendExit: true });
+        return;
+    }
+  }
+
+  /** Mensajes del connector para una sesión: solo a terminales del MISMO servidor. */
+  private async relayToTerminal(
+    connector: ConnectorAttachment,
+    message: Exclude<ConnectorInbound, { type: "hello" | "heartbeat" | "agents" }>,
+  ): Promise<void> {
+    if (message.sessionId === null) return;
+    const ws = this.ctx.getWebSockets(terminalSessionTag(message.sessionId))[0];
+    const att = ws ? terminalAttachment(ws) : null;
+    if (!ws || !att || att.buildingId !== connector.buildingId) return;
+    switch (message.type) {
+      case "exec.output":
+      case "pty.data":
+        this.sendTerminal(ws, { type: "term.output", b64: message.b64 });
+        return;
+      case "exec.exit":
+        // Fin de UN comando de solo lectura: la sesión sigue abierta para el siguiente.
+        this.sendTerminal(ws, { type: "term.exit", code: message.code, reason: message.reason || "comando finalizado" });
+        return;
+      case "pty.opened":
+        if (att.mode === "pty" && !att.ready) {
+          att.ready = true;
+          ws.serializeAttachment(att);
+          this.terminalReady(ws, att);
+        }
+        return;
+      case "pty.exit":
+        await this.closeTerminal(ws, att, message.reason || "el shell terminó", message.code, { notifyConnector: false, sendExit: true });
+        return;
+      case "error":
+        this.sendTerminal(ws, { type: "term.error", message: message.message });
+        if (att.mode === "pty" && !att.ready) {
+          // La PTY no llegó a abrirse (p. ej. connector sin --allow-pty).
+          await this.closeTerminal(ws, att, `no se abrió: ${message.message}`, null, { notifyConnector: false, sendExit: true });
+        }
+        return;
+    }
+  }
+
+  /** Cierra la sesión: avisa al connector, audita (línea pendiente + cierre) y cierra el socket. */
+  private async closeTerminal(
+    ws: WebSocket,
+    att: TerminalAttachment,
+    reason: string,
+    code: number | null,
+    opts: { notifyConnector: boolean; sendExit: boolean },
+  ): Promise<void> {
+    const mode = att.mode;
+    const pending = flushLine(att.line);
+    // Se marca cerrada antes de los awaits: un segundo cierre concurrente no duplica auditoría.
+    att.mode = null;
+    att.ready = false;
+    try {
+      ws.serializeAttachment(att);
+    } catch {
+      // Socket ya cerrado: el adjunto da igual.
+    }
+    if (mode !== null) {
+      if (opts.notifyConnector) {
+        const socket = this.connectorSocket(att.buildingId);
+        if (socket) this.sendToConnector(socket, { type: "session.close", sessionId: att.sessionId });
+      }
+      const base = { buildingId: att.buildingId, sessionId: att.sessionId, actor: att.actor, mode };
+      try {
+        if (pending !== null && mode === "pty") await this.audit({ ...base, kind: "command", detail: `${pending} (sin Enter)` });
+        await this.audit({ ...base, kind: "terminal.close", detail: reason });
+      } catch (error) {
+        console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudo auditar el cierre", error: String(error) }));
+      }
+    }
+    if (opts.sendExit) {
+      this.sendTerminal(ws, { type: "term.exit", code, reason });
+      closeQuietly(ws, 1000, "cerrada");
+    }
+  }
+
+  private async closeBuildingTerminals(buildingId: string, reason: string, onlyPty: boolean): Promise<void> {
+    for (const ws of this.ctx.getWebSockets(terminalBuildingTag(buildingId))) {
+      const att = terminalAttachment(ws);
+      if (!att || (onlyPty && att.mode !== "pty")) continue;
+      await this.closeTerminal(ws, att, reason, null, { notifyConnector: true, sendExit: true });
     }
   }
 }

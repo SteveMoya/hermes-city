@@ -26,6 +26,11 @@
     "../src/lib/protocol.ts",
     "../tests/unit/rules.test.ts",
     "../tests/unit/validation.test.ts",
-    "../tests/unit/jwt.test.ts"
+    "../tests/unit/jwt.test.ts",
+    "../tests/unit/connector-auth.test.ts",
+    "../tests/unit/connector-tokens.test.ts",
+    "../tests/unit/audit-crypto.test.ts",
+    "../tests/unit/terminal-lines.test.ts",
+    "../tests/unit/hermes-upsert.test.ts"
   ]
 }

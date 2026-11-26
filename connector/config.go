@@ -1,0 +1,139 @@
+package main
+
+// Configuración local del connector: URL del Worker, id y secreto del connector.
+// Se guarda con permisos 0600 (directorio 0700) y se niega a leerla si otros usuarios pueden.
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Config se persiste como JSON. El secreto nunca se imprime ni se registra en logs.
+type Config struct {
+	URL         string `json:"url"`
+	ConnectorID string `json:"connectorId"`
+	Secret      string `json:"secret"`
+	BuildingID  string `json:"buildingId,omitempty"`
+}
+
+// defaultConfigPath → ~/.config/agents-city/connector.json (o $XDG_CONFIG_HOME).
+func defaultConfigPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("no se encontró el directorio de configuración: %w", err)
+	}
+	return filepath.Join(dir, "agents-city", "connector.json"), nil
+}
+
+func resolveConfigPath(flagValue string) (string, error) {
+	if strings.TrimSpace(flagValue) != "" {
+		return flagValue, nil
+	}
+	return defaultConfigPath()
+}
+
+// saveConfig escribe de forma atómica (temporal + rename) con permisos 0600.
+func saveConfig(path string, cfg Config) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("no se pudo crear %s: %w", dir, err)
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".connector-*.json")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // no-op tras el rename
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
+}
+
+// loadConfig lee y valida la configuración; rechaza archivos legibles por otros usuarios.
+func loadConfig(path string) (Config, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return Config{}, fmt.Errorf("no hay configuración en %s: registra el connector primero (agents-city-connector register --url … --token …)", path)
+		}
+		return Config{}, err
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return Config{}, fmt.Errorf("permisos demasiado abiertos en %s (%o): ejecuta chmod 600", path, info.Mode().Perm())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, err
+	}
+	var cfg Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return Config{}, fmt.Errorf("configuración ilegible en %s: %w", path, err)
+	}
+	if cfg.URL == "" || cfg.ConnectorID == "" || cfg.Secret == "" {
+		return Config{}, fmt.Errorf("configuración incompleta en %s: vuelve a registrar el connector", path)
+	}
+	if _, err := normalizeBaseURL(cfg.URL); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+// normalizeBaseURL exige https (http solo para localhost en desarrollo), sin credenciales,
+// query ni fragmento; quita la barra final.
+func normalizeBaseURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", errors.New("falta --url (p. ej. https://agents.example.com)")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("URL no válida: %w", err)
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Host == "" {
+		return "", errors.New("la URL debe ser solo esquema://host[:puerto][/ruta]")
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		host := u.Hostname()
+		if host != "localhost" && host != "127.0.0.1" && host != "::1" {
+			return "", errors.New("http solo se permite contra localhost; usa https")
+		}
+	default:
+		return "", errors.New("la URL debe empezar por https://")
+	}
+	return strings.TrimRight(u.Scheme+"://"+u.Host+u.EscapedPath(), "/"), nil
+}
+
+// websocketURL convierte la URL base en la del socket del connector.
+func websocketURL(base string) string {
+	switch {
+	case strings.HasPrefix(base, "https://"):
+		return "wss://" + strings.TrimPrefix(base, "https://") + "/ws/connector"
+	case strings.HasPrefix(base, "http://"):
+		return "ws://" + strings.TrimPrefix(base, "http://") + "/ws/connector"
+	default:
+		return base + "/ws/connector"
+	}
+}
