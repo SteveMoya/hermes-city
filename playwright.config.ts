@@ -9,7 +9,7 @@ export default defineConfig({
   workers: 1,
   reporter: [["list"]],
   use: {
-    baseURL: "http://localhost:4321",
+    baseURL: "http://localhost:4173",
     ...devices["Desktop Chrome"],
     viewport: { width: 1440, height: 900 },
     launchOptions: {
@@ -17,10 +17,11 @@ export default defineConfig({
     },
   },
   webServer: {
-    command: "pnpm build && pnpm preview --port 4321",
-    url: "http://localhost:4321",
+    // Puerto propio (no 4321) para no reutilizar por error un `astro dev` abierto.
+    command: "pnpm build && pnpm preview --port 4173",
+    url: "http://localhost:4173",
     timeout: 180_000,
-    // Reutiliza un `pnpm preview` ya abierto; si no hay ninguno, construye y lo levanta.
+    // Reutiliza un `pnpm preview` ya abierto en 4173; si no hay ninguno, construye y lo levanta.
     reuseExistingServer: true,
   },
 });

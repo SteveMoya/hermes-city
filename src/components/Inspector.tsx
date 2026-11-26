@@ -12,9 +12,12 @@ import {
   type StateInfo,
   type World,
 } from "../lib/types";
+import type { Alert, AlertSeverity } from "../lib/protocol";
 
 export interface InspectorProps {
   world: World;
+  /** Alertas abiertas del mundo (Fase 2); se listan en la ficha del servidor afectado. */
+  alerts?: readonly Alert[];
   selection: Selection;
   onSelect: (selection: Selection) => void;
 }
@@ -175,6 +178,30 @@ function Metrics({ metrics, now }: { metrics: BuildingMetrics | null; now: numbe
   );
 }
 
+const SEVERITY_INFO: Record<AlertSeverity, StateInfo> = {
+  info: { label: "Info", color: "#60A5FA" },
+  warning: { label: "Aviso", color: "#FBBF24" },
+  critical: { label: "Crítica", color: "#F87171" },
+};
+
+function AlertList({ alerts, now }: { alerts: readonly Alert[]; now: number }) {
+  return (
+    <ul className="space-y-2" data-testid="building-alerts">
+      {alerts.map((alert) => (
+        <li key={alert.id} className="border border-line bg-panel-2/40 px-3 py-2 text-xs">
+          <span className="flex items-center justify-between gap-2">
+            <StateChip info={SEVERITY_INFO[alert.severity]} prefix="Severidad" />
+            <time dateTime={alert.createdAt} className="shrink-0 text-[11px] text-ink-dim">
+              {formatRelativeTime(alert.createdAt, now)}
+            </time>
+          </span>
+          <span className="mt-1 block break-words text-ink">{alert.message}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 const itemClass =
   "w-full border border-line bg-panel-2/40 px-3 py-2 text-left hover:border-accent hover:bg-panel-2 motion-safe:transition-colors";
 
@@ -216,14 +243,17 @@ function WorldLevel({ world, onSelect }: { world: World; onSelect: InspectorProp
 
 function BuildingLevel({
   building,
+  alerts,
   now,
   onSelect,
 }: {
   building: Building;
+  alerts: readonly Alert[];
   now: number;
   onSelect: InspectorProps["onSelect"];
 }) {
   const floors = [...building.floors].sort((a, b) => b.position - a.position);
+  const open = alerts.filter((a) => a.buildingId === building.id && a.resolvedAt === null);
   return (
     <>
       <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
@@ -244,6 +274,11 @@ function BuildingLevel({
       <Section title="Métricas">
         <Metrics metrics={building.metrics} now={now} />
       </Section>
+      {open.length > 0 && (
+        <Section title={`Alertas abiertas (${open.length})`}>
+          <AlertList alerts={open} now={now} />
+        </Section>
+      )}
       <Section title={`Pisos (${building.floors.length})`}>
         <ul className="space-y-2">
           {floors.map((f) => {
@@ -357,7 +392,9 @@ function AgentLevel({ agent, now }: { agent: Agent; now: number }) {
 
 // --- Componente principal ---
 
-export default function Inspector({ world, selection, onSelect }: InspectorProps) {
+const NO_ALERTS: readonly Alert[] = [];
+
+export default function Inspector({ world, alerts = NO_ALERTS, selection, onSelect }: InspectorProps) {
   const now = useNow(30_000);
   const { building, floor, agent } = resolveSelection(world, selection);
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -415,7 +452,7 @@ export default function Inspector({ world, selection, onSelect }: InspectorProps
     kicker = "Servidor";
     back = <BackButton label="Ciudad" onClick={() => onSelect({ level: "world" })} />;
     chip = <StateChip info={SERVER_STATE_INFO[building.state]} prefix="Estado" />;
-    body = <BuildingLevel building={building} now={now} onSelect={onSelect} />;
+    body = <BuildingLevel building={building} alerts={alerts} now={now} onSelect={onSelect} />;
   }
 
   // Migas de pan solo informativas; la navegación es con el botón volver o Escape.

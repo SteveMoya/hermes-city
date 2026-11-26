@@ -11,6 +11,7 @@ import type {
   Floor,
   FloorKind,
   Selection,
+  World,
 } from "../lib/types";
 import { AGENT_STATE_INFO, DEPARTMENTS, SERVER_STATE_INFO } from "../lib/types";
 import {
@@ -98,6 +99,12 @@ interface BuildingRecord {
   glowMaterial: THREE.SpriteMaterial;
   lamp: THREE.MeshBasicMaterial;
   phase: number;
+  /** Rótulo con nombre, host y estado: se redibuja si cambia alguno de los tres. */
+  label: THREE.Sprite;
+  labelMaterial: THREE.SpriteMaterial;
+  labelKey: string;
+  /** Entrada del rótulo en boundsLabels (su tamaño cuenta para el encuadre). */
+  labelBounds: { center: THREE.Vector3; w: number; h: number };
 }
 
 interface Animated {
@@ -107,12 +114,32 @@ interface Animated {
   rest: () => void;
 }
 
+/**
+ * Firma de todo lo que define la geometría: ids y orden de edificios, pisos (por posición) y
+ * agentes, además de posiciones, skins y tipo de piso. Si coincide, setWorld actualiza en sitio.
+ */
+function worldStructureKey(world: World): string {
+  const parts: string[] = [];
+  for (const b of world.buildings) {
+    const s = b.skin;
+    parts.push(`B:${b.id}|${b.position.x},${b.position.z}|${s.facadeColor},${s.accentColor},${s.timeOfDay}`);
+    const floors = [...b.floors].sort((x, y) => x.position - y.position);
+    for (const f of floors) {
+      parts.push(`F:${f.id}|${f.position}|${f.kind}`);
+      for (const a of f.agents) parts.push(`A:${a.id}`);
+    }
+  }
+  return parts.join("\n");
+}
+
 /* ------------------------------------------------------------------ */
 /* Escena                                                               */
 /* ------------------------------------------------------------------ */
 
 export function createCityScene(options: CitySceneOptions): CitySceneHandle {
-  const { container, world } = options;
+  const { container } = options;
+  let currentWorld = options.world;
+  let currentSelection: Selection = { level: "world" };
   let reducedMotion = options.reducedMotion;
   // Estado del bucle: se declara antes que cualquier función que marque `dirty`.
   let dirty = true;
@@ -134,6 +161,7 @@ export function createCityScene(options: CitySceneOptions): CitySceneHandle {
     container.appendChild(fallback);
     container.dataset["ready"] = "no-webgl";
     return {
+      setWorld: () => undefined,
       setSelection: () => undefined,
       setViewportInset: () => undefined,
       setReducedMotion: () => undefined,
@@ -199,12 +227,15 @@ export function createCityScene(options: CitySceneOptions): CitySceneHandle {
 
   const standardCache = new Map<string, THREE.MeshStandardMaterial>();
   const basicCache = new Map<string, THREE.MeshBasicMaterial>();
+  /** Materiales compartidos entre edificios: una reconstrucción no los libera. */
+  const sharedMaterials = new Set<THREE.Material>();
   const std = (color: string, roughness = 0.85, metalness = 0.05): THREE.MeshStandardMaterial => {
     const k = `${color}:${roughness}:${metalness}`;
     let m = standardCache.get(k);
     if (!m) {
       m = new THREE.MeshStandardMaterial({ color, roughness, metalness });
       standardCache.set(k, m);
+      sharedMaterials.add(m);
     }
     return m;
   };
@@ -213,6 +244,7 @@ export function createCityScene(options: CitySceneOptions): CitySceneHandle {
     if (!m) {
       m = new THREE.MeshBasicMaterial({ color });
       basicCache.set(color, m);
+      sharedMaterials.add(m);
     }
     return m;
   };
@@ -264,12 +296,16 @@ export function createCityScene(options: CitySceneOptions): CitySceneHandle {
   scene.add(ground);
 
   // --- Edificios ------------------------------------------------------
-  world.buildings.forEach((building, bIndex) => buildBuilding(building, bIndex));
+  // Todo lo que depende del mundo cuelga de `city`: reconstruir = sustituir este grupo.
+  let city = new THREE.Group();
+  scene.add(city);
+  let structureKey = worldStructureKey(currentWorld);
+  currentWorld.buildings.forEach((building, bIndex) => buildBuilding(building, bIndex));
 
   function buildBuilding(building: Building, bIndex: number): void {
     const group = new THREE.Group();
     group.position.set(building.position.x, 0, building.position.z);
-    scene.add(group);
+    city.add(group);
 
     const facade = building.skin.facadeColor;
     const accent = building.skin.accentColor;
@@ -317,24 +353,9 @@ export function createCityScene(options: CitySceneOptions): CitySceneHandle {
     glow.position.copy(bulb.position);
     glow.scale.setScalar(1.1);
     group.add(glow);
-    buildingRecords.set(building.id, {
-      building,
-      roofTop,
-      glow,
-      glowMaterial,
-      lamp,
-      phase: bIndex * 1.7,
-    });
 
     // Rótulo: nombre + host + estado en texto (el estado nunca solo por color).
-    const label = createLabelTexture(
-      [
-        { text: building.name, color: "#F1F5F9", size: 20, bold: true },
-        { text: building.host, color: "#A3B3CC", size: 14 },
-        { text: `● ${SERVER_STATE_INFO[building.state].label.toUpperCase()}`, color: stateColor, size: 13, bold: true },
-      ],
-      accent,
-    );
+    const label = buildingLabelTexture(building);
     const labelMaterial = new THREE.SpriteMaterial({
       map: label.texture,
       transparent: true,
@@ -362,11 +383,46 @@ export function createCityScene(options: CitySceneOptions): CitySceneHandle {
         }
       }
     }
-    boundsLabels.push({
+    const labelBounds = {
       center: new THREE.Vector3(building.position.x, roofTop + 1.05, building.position.z),
       w: lw,
       h: lh,
+    };
+    boundsLabels.push(labelBounds);
+
+    buildingRecords.set(building.id, {
+      building,
+      roofTop,
+      glow,
+      glowMaterial,
+      lamp,
+      phase: bIndex * 1.7,
+      label: labelSprite,
+      labelMaterial,
+      labelKey: buildingLabelKey(building),
+      labelBounds,
     });
+  }
+
+  function buildingLabelKey(building: Building): string {
+    return `${building.name}\u0000${building.host}\u0000${building.state}`;
+  }
+
+  /** Textura del rótulo (cacheada en sprites.ts por contenido: no se libera al cambiarla). */
+  function buildingLabelTexture(building: Building): ReturnType<typeof createLabelTexture> {
+    return createLabelTexture(
+      [
+        { text: building.name, color: "#F1F5F9", size: 20, bold: true },
+        { text: building.host, color: "#A3B3CC", size: 14 },
+        {
+          text: `● ${SERVER_STATE_INFO[building.state].label.toUpperCase()}`,
+          color: SERVER_STATE_INFO[building.state].color,
+          size: 13,
+          bold: true,
+        },
+      ],
+      building.skin.accentColor,
+    );
   }
 
   function buildFloor(parent: THREE.Group, building: Building, floor: Floor, index: number, bIndex: number): void {
@@ -447,12 +503,8 @@ export function createCityScene(options: CitySceneOptions): CitySceneHandle {
   }
 
   function addAgent(parent: THREE.Group, building: Building, floor: Floor, agent: Agent, x: number, i: number): void {
-    const base = createAgentTexture(agent.sprite.palette, agent.state);
-    // Clon por agente: comparte la imagen en GPU pero tiene su propio offset de frame.
-    const texture = base.clone();
+    const texture = agentTexture(agent);
     const anim = ANIMATIONS[agent.state];
-    texture.repeat.set(1 / anim.frames, 1);
-    texture.offset.set(0, 0);
     const material = new THREE.SpriteMaterial({
       map: texture,
       transparent: true,
@@ -480,6 +532,14 @@ export function createCityScene(options: CitySceneOptions): CitySceneHandle {
     };
     agentRecords.set(agent.id, record);
     applyAgentRest(record);
+  }
+
+  /** Clon por agente: comparte la imagen en GPU pero tiene su propio offset de frame. */
+  function agentTexture(agent: Agent): THREE.Texture {
+    const texture = createAgentTexture(agent.sprite.palette, agent.state).clone();
+    texture.repeat.set(1 / ANIMATIONS[agent.state].frames, 1);
+    texture.offset.set(0, 0);
+    return texture;
   }
 
   /* ---------------- Mobiliario por tipo de piso ---------------- */
@@ -668,6 +728,7 @@ export function createCityScene(options: CitySceneOptions): CitySceneHandle {
   let chipY = Number.NaN;
 
   function setSelection(selection: Selection): void {
+    currentSelection = selection;
     highlight.visible = false;
     agentRing.visible = false;
     chipFloor = null;
@@ -1096,9 +1157,128 @@ export function createCityScene(options: CitySceneOptions): CitySceneHandle {
   if (reducedMotion) applyRestAll();
   raf = requestAnimationFrame(tick);
 
+  /* ---------------- Mundo en vivo (Fase 2) ---------------- */
+
+  /**
+   * Aplica un mundo nuevo. Si la estructura (edificios, pisos y agentes por id/orden, skins,
+   * posiciones) no cambió, actualiza en sitio; si cambió, reconstruye `city` conservando cámara,
+   * zoom, desplazamiento y selección (si el elemento seleccionado sigue existiendo).
+   */
+  function setWorld(next: World): void {
+    if (disposed || next === currentWorld) return;
+    currentWorld = next;
+    const key = worldStructureKey(next);
+    if (key === structureKey) {
+      updateInPlace(next);
+    } else {
+      structureKey = key;
+      rebuildCity(next);
+    }
+    // Reaplica la selección con los registros actuales: si el id ya no existe, se quitan chip y resaltado.
+    setSelection(currentSelection);
+  }
+
+  function updateInPlace(next: World): void {
+    let labelResized = false;
+    for (const building of next.buildings) {
+      const rec = buildingRecords.get(building.id);
+      if (!rec) continue;
+      if (rec.building.state !== building.state) {
+        const color = SERVER_STATE_INFO[building.state].color;
+        rec.lamp.color.set(color);
+        rec.glowMaterial.color.set(color);
+      }
+      rec.building = building;
+      const labelKey = buildingLabelKey(building);
+      if (labelKey !== rec.labelKey) {
+        rec.labelKey = labelKey;
+        const label = buildingLabelTexture(building);
+        rec.labelMaterial.map = label.texture;
+        const lw = label.width / LABEL_PX_PER_UNIT;
+        const lh = label.height / LABEL_PX_PER_UNIT;
+        rec.label.scale.set(lw, lh, 1);
+        if (lw !== rec.labelBounds.w || lh !== rec.labelBounds.h) {
+          rec.labelBounds.w = lw;
+          rec.labelBounds.h = lh;
+          labelResized = true;
+        }
+      }
+      for (const floor of building.floors) {
+        const fr = floorRecords.get(floor.id);
+        if (fr) {
+          fr.floor = floor;
+          fr.building = building;
+        }
+        for (const agent of floor.agents) {
+          const ar = agentRecords.get(agent.id);
+          if (!ar) continue;
+          const prev = ar.agent;
+          ar.agent = agent;
+          if (prev.state === agent.state && prev.sprite.palette === agent.sprite.palette) continue;
+          // Nueva hoja de sprites (estado/paleta): el clon anterior se libera; la imagen base sigue en caché.
+          const texture = agentTexture(agent);
+          ar.texture.dispose();
+          ar.material.map = texture;
+          ar.texture = texture;
+          const anim = ANIMATIONS[agent.state];
+          ar.state = agent.state;
+          ar.frames = anim.frames;
+          ar.fps = anim.fps;
+          // Restablece frame, altura y tinte (p. ej. al salir de error); el bucle retoma la animación.
+          applyAgentRest(ar);
+        }
+      }
+    }
+    if (labelResized) {
+      computeBounds();
+      clampPan();
+      updateFrustum();
+    }
+    dirty = true;
+  }
+
+  function rebuildCity(next: World): void {
+    scene.remove(city);
+    disposeCity(city);
+    city = new THREE.Group();
+    scene.add(city);
+    pickables.length = 0;
+    floorRecords.clear();
+    agentRecords.clear();
+    buildingRecords.clear();
+    animated.length = 0;
+    boundsPoints.length = 0;
+    boundsLabels.length = 0;
+    next.buildings.forEach((building, bIndex) => buildBuilding(building, bIndex));
+    if (reducedMotion) applyRestAll();
+    // Cámara, zoom y pan se conservan; solo se recalcula la caja de la ciudad.
+    computeBounds();
+    clampPan();
+    updateFrustum();
+  }
+
+  /**
+   * Libera lo propio de la ciudad anterior: materiales no compartidos y clones de textura de
+   * los agentes. Geometrías y texturas cacheadas (ventanas, halo, rótulos) son compartidas.
+   */
+  function disposeCity(group: THREE.Group): void {
+    for (const rec of agentRecords.values()) rec.texture.dispose();
+    const materials = new Set<THREE.Material>();
+    group.traverse((object) => {
+      if (object instanceof THREE.Mesh || object instanceof THREE.LineSegments || object instanceof THREE.Sprite) {
+        const mat: THREE.Material | THREE.Material[] = object.material;
+        for (const m of Array.isArray(mat) ? mat : [mat]) {
+          if (!sharedMaterials.has(m)) materials.add(m);
+        }
+      }
+    });
+    for (const m of materials) m.dispose();
+  }
+
   /* ---------------- API pública ---------------- */
 
   return {
+    setWorld,
     setSelection,
     setViewportInset(bottomPx: number) {
       const next = Math.max(0, Math.min(viewH * 0.8, Number.isFinite(bottomPx) ? bottomPx : 0));

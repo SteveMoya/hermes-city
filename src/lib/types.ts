@@ -193,6 +193,12 @@ export interface CitySceneOptions {
 }
 
 export interface CitySceneHandle {
+  /**
+   * Aplica un mundo actualizado (Fase 2: datos en vivo). Si solo cambian estados/tareas,
+   * actualiza en sitio (sprites, balizas); si cambia la estructura, reconstruye la ciudad
+   * conservando cámara, zoom y selección cuando el elemento sigue existiendo.
+   */
+  setWorld: (world: World) => void;
   /** Refleja la selección venida del inspector (volumen translúcido + chip del piso). */
   setSelection: (selection: Selection) => void;
   /** Desplazamiento vertical del encuadre en píxeles CSS (hoja inferior en móvil). */
