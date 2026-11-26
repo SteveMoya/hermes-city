@@ -1,0 +1,27 @@
+# Worker de agents.city (Fase 2). Solo desarrollo local por ahora: no hay deploy autorizado.
+name = "agents-city-api"
+main = "src/index.ts"
+compatibility_date = "2026-11-20"
+
+# Variables públicas (nada secreto aquí). Si ACCESS_TEAM_DOMAIN y ACCESS_AUD están vacíos,
+# la API solo responde con DEV_AUTH_BYPASS=true en worker/.dev.vars (local); si no, 401.
+[vars]
+WORLD_ID = "demo"
+ACCESS_TEAM_DOMAIN = ""
+ACCESS_AUD = ""
+
+[[d1_databases]]
+binding = "DB"
+database_name = "agents-city"
+# SOLO LOCAL: id de relleno para `wrangler dev` / migraciones --local.
+# Antes de un deploy hay que sustituirlo por el id real de `wrangler d1 create agents-city`.
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[durable_objects.bindings]]
+name = "WORLD_ROOM"
+class_name = "WorldRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["WorldRoom"]

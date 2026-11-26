@@ -1,0 +1,4 @@
+# Copia este archivo a worker/.dev.vars (ignorado por git) para desarrollo local.
+# DEV_AUTH_BYPASS=true permite usar la API sin Cloudflare Access SOLO en local.
+# Nunca lo definas en producción: allí se configuran ACCESS_TEAM_DOMAIN y ACCESS_AUD.
+DEV_AUTH_BYPASS=true
