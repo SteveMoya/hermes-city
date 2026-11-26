@@ -1,4 +1,6 @@
 // Inspector: recorrido mundo → servidor → piso → agente sin depender del canvas (RF-10..RF-14).
+// Fase 3: la ficha del servidor incluye el panel del connector y la terminal; los agentes
+// reales de Hermes llevan la insignia HERMES y su tarea en vivo.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AGENT_STATE_INFO,
@@ -7,12 +9,14 @@ import {
   type Agent,
   type Building,
   type BuildingMetrics,
+  type ConnectorInfo,
   type Floor,
   type Selection,
   type StateInfo,
   type World,
 } from "../lib/types";
-import type { Alert, AlertSeverity } from "../lib/protocol";
+import type { Alert, AlertSeverity, TerminalMode, WorldSourceKind } from "../lib/protocol";
+import ConnectorPanel from "./ConnectorPanel";
 
 export interface InspectorProps {
   world: World;
@@ -20,7 +24,18 @@ export interface InspectorProps {
   alerts?: readonly Alert[];
   selection: Selection;
   onSelect: (selection: Selection) => void;
+  /** demo | api: las acciones del connector solo se habilitan con datos reales. */
+  sourceKind?: WorldSourceKind;
+  /** Abre la terminal sobre la ciudad; `trigger` recibe el foco al cerrarla. */
+  onOpenTerminal?: (buildingId: string, mode: TerminalMode, trigger: HTMLElement | null) => void;
+  /** Resultado de revocar o conmutar la terminal completa (actualización inmediata del mundo). */
+  onConnectorChange?: (buildingId: string, connector: ConnectorInfo | null) => void;
 }
+
+/** Acciones de Fase 3 que el inspector pasa a la ficha del servidor. */
+type ConnectorActions = Pick<InspectorProps, "onOpenTerminal" | "onConnectorChange"> & {
+  sourceKind: WorldSourceKind;
+};
 
 // --- Utilidades de formato ---
 
@@ -100,6 +115,19 @@ function StateChip({ info, prefix }: { info: StateInfo; prefix: string }) {
       <span aria-hidden="true" className="inline-block size-2" style={{ backgroundColor: info.color }} />
       <span className="sr-only">{prefix}: </span>
       {info.label}
+    </span>
+  );
+}
+
+/** Agente real leído por el connector desde Hermes (texto, no solo color). */
+function HermesBadge() {
+  return (
+    <span
+      data-testid="hermes-badge"
+      title="Agente real de Hermes, en vivo desde el connector"
+      className="inline-flex shrink-0 items-center border border-[#C084FC] px-1 py-px text-[10px] font-semibold leading-none tracking-[0.14em] text-[#C084FC]"
+    >
+      HERMES
     </span>
   );
 }
@@ -246,11 +274,13 @@ function BuildingLevel({
   alerts,
   now,
   onSelect,
+  actions,
 }: {
   building: Building;
   alerts: readonly Alert[];
   now: number;
   onSelect: InspectorProps["onSelect"];
+  actions: ConnectorActions;
 }) {
   const floors = [...building.floors].sort((a, b) => b.position - a.position);
   const open = alerts.filter((a) => a.buildingId === building.id && a.resolvedAt === null);
@@ -307,6 +337,16 @@ function BuildingLevel({
           })}
         </ul>
       </Section>
+      {/* Acciones al final (PRD §13: métricas → pisos → acciones). */}
+      <Section title="Connector y terminal">
+        <ConnectorPanel
+          building={building}
+          sourceKind={actions.sourceKind}
+          relativeTime={(iso) => formatRelativeTime(iso, now)}
+          {...(actions.onOpenTerminal ? { onOpenTerminal: actions.onOpenTerminal } : {})}
+          {...(actions.onConnectorChange ? { onConnectorChange: actions.onConnectorChange } : {})}
+        />
+      </Section>
     </>
   );
 }
@@ -350,10 +390,22 @@ function FloorLevel({
                   }
                 >
                   <span className="flex items-center justify-between gap-2">
-                    <span className="truncate text-sm text-ink">{a.name}</span>
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate text-sm text-ink">{a.name}</span>
+                      {a.source === "hermes" && <HermesBadge />}
+                    </span>
                     <StateChip info={AGENT_STATE_INFO[a.state]} prefix="Estado" />
                   </span>
                   <span className="mt-0.5 block truncate text-xs text-ink-dim">{a.role}</span>
+                  {a.source === "hermes" && a.task && (
+                    <span className="mt-0.5 block truncate text-[11px] text-ink" data-testid="agent-live-task">
+                      <span className="sr-only">Tarea en vivo: </span>
+                      <span aria-hidden="true" className="text-[#C084FC]">
+                        ▸{" "}
+                      </span>
+                      {a.task}
+                    </span>
+                  )}
                 </button>
               </li>
             ))}
@@ -365,24 +417,34 @@ function FloorLevel({
 }
 
 function AgentLevel({ agent, now }: { agent: Agent; now: number }) {
+  const live = agent.source === "hermes";
   const rows: [string, ReactNode][] = [
     ["Rol", agent.role],
     ["Modelo", agent.model],
-    ["Tarea", agent.task ?? <span className="text-ink-dim">Sin tarea</span>],
+    [live ? "Tarea en vivo" : "Tarea", agent.task ?? <span className="text-ink-dim">Sin tarea</span>],
     ["Tokens hoy", <span className="tabular-nums">{numberFormat.format(agent.tokensToday)}</span>],
     ["Última actividad", <time dateTime={agent.lastSeenAt}>{formatRelativeTime(agent.lastSeenAt, now)}</time>],
     ["Sprite", `${agent.sprite.pack} / ${agent.sprite.palette}`],
   ];
   return (
     <div data-testid="agent-detail">
-      <div className="mt-3">
+      <div className="mt-3 flex flex-wrap items-center gap-2">
         <StateChip info={AGENT_STATE_INFO[agent.state]} prefix="Estado" />
+        {live && <HermesBadge />}
       </div>
+      {live && (
+        <p className="mt-2 text-[11px] leading-relaxed text-ink-dim">
+          Agente real de Hermes: estado y tarea llegan en vivo desde el connector del servidor.
+        </p>
+      )}
       <dl className="mt-4 space-y-3 text-xs">
         {rows.map(([k, v]) => (
           <div key={k}>
             <dt className={labelClass}>{k}</dt>
-            <dd className="mt-0.5 break-words text-ink">{v}</dd>
+            {/* La tarea de un agente en vivo se anuncia al cambiar (lector de pantalla). */}
+            <dd className="mt-0.5 break-words text-ink" aria-live={live && k === "Tarea en vivo" ? "polite" : undefined}>
+              {v}
+            </dd>
           </div>
         ))}
       </dl>
@@ -394,7 +456,15 @@ function AgentLevel({ agent, now }: { agent: Agent; now: number }) {
 
 const NO_ALERTS: readonly Alert[] = [];
 
-export default function Inspector({ world, alerts = NO_ALERTS, selection, onSelect }: InspectorProps) {
+export default function Inspector({
+  world,
+  alerts = NO_ALERTS,
+  selection,
+  onSelect,
+  sourceKind = "demo",
+  onOpenTerminal,
+  onConnectorChange,
+}: InspectorProps) {
   const now = useNow(30_000);
   const { building, floor, agent } = resolveSelection(world, selection);
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -452,7 +522,12 @@ export default function Inspector({ world, alerts = NO_ALERTS, selection, onSele
     kicker = "Servidor";
     back = <BackButton label="Ciudad" onClick={() => onSelect({ level: "world" })} />;
     chip = <StateChip info={SERVER_STATE_INFO[building.state]} prefix="Estado" />;
-    body = <BuildingLevel building={building} alerts={alerts} now={now} onSelect={onSelect} />;
+    const actions: ConnectorActions = {
+      sourceKind,
+      ...(onOpenTerminal ? { onOpenTerminal } : {}),
+      ...(onConnectorChange ? { onConnectorChange } : {}),
+    };
+    body = <BuildingLevel building={building} alerts={alerts} now={now} onSelect={onSelect} actions={actions} />;
   }
 
   // Migas de pan solo informativas; la navegación es con el botón volver o Escape.

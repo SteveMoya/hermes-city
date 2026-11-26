@@ -5,12 +5,15 @@
 import { demoWorld } from "../data/demo-world";
 import {
   AGENT_STATES,
+  CONNECTOR_STATUSES,
   FLOOR_KINDS,
   SERVER_STATES,
   SPRITE_PALETTES,
   type Agent,
+  type AgentSource,
   type Building,
   type BuildingMetrics,
+  type ConnectorInfo,
   type Floor,
   type ServerState,
   type World,
@@ -74,6 +77,37 @@ export function isBuildingMetrics(value: unknown): value is BuildingMetrics {
   );
 }
 
+/**
+ * Estado público del connector (Fase 3). Nunca trae secretos: solo id, estado, versión,
+ * hostname, último heartbeat y si la terminal completa está habilitada. Inválido → null.
+ */
+export function parseConnectorInfo(value: unknown): ConnectorInfo | null {
+  if (!isRecord(value)) return null;
+  const { id, status, version, hostname, lastHeartbeatAt, terminalEnabled } = value;
+  if (
+    !isString(id) ||
+    !oneOf(CONNECTOR_STATUSES, status) ||
+    !(version === null || isString(version)) ||
+    !(hostname === null || isString(hostname)) ||
+    !(lastHeartbeatAt === null || isIsoDate(lastHeartbeatAt)) ||
+    typeof terminalEnabled !== "boolean"
+  ) {
+    return null;
+  }
+  return { id, status, version, hostname, lastHeartbeatAt, terminalEnabled };
+}
+
+const AGENT_SOURCES: readonly AgentSource[] = ["demo", "manual", "hermes"];
+
+/** Un origen desconocido (versión futura del Worker) se descarta en vez de rechazar el mundo. */
+function sanitizeAgent(agent: Agent): Agent {
+  const source: unknown = agent.source;
+  if (source === undefined || oneOf(AGENT_SOURCES, source)) return agent;
+  const copy = { ...agent };
+  delete copy.source;
+  return copy;
+}
+
 function isAgent(value: unknown): value is Agent {
   if (!isRecord(value)) return false;
   const sprite = value["sprite"];
@@ -133,6 +167,7 @@ function parseBuilding(value: unknown): Building | null {
     return null;
   }
   const metrics = value["metrics"];
+  const rawConnector = value["connector"];
   return {
     id: value["id"],
     name: value["name"],
@@ -144,7 +179,9 @@ function parseBuilding(value: unknown): Building | null {
     skin: { facadeColor: skin["facadeColor"], accentColor: skin["accentColor"], timeOfDay: skin["timeOfDay"] },
     position: { x: position["x"], z: position["z"] },
     metrics: isBuildingMetrics(metrics) ? metrics : null,
-    floors,
+    floors: floors.map((floor) => ({ ...floor, agents: floor.agents.map(sanitizeAgent) })),
+    // Fase 3: connector presente → validado (mal formado = sin connector); ausente → se omite.
+    ...(rawConnector === undefined ? {} : { connector: parseConnectorInfo(rawConnector) }),
   };
 }
 
@@ -215,6 +252,13 @@ export function parseServerMessage(value: unknown): ServerMessage | null {
       const alertId = value["alertId"];
       return isString(alertId) ? { type, alertId } : null;
     }
+    case "connector.status": {
+      const { buildingId, connector, at } = value;
+      if (!isString(buildingId) || !isIsoDate(at)) return null;
+      if (connector === null) return { type, buildingId, connector: null, at };
+      const parsed = parseConnectorInfo(connector);
+      return parsed ? { type, buildingId, connector: parsed, at } : null;
+    }
     case "world.changed":
     case "pong": {
       const at = value["at"];
@@ -253,9 +297,24 @@ function updateBuilding(world: WorldSnapshot, buildingId: string, patch: (buildi
   const index = world.buildings.findIndex((b) => b.id === buildingId);
   const current = world.buildings[index];
   if (!current) return world;
+  const next = patch(current);
+  // Sin cambios → misma referencia: React y la escena no repintan por nada.
+  if (next === current) return world;
   const buildings = world.buildings.slice();
-  buildings[index] = patch(current);
+  buildings[index] = next;
   return { ...world, buildings };
+}
+
+function sameConnector(a: ConnectorInfo | null, b: ConnectorInfo | null): boolean {
+  if (a === null || b === null) return a === b;
+  return (
+    a.id === b.id &&
+    a.status === b.status &&
+    a.version === b.version &&
+    a.hostname === b.hostname &&
+    a.lastHeartbeatAt === b.lastHeartbeatAt &&
+    a.terminalEnabled === b.terminalEnabled
+  );
 }
 
 /**
@@ -294,6 +353,13 @@ export function applyServerMessage(world: WorldSnapshot, msg: ServerMessage): Wo
       if (!world.alerts.some((a) => a.id === msg.alertId)) return world;
       return { ...world, alerts: world.alerts.filter((a) => a.id !== msg.alertId) };
     }
+    case "connector.status":
+      // Alta, heartbeat, caída o revocación: se sustituye el connector del edificio (copia).
+      return updateBuilding(world, msg.buildingId, (building) =>
+        sameConnector(building.connector ?? null, msg.connector)
+          ? building
+          : { ...building, connector: msg.connector === null ? null : { ...msg.connector } },
+      );
     case "world.changed":
     case "pong":
       return world;

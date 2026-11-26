@@ -1,13 +1,48 @@
 // Vista principal: canvas de la ciudad (Three.js) + HUD + inspector.
 // La selección vive aquí (useState); la escena y el inspector solo la leen y la proponen.
 // El mundo llega de la capa worldSource (demo | api): el mismo componente sirve a ambas.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+// Fase 3: controles de cámara y día/noche en el HUD, y la terminal (carga diferida) sobre la ciudad.
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { allAgents, allFloors } from "../data/demo-world";
 import { createCityScene } from "../game/scene";
-import type { ConnectionStatus, WorldSnapshot } from "../lib/protocol";
-import { DEPARTMENTS, FLOOR_KINDS, type CitySceneHandle, type Selection, type World } from "../lib/types";
-import { getWorldSource, openAlerts } from "../lib/world-source";
+import type { ConnectionStatus, TerminalMode, WorldSnapshot } from "../lib/protocol";
+import {
+  DAY_NIGHT_MODES,
+  DEPARTMENTS,
+  FLOOR_KINDS,
+  type CitySceneHandle,
+  type ConnectorInfo,
+  type DayNightMode,
+  type Selection,
+  type World,
+} from "../lib/types";
+import { applyServerMessage, getWorldSource, openAlerts } from "../lib/world-source";
 import Inspector, { resolveSelection } from "./Inspector";
+import type { TerminalProps } from "./Terminal";
+
+/** Si el chunk de la terminal no carga (red), se muestra un aviso cerrable en vez de romper la app. */
+function TerminalLoadError({ onClose }: TerminalProps) {
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => closeRef.current?.focus(), []);
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-night/80 p-4">
+      <div role="alertdialog" aria-modal="true" aria-label="Error de la terminal" className="border border-alert bg-panel p-4 text-xs">
+        <p className="text-alert">No se pudo cargar la terminal. Revisa la conexión y vuelve a intentarlo.</p>
+        <button
+          ref={closeRef}
+          type="button"
+          onClick={onClose}
+          className="mt-3 border border-line px-2.5 py-1 text-[11px] uppercase tracking-[0.12em] text-ink hover:border-accent"
+        >
+          Cerrar
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// xterm y el diálogo viajan en su propio chunk: el paquete de la ciudad no crece.
+const LazyTerminal = lazy(() => import("./Terminal").catch(() => ({ default: TerminalLoadError })));
 
 /** Mismo corte que el diseño: ≤860 px el inspector pasa a hoja inferior. */
 const MOBILE_QUERY = "(max-width: 860px)";
@@ -62,6 +97,90 @@ const CONNECTION_INFO: Record<ConnectionStatus, { label: string; color: string; 
   error: { label: "SIN CONEXIÓN", color: "#F87171", description: "Sin conexión con el servidor, reintentando" },
 };
 
+const DAY_NIGHT_INFO: Record<DayNightMode, { label: string; description: string }> = {
+  auto: { label: "Auto", description: "Según la hora local" },
+  cycle: { label: "Ciclo", description: "Ciclo día/noche acelerado" },
+  day: { label: "Día", description: "Siempre de día" },
+  night: { label: "Noche", description: "Siempre de noche" },
+};
+
+const toolButton =
+  "pointer-events-auto flex w-full items-center justify-center border border-line bg-panel text-ink hover:border-accent hover:text-accent motion-safe:transition-colors";
+
+function ToolButton({ label, onClick, children }: { label: string; onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" aria-label={label} title={label} onClick={onClick} className={`${toolButton} size-8 text-lg leading-none min-[861px]:size-9`}>
+      <span aria-hidden="true">{children}</span>
+    </button>
+  );
+}
+
+/** Barra vertical de cámara (S8) y luz (S9). En móvil, el selector de luz es un <select> compacto. */
+function ViewToolbar({
+  dayNight,
+  onRotate,
+  onReset,
+  onDayNight,
+}: {
+  dayNight: DayNightMode;
+  onRotate: (radians: number) => void;
+  onReset: () => void;
+  onDayNight: (mode: DayNightMode) => void;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="Controles de cámara e iluminación"
+      data-testid="view-toolbar"
+      className="pointer-events-auto flex w-10 flex-col items-stretch gap-1 border border-line bg-panel/85 p-1 min-[861px]:w-14"
+    >
+      <ToolButton label="Girar la cámara a la izquierda" onClick={() => onRotate(Math.PI / 8)}>
+        ↺
+      </ToolButton>
+      <ToolButton label="Girar la cámara a la derecha" onClick={() => onRotate(-Math.PI / 8)}>
+        ↻
+      </ToolButton>
+      <ToolButton label="Restablecer la vista" onClick={onReset}>
+        ⌂
+      </ToolButton>
+      <span aria-hidden="true" className="my-0.5 h-px bg-line" />
+      <div role="group" aria-label="Ciclo día/noche" className="hidden flex-col gap-1 min-[861px]:flex">
+        {DAY_NIGHT_MODES.map((mode) => (
+          <button
+            key={mode}
+            type="button"
+            aria-pressed={dayNight === mode}
+            title={DAY_NIGHT_INFO[mode].description}
+            data-testid={`daynight-${mode}`}
+            onClick={() => onDayNight(mode)}
+            className={`${toolButton} h-7 text-[10px] uppercase tracking-[0.08em] aria-pressed:border-accent aria-pressed:bg-accent/15 aria-pressed:text-accent`}
+          >
+            {DAY_NIGHT_INFO[mode].label}
+          </button>
+        ))}
+      </div>
+      <label className="min-[861px]:hidden">
+        <span className="sr-only">Ciclo día/noche</span>
+        <select
+          value={dayNight}
+          data-testid="daynight-select"
+          onChange={(event) => {
+            const next = DAY_NIGHT_MODES.find((m) => m === event.target.value);
+            if (next) onDayNight(next);
+          }}
+          className="h-8 w-full appearance-none border border-line bg-panel px-0.5 text-center text-[9px] uppercase text-ink"
+        >
+          {DAY_NIGHT_MODES.map((mode) => (
+            <option key={mode} value={mode}>
+              {DAY_NIGHT_INFO[mode].label}
+            </option>
+          ))}
+        </select>
+      </label>
+    </div>
+  );
+}
+
 function ConnectionChip({ status }: { status: ConnectionStatus }) {
   const info = CONNECTION_INFO[status];
   return (
@@ -89,6 +208,13 @@ export default function CityView() {
   const isMobile = useMediaQuery(MOBILE_QUERY);
   const reducedMotion = useMediaQuery(REDUCED_MOTION_QUERY);
   const [sheetHeight, setSheetHeight] = useState(0);
+  // La escena arranca en "auto"; solo se le habla cuando el usuario cambia el modo.
+  const [dayNight, setDayNight] = useState<DayNightMode>("auto");
+  const [terminal, setTerminal] = useState<{
+    buildingId: string;
+    mode: TerminalMode;
+    trigger: HTMLElement | null;
+  } | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
@@ -126,6 +252,26 @@ export default function CityView() {
   );
 
   const select = useCallback((next: Selection) => setSelection(next), []);
+
+  const rotate = useCallback((radians: number) => handleRef.current?.rotateBy(radians), []);
+  const resetView = useCallback(() => handleRef.current?.resetView(), []);
+  const changeDayNight = useCallback((mode: DayNightMode) => {
+    setDayNight(mode);
+    handleRef.current?.setDayNightMode(mode);
+  }, []);
+
+  const openTerminal = useCallback((buildingId: string, mode: TerminalMode, trigger: HTMLElement | null) => {
+    setTerminal({ buildingId, mode, trigger });
+  }, []);
+  const closeTerminal = useCallback(() => setTerminal(null), []);
+
+  // Resultado de una acción REST (revocar, terminal completa): se aplica con el mismo reductor
+  // que los mensajes del WebSocket; el siguiente connector.status del servidor manda.
+  const changeConnector = useCallback((buildingId: string, connector: ConnectorInfo | null) => {
+    setWorld((prev) =>
+      prev ? applyServerMessage(prev, { type: "connector.status", buildingId, connector, at: new Date().toISOString() }) : prev,
+    );
+  }, []);
 
   // Crea la escena una sola vez, con el primer mundo recibido, y la libera al desmontar.
   useEffect(() => {
@@ -176,6 +322,12 @@ export default function CityView() {
   useEffect(() => {
     handleRef.current?.setViewportInset(bottomInset);
   }, [bottomInset, ready]);
+
+  // Si el edificio de la terminal desaparece del mundo, la terminal se cierra.
+  const terminalBuilding = terminal && world ? (world.buildings.find((b) => b.id === terminal.buildingId) ?? null) : null;
+  useEffect(() => {
+    if (terminal && world && !terminalBuilding) setTerminal(null);
+  }, [terminal, world, terminalBuilding]);
 
   if (!world || !counts) {
     // Carga mínima (modo api): sin escena hasta tener el primer mundo.
@@ -253,6 +405,11 @@ export default function CityView() {
             Click: seleccionar · Rueda: zoom · Arrastrar: mover
           </p>
         </footer>
+
+        {/* Barra de cámara/luz: borde derecho, centrada en el alto visible (entre cabecera y leyenda). */}
+        <div className="absolute right-3 top-0 flex items-center min-[861px]:right-4" style={{ bottom: bottomInset }}>
+          <ViewToolbar dayNight={dayNight} onRotate={rotate} onReset={resetView} onDayNight={changeDayNight} />
+        </div>
       </div>
 
       {/* Inspector: columna derecha de 352 px o hoja inferior (máx. 46 % del alto). */}
@@ -263,8 +420,34 @@ export default function CityView() {
         <div aria-hidden="true" className="flex shrink-0 justify-center bg-panel pt-2 min-[861px]:hidden">
           <span className="h-1 w-10 bg-line" />
         </div>
-        <Inspector world={world} alerts={world.alerts} selection={selection} onSelect={select} />
+        <Inspector
+          world={world}
+          alerts={world.alerts}
+          selection={selection}
+          onSelect={select}
+          sourceKind={source.kind}
+          onOpenTerminal={openTerminal}
+          onConnectorChange={changeConnector}
+        />
       </div>
+
+      {terminal && terminalBuilding && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-night/80" role="status">
+              <p className="border border-line bg-panel px-4 py-3 text-xs text-ink">Cargando terminal…</p>
+            </div>
+          }
+        >
+          <LazyTerminal
+            key={`${terminal.buildingId}:${terminal.mode}`}
+            building={terminalBuilding}
+            mode={terminal.mode}
+            onClose={closeTerminal}
+            returnFocusTo={terminal.trigger}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

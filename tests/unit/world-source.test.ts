@@ -2,12 +2,14 @@
 import { describe, expect, it } from "vitest";
 import { countAlerts, demoWorld } from "../../src/data/demo-world";
 import type { Alert, ServerMessage, WorldSnapshot } from "../../src/lib/protocol";
+import type { ConnectorInfo } from "../../src/lib/types";
 import {
   applyServerMessage,
   backoffDelay,
   createDemoSource,
   deriveDemoAlerts,
   openAlerts,
+  parseConnectorInfo,
   parseServerMessage,
   parseWorldSnapshot,
   resolveSourceKind,
@@ -15,6 +17,16 @@ import {
 } from "../../src/lib/world-source";
 
 const AT = "2026-11-26T12:00:00.000Z";
+
+/** Connector público de prueba (Fase 3): sin secretos, como lo sirve el Worker. */
+const CONNECTOR = {
+  id: "conn-1",
+  status: "online",
+  version: "0.3.0",
+  hostname: "cachyos",
+  lastHeartbeatAt: AT,
+  terminalEnabled: false,
+} as const satisfies ConnectorInfo;
 
 /** Copia profunda congelada: cualquier mutación del reductor lanza en modo estricto. */
 function deepFreeze<T>(value: T): T {
@@ -119,6 +131,39 @@ describe("applyServerMessage", () => {
     expect(applyServerMessage(world, { type: "world.changed", at: AT })).toBe(world);
     expect(applyServerMessage(world, { type: "pong", at: AT })).toBe(world);
   });
+
+  it("connector.status pone, actualiza y quita el connector sin mutar (Fase 3)", () => {
+    const world = baseWorld();
+    const before = JSON.stringify(world);
+    const out = applyServerMessage(world, { type: "connector.status", buildingId: "hermes-local", connector: CONNECTOR, at: AT });
+    const building = out.buildings.find((b) => b.id === "hermes-local");
+    expect(building?.connector).toEqual(CONNECTOR);
+    // Copia: el mundo no comparte el objeto del mensaje.
+    expect(building?.connector).not.toBe(CONNECTOR);
+    expect(JSON.stringify(world)).toBe(before);
+    // Los demás edificios se comparten.
+    expect(out.buildings.find((b) => b.id === "dokploy-01")).toBe(world.buildings.find((b) => b.id === "dokploy-01"));
+
+    const revoked = applyServerMessage(out, {
+      type: "connector.status",
+      buildingId: "hermes-local",
+      connector: { ...CONNECTOR, status: "revoked", terminalEnabled: false },
+      at: AT,
+    });
+    expect(revoked.buildings.find((b) => b.id === "hermes-local")?.connector).toMatchObject({ status: "revoked", terminalEnabled: false });
+
+    const removed = applyServerMessage(revoked, { type: "connector.status", buildingId: "hermes-local", connector: null, at: AT });
+    expect(removed.buildings.find((b) => b.id === "hermes-local")?.connector).toBeNull();
+  });
+
+  it("connector.status idéntico o de un edificio desconocido devuelve la misma referencia", () => {
+    const world = applyServerMessage(baseWorld(), { type: "connector.status", buildingId: "hermes-local", connector: CONNECTOR, at: AT });
+    expect(applyServerMessage(world, { type: "connector.status", buildingId: "hermes-local", connector: { ...CONNECTOR }, at: AT })).toBe(world);
+    expect(applyServerMessage(world, { type: "connector.status", buildingId: "nadie", connector: CONNECTOR, at: AT })).toBe(world);
+    // Sin connector y mensaje null: nada que cambiar.
+    const plain = baseWorld();
+    expect(applyServerMessage(plain, { type: "connector.status", buildingId: "dokploy-01", connector: null, at: AT })).toBe(plain);
+  });
 });
 
 describe("parseServerMessage / parseWorldSnapshot", () => {
@@ -144,6 +189,54 @@ describe("parseServerMessage / parseWorldSnapshot", () => {
     const floor = raw.buildings[0]?.floors[0];
     if (floor) floor.kind = "sotano";
     expect(parseWorldSnapshot(raw)).toBeNull();
+  });
+
+  it("connector.status: valida el connector y acepta null", () => {
+    expect(parseServerMessage({ type: "connector.status", buildingId: "b1", connector: CONNECTOR, at: AT })).toEqual({
+      type: "connector.status",
+      buildingId: "b1",
+      connector: CONNECTOR,
+      at: AT,
+    });
+    expect(parseServerMessage({ type: "connector.status", buildingId: "b1", connector: null, at: AT })).toEqual({
+      type: "connector.status",
+      buildingId: "b1",
+      connector: null,
+      at: AT,
+    });
+    // Estado desconocido, terminalEnabled no booleano, fecha inválida o sin buildingId → se ignora.
+    expect(parseServerMessage({ type: "connector.status", buildingId: "b1", connector: { ...CONNECTOR, status: "hackeado" }, at: AT })).toBeNull();
+    expect(parseServerMessage({ type: "connector.status", buildingId: "b1", connector: { ...CONNECTOR, terminalEnabled: "sí" }, at: AT })).toBeNull();
+    expect(parseServerMessage({ type: "connector.status", buildingId: "b1", connector: { ...CONNECTOR, lastHeartbeatAt: "ayer" }, at: AT })).toBeNull();
+    expect(parseServerMessage({ type: "connector.status", connector: null, at: AT })).toBeNull();
+    expect(parseServerMessage({ type: "connector.status", buildingId: "b1", connector: CONNECTOR, at: "no-fecha" })).toBeNull();
+  });
+
+  it("parseConnectorInfo nunca deja pasar campos extra (p. ej. secretos)", () => {
+    const parsed = parseConnectorInfo({ ...CONNECTOR, secretHash: "abc", token: "t" });
+    expect(parsed).toEqual(CONNECTOR);
+    expect(Object.keys(parsed ?? {})).not.toContain("secretHash");
+  });
+
+  it("el snapshot conserva connector y source de los agentes (Fase 3)", () => {
+    const raw = JSON.parse(JSON.stringify({ ...demoWorld, alerts: [] })) as {
+      buildings: { id: string; connector?: unknown; floors: { agents: { source?: unknown }[] }[] }[];
+    };
+    const [first, second, third] = raw.buildings;
+    if (!first || !second || !third) throw new Error("el demo debe tener 3 edificios");
+    first.connector = { ...CONNECTOR, extra: "x" };
+    second.connector = { id: 3 }; // mal formado → sin connector
+    const firstAgent = first.floors[0]?.agents[0];
+    const secondAgent = first.floors[0]?.agents[1];
+    if (firstAgent) firstAgent.source = "hermes";
+    if (secondAgent) secondAgent.source = "marciano"; // origen desconocido → se descarta, el mundo sigue
+    const parsed = parseWorldSnapshot(raw);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.buildings[0]?.connector).toEqual(CONNECTOR);
+    expect(parsed?.buildings[1]?.connector).toBeNull();
+    expect(parsed?.buildings[2] && "connector" in parsed.buildings[2]).toBe(false);
+    expect(parsed?.buildings[0]?.floors[0]?.agents[0]?.source).toBe("hermes");
+    expect(parsed?.buildings[0]?.floors[0]?.agents[1] && "source" in parsed.buildings[0].floors[0].agents[1]).toBe(false);
   });
 });
 
