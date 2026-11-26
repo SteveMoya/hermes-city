@@ -454,3 +454,9 @@ docker compose up             # demo completo sin Cloudflare
 | 2026-11-24 | Sprites procedurales en el MVP | El repo no arrastra assets; el spec queda definido igual |
 | 2026-11-24 | Astro + React island + Three.js | Stack conocido; el canvas queda aislado del shell |
 | 2026-11-24 | D1 + R2 + Durable Objects | Persistencia relacional + assets + estado en vivo sin servidor propio |
+| 2026-11-26 | Contrato `CitySceneOptions`/`CitySceneHandle` en `src/lib/types.ts` | La escena no conoce React; la UI y la escena se desarrollan y prueban por separado |
+| 2026-11-26 | `PCFShadowMap` + `shadow.radius = 4` en lugar de `PCFSoftShadowMap` | Three r187 retiró `PCFSoftShadowMap` y avisa por consola (rompe la prueba de 0 errores) |
+| 2026-11-26 | Tiempo con `performance.now()` en lugar de `THREE.Clock` | `THREE.Clock` está obsoleto en r187 y genera avisos en `astro check` |
+| 2026-11-26 | Márgenes del encuadre según el HUD (96/64 px escritorio, 136/84 px ≤860 px) + `setViewportInset` | El rótulo de dokploy-01 quedaba bajo la marca y la ciudad bajo la hoja inferior |
+| 2026-11-26 | Chip del piso como elemento HTML proyectado, no textura 3D | Legible a cualquier zoom y comprobable desde Playwright |
+| 2026-11-26 | Playwright sobre `astro preview` del build; `reuseExistingServer: true` | Prueba lo que se despliega y evita `@types/node` solo por `process.env` |

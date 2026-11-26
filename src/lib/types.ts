@@ -1,0 +1,202 @@
+// Modelo compartido de agents.city: World → Building → Floor → Agent.
+// Refleja el esquema conceptual de docs/PRD.md §9 y el SQL de docs/IMPLEMENTATION.md §4.
+
+export const FLOOR_KINDS = [
+  "infra",
+  "management",
+  "marketing",
+  "workspace",
+  "bar",
+  "disco",
+  "recreation",
+] as const;
+export type FloorKind = (typeof FLOOR_KINDS)[number];
+
+export const AGENT_STATES = ["working", "thinking", "idle", "error", "offline"] as const;
+export type AgentState = (typeof AGENT_STATES)[number];
+
+export const SERVER_STATES = ["healthy", "warning", "critical", "offline"] as const;
+export type ServerState = (typeof SERVER_STATES)[number];
+
+export type TimeOfDay = "day" | "night";
+
+/** Referencia al sprite de un agente: pack + paleta (ver docs/IMPLEMENTATION.md §6). */
+export interface SpriteRef {
+  pack: string;
+  palette: SpritePaletteName;
+}
+
+export const SPRITE_PALETTES = [
+  "cobalt",
+  "ember",
+  "moss",
+  "violet",
+  "amber",
+  "rose",
+  "teal",
+  "slate",
+] as const;
+export type SpritePaletteName = (typeof SPRITE_PALETTES)[number];
+
+/** Métricas de un servidor. Toda métrica lleva su hora de medición (regla de oro del PRD). */
+export interface BuildingMetrics {
+  cpu: number; // %
+  ram: number; // %
+  disk: number; // %
+  load: number; // load average 1 min
+  uptimeDays: number;
+  measuredAt: string; // ISO 8601
+}
+
+export interface Agent {
+  id: string;
+  name: string;
+  role: string;
+  state: AgentState;
+  model: string;
+  task: string | null;
+  sprite: SpriteRef;
+  tokensToday: number;
+  lastSeenAt: string; // ISO 8601
+}
+
+export interface Floor {
+  id: string;
+  name: string;
+  kind: FloorKind;
+  /** Posición explícita (0 = planta baja); no depende del orden de creación. */
+  position: number;
+  capacity: number;
+  agents: Agent[];
+}
+
+export interface BuildingSkin {
+  facadeColor: string;
+  accentColor: string;
+  timeOfDay: TimeOfDay;
+}
+
+export interface Building {
+  id: string;
+  name: string;
+  host: string;
+  provider: string;
+  region: string;
+  os: string;
+  state: ServerState;
+  skin: BuildingSkin;
+  /** Posición en el suelo de la ciudad (unidades de mundo). */
+  position: { x: number; z: number };
+  /** null = sin telemetría: se muestra así, nunca un número inventado. */
+  metrics: BuildingMetrics | null;
+  floors: Floor[];
+}
+
+export interface World {
+  id: string;
+  name: string;
+  ownerId: string;
+  buildings: Building[];
+}
+
+/** Metadatos visibles de cada departamento. */
+export interface DepartmentInfo {
+  kind: FloorKind;
+  label: string;
+  color: string; // hex
+  description: string;
+}
+
+export const DEPARTMENTS: Record<FloorKind, DepartmentInfo> = {
+  infra: {
+    kind: "infra",
+    label: "Infraestructura",
+    color: "#38BDF8",
+    description: "Planta de máquinas y contenedores: CPU, RAM, disco, uptime.",
+  },
+  management: {
+    kind: "management",
+    label: "Management",
+    color: "#A78BFA",
+    description: "Oficina del manager: agentes supervisores, colas y políticas.",
+  },
+  marketing: {
+    kind: "marketing",
+    label: "Marketing",
+    color: "#F472B6",
+    description: "Campañas y contenido: agentes de SEO, vídeo y blog.",
+  },
+  workspace: {
+    kind: "workspace",
+    label: "Workspace",
+    color: "#34D399",
+    description: "Escritorios de trabajo: agentes de desarrollo y automatización.",
+  },
+  bar: {
+    kind: "bar",
+    label: "Bar",
+    color: "#FBBF24",
+    description: "Descanso: agentes en espera e historial.",
+  },
+  disco: {
+    kind: "disco",
+    label: "Discoteca",
+    color: "#E879F9",
+    description: "Celebración: deploys exitosos y eventos.",
+  },
+  recreation: {
+    kind: "recreation",
+    label: "Recreación",
+    color: "#86EFAC",
+    description: "Salud del sistema: alertas y moral de la ciudad.",
+  },
+};
+
+export interface StateInfo {
+  label: string;
+  color: string;
+}
+
+export const AGENT_STATE_INFO: Record<AgentState, StateInfo> = {
+  working: { label: "Trabajando", color: "#34D399" },
+  thinking: { label: "Pensando", color: "#60A5FA" },
+  idle: { label: "En espera", color: "#CBD5E1" },
+  error: { label: "Error", color: "#F87171" },
+  offline: { label: "Offline", color: "#94A3B8" },
+};
+
+export const SERVER_STATE_INFO: Record<ServerState, StateInfo> = {
+  healthy: { label: "Sano", color: "#34D399" },
+  warning: { label: "Aviso", color: "#FBBF24" },
+  critical: { label: "Crítico", color: "#F87171" },
+  offline: { label: "Offline", color: "#94A3B8" },
+};
+
+/** Selección actual del usuario (compartida entre escena e inspector). */
+export type Selection =
+  | { level: "world" }
+  | { level: "building"; buildingId: string }
+  | { level: "floor"; buildingId: string; floorId: string }
+  | { level: "agent"; buildingId: string; floorId: string; agentId: string };
+
+/**
+ * Contrato entre la UI (CityView) y la escena Three.js (src/game/scene.ts).
+ * La escena no conoce React: recibe el mundo y notifica selecciones por callback.
+ */
+export interface CitySceneOptions {
+  /** Contenedor donde la escena inserta su <canvas> y observa el tamaño. */
+  container: HTMLElement;
+  world: World;
+  /** Click sobre un elemento del canvas (losa/pared → piso, sprite → agente, rótulo → edificio). */
+  onSelect: (selection: Selection) => void;
+  reducedMotion: boolean;
+}
+
+export interface CitySceneHandle {
+  /** Refleja la selección venida del inspector (volumen translúcido + chip del piso). */
+  setSelection: (selection: Selection) => void;
+  /** Desplazamiento vertical del encuadre en píxeles CSS (hoja inferior en móvil). */
+  setViewportInset: (bottomPx: number) => void;
+  setReducedMotion: (reduced: boolean) => void;
+  dispose: () => void;
+}

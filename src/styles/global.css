@@ -1,0 +1,40 @@
+@import "tailwindcss";
+
+/* Paleta base: estética pixel/terminal sobre azul noche. */
+@theme {
+  --color-night: #0a1120;
+  --color-panel: #0f1a2e;
+  --color-panel-2: #16233b;
+  --color-line: #2a3b5c;
+  --color-ink: #e2e8f0;
+  --color-ink-dim: #a3b3cc;
+  --color-accent: #38bdf8;
+  --color-alert: #f87171;
+  --font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--color-night);
+  color: var(--color-ink);
+  font-family: var(--font-mono);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Foco visible y consistente en toda la UI. */
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

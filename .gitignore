@@ -9,3 +9,5 @@ dist/
 *.log
 .DS_Store
 tests/e2e/captures/*.png
+test-results/
+playwright-report/
