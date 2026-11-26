@@ -1,233 +1,43 @@
 // Texturas procedurales en canvas: personajes pixel art, paredes con ventanas,
 // rejilla del suelo, rótulos y halos. Todo se dibuja en tiempo de ejecución, sin assets.
-// Las funciones de dibujo son puras (canvas → píxeles); las de textura cachean el resultado.
+// Los píxeles de los personajes salen de ./sprite-catalog (puro, probado en Node); aquí se
+// pintan en canvas y se convierten en texturas Three.js cacheadas.
 import * as THREE from "three";
 import type { AgentState, SpritePaletteName, TimeOfDay } from "../lib/types";
 import { AGENT_STATES, SPRITE_PALETTES } from "../lib/types";
+import {
+  ANIMATIONS,
+  CHARACTER_ACTIONS,
+  PALETTES,
+  SPRITE_TILE,
+  composeAgentPixels,
+  composeCharacterPixels,
+  lookKey,
+  mirrorPixels,
+  mixHex,
+  seededRandom,
+} from "./sprite-catalog";
+import type { CharacterAction, CharacterFacing, CharacterLook, PixelCell, SpritePalette } from "./sprite-catalog";
+
+// Catálogo completo (SPRITE_TILE, PALETTES, ANIMATIONS, mixHex, acciones, looks…) re-exportado:
+// los consumidores existentes siguen importando lo mismo desde "./sprites".
+export * from "./sprite-catalog";
 
 /* ------------------------------------------------------------------ */
-/* Paletas y animaciones (docs/IMPLEMENTATION.md §6)                    */
+/* Pintado de personajes en canvas                                      */
 /* ------------------------------------------------------------------ */
 
-export interface SpritePalette {
-  skin: string;
-  hair: string;
-  shirt: string;
-  accent: string;
-  pants: string;
-  shoe: string;
-}
-
-/** Tamaño de un frame en píxeles y punto de anclaje (los pies). */
-export const SPRITE_TILE = { width: 16, height: 24 } as const;
-export const SPRITE_ANCHOR = { x: 8, y: 24 } as const;
-
-/** Paletas del pack "core". cobalt es la de referencia del documento; el resto, camisas muy distintas (RF-04). */
-export const PALETTES: Record<SpritePaletteName, SpritePalette> = {
-  cobalt: { skin: "#F3C9A5", hair: "#111827", shirt: "#2563EB", accent: "#93C5FD", pants: "#1E293B", shoe: "#0B1220" },
-  ember: { skin: "#E0AC8A", hair: "#7C2D12", shirt: "#DC2626", accent: "#FCA5A5", pants: "#292524", shoe: "#0B1220" },
-  moss: { skin: "#C68B63", hair: "#3F2A14", shirt: "#16A34A", accent: "#BBF7D0", pants: "#1F2937", shoe: "#0B1220" },
-  violet: { skin: "#F3C9A5", hair: "#E7E5E4", shirt: "#7C3AED", accent: "#DDD6FE", pants: "#1E1B4B", shoe: "#0B1220" },
-  amber: { skin: "#8D5A3B", hair: "#1C1917", shirt: "#F59E0B", accent: "#FEF3C7", pants: "#374151", shoe: "#0B1220" },
-  rose: { skin: "#F1C27D", hair: "#4A1D1F", shirt: "#DB2777", accent: "#FBCFE8", pants: "#312E81", shoe: "#0B1220" },
-  teal: { skin: "#E8B894", hair: "#FDE68A", shirt: "#0D9488", accent: "#99F6E4", pants: "#134E4A", shoe: "#0B1220" },
-  slate: { skin: "#D8A47F", hair: "#EA580C", shirt: "#475569", accent: "#F8FAFC", pants: "#0F172A", shoe: "#0B1220" },
-};
-
-export interface AnimationInfo {
-  row: number;
-  frames: number;
-  fps: number;
-}
-
-export const ANIMATIONS: Record<AgentState, AnimationInfo> = {
-  idle: { row: 0, frames: 2, fps: 2 },
-  working: { row: 1, frames: 4, fps: 6 },
-  thinking: { row: 2, frames: 4, fps: 4 },
-  error: { row: 3, frames: 2, fps: 6 },
-  offline: { row: 4, frames: 1, fps: 1 },
-};
-
-/** Colores de los efectos (puntos de pensamiento, alerta, sueño). */
-const FX_THINK = "#E2E8F0";
-const FX_ERROR = "#F87171";
-const FX_SLEEP = "#94A3B8";
-
-/* ------------------------------------------------------------------ */
-/* Utilidades de color                                                  */
-/* ------------------------------------------------------------------ */
-
-function hexToRgb(hex: string): [number, number, number] {
-  const clean = hex.replace("#", "");
-  const value = Number.parseInt(clean.length === 3 ? clean.replace(/(.)/g, "$1$1") : clean, 16);
-  return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
-}
-
-function rgbToHex(r: number, g: number, b: number): string {
-  const to = (n: number): string => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
-  return `#${to(r)}${to(g)}${to(b)}`;
-}
-
-/** Mezcla lineal entre dos colores hex (t = 0 → a, t = 1 → b). */
-export function mixHex(a: string, b: string, t: number): string {
-  const [ar, ag, ab] = hexToRgb(a);
-  const [br, bg, bb] = hexToRgb(b);
-  return rgbToHex(ar + (br - ar) * t, ag + (bg - ag) * t, ab + (bb - ab) * t);
-}
-
-/** Desatura un color hacia su gris de luminancia (para agentes offline). */
-function desaturate(hex: string, amount: number, dim: number): string {
-  const [r, g, b] = hexToRgb(hex);
-  const grey = 0.299 * r + 0.587 * g + 0.114 * b;
-  const mix = (c: number): number => (c + (grey - c) * amount) * dim;
-  return rgbToHex(mix(r), mix(g), mix(b));
-}
-
-function offlinePalette(p: SpritePalette): SpritePalette {
-  return {
-    skin: desaturate(p.skin, 0.7, 0.85),
-    hair: desaturate(p.hair, 0.7, 0.85),
-    shirt: desaturate(p.shirt, 0.7, 0.85),
-    accent: desaturate(p.accent, 0.7, 0.85),
-    pants: desaturate(p.pants, 0.7, 0.85),
-    shoe: p.shoe,
-  };
-}
-
-/* ------------------------------------------------------------------ */
-/* Dibujo del personaje: rejilla 16×24 + contorno automático            */
-/* ------------------------------------------------------------------ */
-
-type Cell = string | null;
-
-/** Rejilla de píxeles: `body` recibe contorno; `fx` (efectos) no. */
-interface PixelGrid {
-  body: Cell[];
-  fx: Cell[];
-}
-
-function createGrid(): PixelGrid {
-  const size = SPRITE_TILE.width * SPRITE_TILE.height;
-  return { body: new Array<Cell>(size).fill(null), fx: new Array<Cell>(size).fill(null) };
-}
-
-function rect(layer: Cell[], x: number, y: number, w: number, h: number, color: string): void {
-  for (let j = y; j < y + h; j++) {
-    for (let i = x; i < x + w; i++) {
-      if (i < 0 || j < 0 || i >= SPRITE_TILE.width || j >= SPRITE_TILE.height) continue;
-      layer[j * SPRITE_TILE.width + i] = color;
-    }
-  }
-}
-
-/** Dibuja cabeza + torso + brazos + piernas según el estado y el frame. */
-function composeCharacter(grid: PixelGrid, p: SpritePalette, state: AgentState, frame: number): void {
-  const b = grid.body;
-  // Desplazamiento vertical del tronco superior (respiración / cabeceo).
-  let lift = 0;
-  if (state === "idle") lift = frame % 2;
-  if (state === "working") lift = frame % 2 === 0 ? 0 : 1;
-  if (state === "offline") lift = 1;
-
-  // Piernas y zapatos (fijos: anclan los pies en la fila 23).
-  rect(b, 5, 17, 3, 4, p.pants);
-  rect(b, 8, 17, 3, 4, p.pants);
-  rect(b, 4, 21, 4, 2, p.shoe);
-  rect(b, 8, 21, 4, 2, p.shoe);
-
-  const y0 = lift; // origen del tronco superior
-  // Torso y cuello.
-  rect(b, 4, 11 + y0, 8, 6 - y0, p.shirt);
-  rect(b, 7, 10 + y0, 2, 1, p.skin);
-  rect(b, 7, 11 + y0, 2, 1, p.accent); // cuello de la camisa
-  rect(b, 5, 16, 6, 1, p.pants); // cinturón
-  // Cabeza.
-  rect(b, 5, 4 + y0, 6, 6, p.skin);
-  rect(b, 5, 3 + y0, 6, 2, p.hair);
-  rect(b, 5, 5 + y0, 1, 2, p.hair);
-  rect(b, 10, 5 + y0, 1, 1, p.hair);
-
-  // Ojos.
-  if (state === "offline") {
-    rect(b, 6, 7 + y0, 2, 1, p.hair);
-    rect(b, 9, 7 + y0, 2, 1, p.hair);
-  } else {
-    rect(b, 6, 7 + y0, 1, 1, p.hair);
-    rect(b, 9, 7 + y0, 1, 1, p.hair);
-  }
-  if (state === "error") rect(b, 7, 9 + y0, 2, 1, p.shoe); // boca abierta
-
-  // Brazos según el estado.
-  switch (state) {
-    case "working": {
-      // Brazos al frente sobre un portátil; las manos alternan (tecleo).
-      rect(b, 3, 12 + y0, 1, 3, p.shirt);
-      rect(b, 12, 12 + y0, 1, 3, p.shirt);
-      rect(b, 4, 15, 8, 2, p.accent); // portátil
-      const left = frame % 2 === 0 ? 5 : 6;
-      const right = Math.floor(frame / 2) % 2 === 0 ? 10 : 9;
-      rect(b, left, 14, 1, 1, p.skin);
-      rect(b, right, 14, 1, 1, p.skin);
-      break;
-    }
-    case "thinking": {
-      // Mano en la barbilla.
-      rect(b, 3, 12 + y0, 1, 4, p.shirt);
-      rect(b, 3, 16, 1, 1, p.skin);
-      rect(b, 12, 11 + y0, 1, 3, p.shirt);
-      rect(b, 11, 10 + y0, 1, 1, p.skin);
-      break;
-    }
-    case "error": {
-      // Brazos en alto (pánico); las manos suben y bajan.
-      const up = frame % 2;
-      rect(b, 3, 8 + y0 - up, 1, 4 + up, p.shirt);
-      rect(b, 12, 8 + y0 - up, 1, 4 + up, p.shirt);
-      rect(b, 3, 7 + y0 - up, 1, 1, p.skin);
-      rect(b, 12, 7 + y0 - up, 1, 1, p.skin);
-      break;
-    }
-    default: {
-      // idle / offline: brazos colgando.
-      rect(b, 3, 12 + y0, 1, 4 - y0, p.shirt);
-      rect(b, 12, 12 + y0, 1, 4 - y0, p.shirt);
-      rect(b, 3, 16, 1, 1, p.skin);
-      rect(b, 12, 16, 1, 1, p.skin);
-    }
-  }
-
-  // Efectos (sin contorno), siempre visibles en el frame 0 para comunicar el estado sin animación.
-  const fx = grid.fx;
-  if (state === "thinking") {
-    const dots = [1, 2, 3, 2][frame % 4] ?? 1;
-    for (let i = 0; i < dots; i++) rect(fx, 8 + i * 3, 0, 2, 2, FX_THINK);
-  } else if (state === "error" && frame % 2 === 0) {
-    rect(fx, 13, 0, 2, 4, FX_ERROR);
-    rect(fx, 13, 5, 2, 1, FX_ERROR);
-  } else if (state === "offline") {
-    rect(fx, 12, 0, 3, 1, FX_SLEEP);
-    rect(fx, 13, 1, 1, 1, FX_SLEEP);
-    rect(fx, 12, 2, 3, 1, FX_SLEEP);
-  }
-}
-
-/** Contorno de 1 px (color de zapato) alrededor de la silueta del cuerpo. */
-function outline(grid: PixelGrid, color: string): Cell[] {
+/** Vuelca una rejilla 16×24 de píxeles en (ox, oy); null = transparente. */
+function paintPixels(ctx: CanvasRenderingContext2D, cells: readonly PixelCell[], ox: number, oy: number): void {
   const { width, height } = SPRITE_TILE;
-  const out = grid.body.slice();
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      const i = y * width + x;
-      if (grid.body[i] !== null) continue;
-      const n =
-        (x > 0 && grid.body[i - 1] !== null) ||
-        (x < width - 1 && grid.body[i + 1] !== null) ||
-        (y > 0 && grid.body[i - width] !== null) ||
-        (y < height - 1 && grid.body[i + width] !== null);
-      if (n) out[i] = color;
+      const color = cells[y * width + x] ?? null;
+      if (color === null) continue;
+      ctx.fillStyle = color;
+      ctx.fillRect(ox + x, oy + y, 1, 1);
     }
   }
-  return out;
 }
 
 /**
@@ -242,20 +52,24 @@ export function drawAgentFrame(
   ox = 0,
   oy = 0,
 ): void {
-  const p = state === "offline" ? offlinePalette(palette) : palette;
-  const grid = createGrid();
-  composeCharacter(grid, p, state, frame);
-  const pixels = outline(grid, p.shoe);
-  const { width, height } = SPRITE_TILE;
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const i = y * width + x;
-      const color = grid.fx[i] ?? pixels[i] ?? null;
-      if (color === null) continue;
-      ctx.fillStyle = color;
-      ctx.fillRect(ox + x, oy + y, 1, 1);
-    }
-  }
+  paintPixels(ctx, composeAgentPixels(palette, state, frame), ox, oy);
+}
+
+/**
+ * Dibuja un frame de una acción con un look (16×24 en ox, oy). `flip` espeja la celda:
+ * las acciones laterales miran a la derecha; con flip, a la izquierda.
+ */
+export function drawCharacterFrame(
+  ctx: CanvasRenderingContext2D,
+  look: CharacterLook,
+  action: CharacterAction,
+  frame: number,
+  ox = 0,
+  oy = 0,
+  flip = false,
+): void {
+  const cells = composeCharacterPixels(look, action, frame);
+  paintPixels(ctx, flip ? mirrorPixels(cells) : cells, ox, oy);
 }
 
 function makeCanvas(width: number, height: number): HTMLCanvasElement {
@@ -293,21 +107,21 @@ export function createAgentAtlasCanvas(paletteName: SpritePaletteName): HTMLCanv
   return canvas;
 }
 
+/**
+ * Tira horizontal de una acción (16·frames × 24), mismo formato que createAgentSheetCanvas.
+ * Con `flip` cada celda se espeja en su sitio: los frames conservan orden y offset.
+ */
+export function createCharacterSheetCanvas(look: CharacterLook, action: CharacterAction, flip = false): HTMLCanvasElement {
+  const { frames } = CHARACTER_ACTIONS[action];
+  const canvas = makeCanvas(SPRITE_TILE.width * frames, SPRITE_TILE.height);
+  const ctx = get2d(canvas);
+  for (let f = 0; f < frames; f++) drawCharacterFrame(ctx, look, action, f, f * SPRITE_TILE.width, 0, flip);
+  return canvas;
+}
+
 /* ------------------------------------------------------------------ */
 /* Pared con ventanas, suelo, rótulos, halo                             */
 /* ------------------------------------------------------------------ */
-
-/** PRNG determinista (mulberry32) para que las ventanas no parpadeen entre renders. */
-function rng(seed: number): () => number {
-  let s = seed >>> 0;
-  return () => {
-    s = (s + 0x6d2b79f5) >>> 0;
-    let t = s;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 export interface WindowTextureOptions {
   facadeColor: string;
@@ -321,7 +135,8 @@ export interface WindowTextureOptions {
 export function createWindowCanvas(opts: WindowTextureOptions): HTMLCanvasElement {
   const canvas = makeCanvas(128, 64);
   const ctx = get2d(canvas);
-  const random = rng(opts.seed * 7919 + 17);
+  // PRNG determinista (mulberry32) para que las ventanas no parpadeen entre renders.
+  const random = seededRandom(opts.seed * 7919 + 17);
   const night = opts.timeOfDay === "night";
   ctx.fillStyle = opts.facadeColor;
   ctx.fillRect(0, 0, 128, 64);
@@ -475,6 +290,47 @@ export function createAgentTexture(paletteName: SpritePaletteName, state: AgentS
   return cached(`agent:${paletteName}:${state}`, () => pixelTexture(createAgentSheetCanvas(paletteName, state)));
 }
 
+/** Hoja de una acción lista para animar (ver la convención en ./sprite-catalog). */
+export interface CharacterTexture {
+  /** Textura compartida (caché): clónala por instancia antes de tocar repeat/offset. */
+  readonly texture: THREE.CanvasTexture;
+  readonly frames: number;
+  readonly fps: number;
+  /** false = reproducir una vez y quedarse en el último frame. */
+  readonly loop: boolean;
+  /** Orientación del dibujo; "side" mira a la derecha salvo con `flip`. */
+  readonly facing: CharacterFacing;
+}
+
+export interface CharacterTextureOptions {
+  /** Espeja cada frame (personaje mirando a la izquierda). Se cachea como hoja aparte. */
+  flip?: boolean;
+}
+
+const characterCache = new Map<string, CharacterTexture>();
+
+/**
+ * Textura de una acción para un look, cacheada por (look, acción, flip). Mismo contrato que
+ * createAgentTexture: `const t = entry.texture.clone(); t.repeat.set(1 / entry.frames, 1);`
+ * y en cada tick `t.offset.x = frame / entry.frames`. La versión izquierda (`flip: true`) es
+ * otra hoja ya espejada, así que el offset no cambia con la dirección.
+ */
+export function createCharacterTexture(
+  look: CharacterLook,
+  action: CharacterAction,
+  opts: CharacterTextureOptions = {},
+): CharacterTexture {
+  const flip = opts.flip === true;
+  const key = `char:${lookKey(look)}:${action}:${flip ? "left" : "right"}`;
+  const hit = characterCache.get(key);
+  if (hit) return hit;
+  const info = CHARACTER_ACTIONS[action];
+  const texture = cached(key, () => pixelTexture(createCharacterSheetCanvas(look, action, flip)));
+  const entry: CharacterTexture = { texture, frames: info.frames, fps: info.fps, loop: info.loop, facing: info.facing };
+  characterCache.set(key, entry);
+  return entry;
+}
+
 export function createWindowTexture(opts: WindowTextureOptions): THREE.CanvasTexture {
   const key = `win:${opts.facadeColor}:${opts.accentColor}:${opts.timeOfDay}:${opts.seed}`;
   return cached(key, () => pixelTexture(createWindowCanvas(opts)));
@@ -532,6 +388,7 @@ export function clearTextureCache(): void {
   for (const texture of textureCache.values()) texture.dispose();
   textureCache.clear();
   labelCache.clear();
+  characterCache.clear();
 }
 
 /** Listas re-exportadas para el sprite lab. */
