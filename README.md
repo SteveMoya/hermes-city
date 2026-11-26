@@ -28,6 +28,20 @@ pnpm exec playwright install chromium   # solo la primera vez
 pnpm test:e2e                           # capturas en tests/e2e/captures/
 ```
 
+### Con backend (Fase 2, local)
+
+```bash
+cp worker/.dev.vars.example worker/.dev.vars   # DEV_AUTH_BYPASS=true solo en local
+pnpm worker:migrate                            # esquema + mundo demo en D1 local
+pnpm worker:dev                                # API + WebSocket en http://localhost:8787
+pnpm dev                                       # abre http://localhost:4321/?source=api
+pnpm test:unit                                 # reglas de alerta, validación, JWT, worldSource
+node tests/live/ws-latency.mjs                 # cambio de estado por WebSocket < 2 s
+```
+
+`PUBLIC_WORLD_SOURCE=api` (ver `.env.example`) hace que la API sea la fuente por defecto.
+El chip junto a la marca indica `DEMO`, `EN VIVO`, `RECONECTANDO` o `SIN CONEXIÓN`.
+
 Controles: click para seleccionar edificio, piso o agente; rueda (o pellizco) para zoom;
 arrastrar para mover; `Esc` sube un nivel en el inspector.
 
@@ -43,6 +57,16 @@ src/game/scene.ts            Three.js: cámara ortográfica, edificios, sprites,
 src/game/sprites.ts          texturas procedurales (personajes, ventanas, suelo, rótulos)
 src/data/demo-world.ts       mundo simulado (3 edificios, 10 pisos, 13 agentes)
 src/lib/types.ts             modelo, catálogo de departamentos/estados y contrato UI ↔ escena
+src/lib/protocol.ts          mensajes del WebSocket, alertas e ingesta (compartido con el Worker)
+src/lib/world-source.ts      fuente de datos demo | api
+worker/src/index.ts          Hono: rutas REST, ingesta y /ws/world
+worker/src/world-do.ts       Durable Object WorldRoom (estado en vivo, alarmas, lotes a D1)
+worker/src/db.ts             repositorio D1 (consultas parametrizadas)
+worker/src/rules.ts          reglas de alerta puras
+worker/src/auth.ts, jwt.ts   Cloudflare Access (RS256) con bypass solo local
+worker/migrations/           esquema §4 + building_metrics + seed demo
+tests/unit/                  Vitest
+tests/live/                  prueba de latencia contra wrangler dev
 tests/e2e/                   Playwright
 ```
 
@@ -58,9 +82,10 @@ tests/e2e/                   Playwright
 
 - [x] Concepto, PRD, plan de implementación y prompt de arranque
 - [x] **Fase 1 — MVP visual con datos demo** (sin backend, sin SSH)
-- [ ] Fase 2 — Datos reales (Worker + D1 + Durable Objects)
+- [x] **Fase 2 — Datos reales** (Worker + D1 + Durable Objects, en local). Pendiente: lector de estado de Hermes y deploy
 - [ ] Fase 3 — Connector y terminal
 - [ ] Fase 4 — Personalización
 - [ ] Fase 5 — Lanzamiento
 
-Todas las cifras de la Fase 1 son datos de demostración.
+Las cifras del modo demo y del seed son datos de demostración. Con el seed, los edificios con
+métricas antiguas aparecen `offline` por la regla de heartbeat: es el comportamiento honesto.

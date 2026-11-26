@@ -459,4 +459,16 @@ docker compose up             # demo completo sin Cloudflare
 | 2026-11-26 | Tiempo con `performance.now()` en lugar de `THREE.Clock` | `THREE.Clock` está obsoleto en r187 y genera avisos en `astro check` |
 | 2026-11-26 | Márgenes del encuadre según el HUD (96/64 px escritorio, 136/84 px ≤860 px) + `setViewportInset` | El rótulo de dokploy-01 quedaba bajo la marca y la ciudad bajo la hoja inferior |
 | 2026-11-26 | Chip del piso como elemento HTML proyectado, no textura 3D | Legible a cualquier zoom y comprobable desde Playwright |
-| 2026-11-26 | Playwright sobre `astro preview` del build; `reuseExistingServer: true` | Prueba lo que se despliega y evita `@types/node` solo por `process.env` |
+| 2026-11-26 | Playwright sobre `astro preview` del build en el puerto 4173; `reuseExistingServer: true` | Prueba lo que se despliega, no choca con `astro dev` (4321) y evita `@types/node` solo por `process.env` |
+| 2026-11-26 | Tabla `building_metrics` además del esquema §4 | §4 no tenía dónde guardar métricas y el PRD exige `measured_at` en cada una |
+| 2026-11-26 | Alertas: disco > 90 % crítica; RAM > 90 % aviso; agente en error > 15 min aviso; sin métricas > 2 min (si las tuvo) crítica | La RAM alta en Linux suele ser caché; en Fase 2 la última métrica hace de heartbeat hasta que llegue el connector (Fase 3) |
+| 2026-11-26 | Estado del edificio derivado de alertas solo si tiene telemetría | Sin telemetría se respeta el estado guardado: nunca se inventa |
+| 2026-11-26 | Ingesta: tabla `pending` en el SQLite del DO → memoria → difusión inmediata; volcado a D1 por lotes cada ~10 s | Latencia de WebSocket en ms sin perder eventos si el DO hiberna o se desaloja |
+| 2026-11-26 | Una sola `alarm()`: volcado ~10 s si hay pendientes, reglas cada 30 s (y tras cada ingesta/mutación) | Un DO solo tiene una alarma; las alertas no esperan al ciclo |
+| 2026-11-26 | Mutaciones REST: vaciar pendientes → D1 → `reloadFromStore()` → `world.changed` | Un lote antiguo no puede pisar un cambio hecho por REST |
+| 2026-11-26 | Capacidad y posición de piso con SQL condicional de una sentencia (409) | Sin carreras entre validar y escribir |
+| 2026-11-26 | Auth: JWT de Cloudflare Access RS256 verificado con WebCrypto + JWKS cacheado; `DEV_AUTH_BYPASS="true"` solo en local; configuración parcial → 500 | Falla cerrado; sin dependencias nuevas |
+| 2026-11-26 | `/api/health` sin auth y solo `{ok:true}`; rutas de connector → 501 | Sonda de salud sin datos; el connector es Fase 3 |
+| 2026-11-26 | Capa `worldSource` (demo \| api) con reductor puro `applyServerMessage`; `?source=` > `PUBLIC_WORLD_SOURCE` > demo | Mismo componente para demo y datos reales; reductor testeable en Node |
+| 2026-11-26 | `setWorld` de la escena: firma estructural → actualización en sitio o reconstrucción del grupo `city` | Cambios de estado sin reconstruir; la cámara y la selección sobreviven |
+| 2026-11-26 | Fuera de la Fase 2 entregada: lector de estado de Hermes y deploy | Dependen de la respuesta de Steve (PRD §16.2) y de autorización para operar en Cloudflare |
