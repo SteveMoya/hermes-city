@@ -53,18 +53,59 @@ pnpm cf:deploy      # build con PUBLIC_WORLD_SOURCE=api + wrangler deploy
 ejecutando el código anterior (`The RPC receiver does not implement the method …`); al cerrar sus
 sockets se libera y arranca con el código nuevo.
 
-## 4. Connector
+## 4. Connector (uno por servidor)
+
+Flujo para N servidores: **nuevo servidor** en la interfaz de administración → el asistente genera un
+token de un solo uso (10 min) y muestra una línea → **cópiala y pégala en el servidor** → el edificio
+se enciende en la ciudad. Repite por cada servidor (un token distinto cada vez).
+
+```bash
+curl -fsSL https://<tu-subdominio>.workers.dev/install.sh | sudo sh -s -- \
+  --url https://<tu-subdominio>.workers.dev --token <token> [--allow-pty] [--allow-actions] [--with-clamav]
+```
+
+**Revisa el script antes de ejecutarlo** (`https://<tu-subdominio>.workers.dev/install.sh`): corre como root.
+Opciones: `--version vX.Y.Z` (por defecto la última Release), `--allow-pty` (terminal completa),
+`--allow-actions` (acciones de administración), `--with-clamav` (instala ClamAV con apt, dnf o pacman),
+`--run-as-current` (sin usuario dedicado).
+
+Qué hace: detecta la arquitectura (amd64/arm64), descarga el binario, el helper y `SHA256SUMS` de la
+Release de GitHub y **verifica el checksum antes de instalar nada** (si no coincide, aborta sin tocar el
+sistema), crea el usuario de sistema `agentscity`, registra el connector con el token (solo como argumento
+de `register`; nunca se imprime ni queda en la unidad) y arranca el servicio systemd
+`agents-city-connector`. La configuración queda en `/var/lib/agents-city/connector.json` (0600).
+
+**Modelo de privilegios:** el connector corre como `agentscity`, sin shell ni sudo general, con
+`ProtectSystem=strict`, `ProtectHome=read-only` y `PrivateTmp`. Con `--allow-actions` se instala
+`/usr/local/libexec/agents-city-helper` (root:root 0755) y `/etc/sudoers.d/agents-city` (0440, validado con
+`visudo -cf`) que permite a `agentscity` ejecutar **solo ese helper** con sudo; en ese caso la unidad no
+puede llevar `NoNewPrivileges` (sudo lo necesita). Sin `--allow-actions` no hay helper ni sudoers, y la
+unidad sí lleva `NoNewPrivileges=yes`.
+
+**Actualizar:** vuelve a ejecutar la misma línea (con `--version` si quieres fijar una): se sustituye el
+binario y se conserva el registro existente. **Desinstalar:**
+
+```bash
+curl -fsSL https://<tu-subdominio>.workers.dev/install.sh | sudo sh -s -- --uninstall          # conserva /var/lib/agents-city
+curl -fsSL https://<tu-subdominio>.workers.dev/install.sh | sudo sh -s -- --uninstall --purge  # borra también config y usuario
+```
+
+Elimina además el edificio en la interfaz para revocar el connector en el Worker.
+
+**Publicar una Release** (lo hace el mantenedor): `git tag vX.Y.Z && git push origin vX.Y.Z`; el workflow
+`release.yml` compila `linux/amd64` y `linux/arm64` (`CGO_ENABLED=0`, `-trimpath`), genera `SHA256SUMS`
+(binarios + `scripts/agents-city-helper.sh`) y crea la Release.
+
+**Instalación manual** (sin script ni servicio):
 
 ```bash
 cd connector && go build -o ../dist-connector/agents-city-connector .
-# Token de un solo uso (10 min): «Nuevo servidor» en la interfaz de administración
-./dist-connector/agents-city-connector register --url https://hermes-city.<tu-subdominio>.workers.dev --token <token>
-./dist-connector/agents-city-connector run      # --allow-pty habilita la terminal completa (opcional)
+./dist-connector/agents-city-connector register --url https://<tu-subdominio>.workers.dev --token <token>
+./dist-connector/agents-city-connector run      # --allow-pty / --allow-actions son opcionales
 ```
 
 El connector abre una conexión **saliente** (no hace falta abrir puertos) y la mantiene con
-ping/pong; si se corta, reconecta solo. Para que arranque con la máquina, instálalo como servicio
-(por ejemplo, una unidad de usuario de systemd).
+ping/pong; si se corta, reconecta solo.
 
 ## 5. Cloudflare Access (opcional)
 

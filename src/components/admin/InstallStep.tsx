@@ -23,10 +23,12 @@ export default function InstallStep({ buildingId, connector, buildingVisible, au
   const action = useAction();
   const [token, setToken] = useState<ConnectorTokenResponse | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  const [allowPty, setAllowPty] = useState(false);
+  const [allowActions, setAllowActions] = useState(false);
   const now = useTicker(token !== null, 1000);
   const remaining = token ? Date.parse(token.expiresAt) - now : 0;
   const expired = token !== null && remaining <= 0;
-  const registerRef = useRef<HTMLElement>(null);
+  const oneLinerRef = useRef<HTMLElement>(null);
   const started = useRef(false);
 
   const generate = () =>
@@ -44,14 +46,14 @@ export default function InstallStep({ buildingId, connector, buildingVisible, au
     // eslint-disable-next-line react-hooks/exhaustive-deps -- solo al montar
   }, []);
 
-  const commands = token ? installCommands(window.location.origin, token.token) : null;
+  const commands = token ? installCommands(window.location.origin, token.token, { allowPty, allowActions }) : null;
   const copy = async (label: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
       setCopied(`${label} copiado`);
     } catch {
       // Sin portapapeles (HTTP o permisos): se selecciona el texto para copiar a mano.
-      const node = registerRef.current;
+      const node = oneLinerRef.current;
       if (node) window.getSelection()?.selectAllChildren(node);
       setCopied("Selecciona el texto y cópialo con Ctrl+C");
     }
@@ -63,32 +65,57 @@ export default function InstallStep({ buildingId, connector, buildingVisible, au
   return (
     <div className="space-y-3" data-testid="install-step">
       <p className="text-xs leading-relaxed text-ink">
-        Ejecuta estos dos comandos en el servidor que quieres vigilar. El token es de un solo uso y caduca en 10 minutos; si
-        caduca, genera otro.
+        Pega esta línea en el servidor que quieres vigilar: instala el connector como servicio, con su propio usuario sin privilegios. El
+        token es de un solo uso y caduca en 10 minutos; si caduca, genera otro.
       </p>
 
       {commands && token && (
         <div className="space-y-2">
+          <div className="space-y-1">
+            <label className="flex items-center gap-2 text-[11px] text-ink">
+              <input type="checkbox" data-testid="install-allow-pty" checked={allowPty} onChange={(e) => setAllowPty(e.target.checked)} />
+              Terminal completa (<code>--allow-pty</code>)
+            </label>
+            <label className="flex items-center gap-2 text-[11px] text-ink">
+              <input type="checkbox" data-testid="install-allow-actions" checked={allowActions} onChange={(e) => setAllowActions(e.target.checked)} />
+              Acciones de administración (<code>--allow-actions</code>: actualizar, antivirus, reiniciar, procesos)
+            </label>
+          </div>
           <div>
-            <p className="text-[11px] uppercase tracking-[0.14em] text-ink-dim">1. Registrar el connector</p>
+            <p className="text-[11px] uppercase tracking-[0.14em] text-ink-dim">Instalar con una línea</p>
             <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-all border border-line bg-night p-2 text-[11px] leading-relaxed text-ink">
-              <code ref={registerRef} data-testid="install-register">
-                {commands.register}
+              <code ref={oneLinerRef} data-testid="install-oneliner">
+                {commands.oneLiner}
               </code>
             </pre>
-          </div>
-          <div>
-            <p className="text-[11px] uppercase tracking-[0.14em] text-ink-dim">2. Arrancarlo</p>
-            <pre className="mt-1 overflow-x-auto border border-line bg-night p-2 text-[11px] text-ink">
-              <code data-testid="install-run">{commands.run}</code>
-            </pre>
-            <p className="mt-1 text-[10px] leading-relaxed text-ink-dim">
-              Avanzado: añade <code>--allow-pty</code> a <code>run</code> solo si vas a habilitar la terminal completa en este servidor.
+            <p className="mt-1 text-[10px] leading-relaxed text-alert" data-testid="install-warning">
+              Revisa el script antes de ejecutarlo:{" "}
+              <a className="underline" href="/install.sh" target="_blank" rel="noreferrer" data-testid="install-script-link">
+                /install.sh
+              </a>
+              . Se ejecuta como root y verifica el checksum de lo que descarga.
             </p>
           </div>
+          <details className="border border-line p-2">
+            <summary className="cursor-pointer text-[11px] uppercase tracking-[0.14em] text-ink-dim">Alternativa manual (binario ya instalado)</summary>
+            <div className="mt-2 space-y-2">
+              <div>
+                <p className="text-[11px] text-ink-dim">1. Registrar el connector</p>
+                <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-all border border-line bg-night p-2 text-[11px] leading-relaxed text-ink">
+                  <code data-testid="install-register">{commands.register}</code>
+                </pre>
+              </div>
+              <div>
+                <p className="text-[11px] text-ink-dim">2. Arrancarlo</p>
+                <pre className="mt-1 overflow-x-auto border border-line bg-night p-2 text-[11px] text-ink">
+                  <code data-testid="install-run">{commands.run}</code>
+                </pre>
+              </div>
+            </div>
+          </details>
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" data-testid="install-copy" className={primaryButton} onClick={() => void copy("Comandos", `${commands.register}\n${commands.run}`)} disabled={expired}>
-              Copiar comandos
+            <button type="button" data-testid="install-copy" className={primaryButton} onClick={() => void copy("Comando", commands.oneLiner)} disabled={expired}>
+              Copiar comando
             </button>
             <span data-testid="install-countdown" className={`text-[11px] tabular-nums ${expired ? "text-alert" : "text-ink-dim"}`}>
               {expired ? "Token caducado" : `Caduca en ${formatCountdown(remaining)}`}

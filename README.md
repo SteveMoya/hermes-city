@@ -48,6 +48,19 @@ El connector es un binario Go que se instala en cada servidor y abre una conexi�
 hacia el Worker (no hay que abrir puertos ni guardar claves SSH en Cloudflare). Envía métricas
 reales cada 15 s y el estado en vivo de los agentes de Hermes (`~/.hermes`, solo metadatos).
 
+Instalación recomendada (un comando por servidor): en «Nuevo servidor» el asistente muestra la línea con
+tu token; pégala en el servidor y el edificio se enciende.
+
+```bash
+curl -fsSL https://<tu-subdominio>.workers.dev/install.sh | sudo sh -s -- \
+  --url https://<tu-subdominio>.workers.dev --token <token> [--allow-pty] [--allow-actions]
+# Actualizar: repite la línea.  Desinstalar: ... | sudo sh -s -- --uninstall [--purge]
+```
+
+Revisa el script antes de ejecutarlo. Verifica el SHA256 de la Release, crea el usuario `agentscity` y un
+servicio systemd; con `--allow-actions` añade un helper con sudoers mínimo (detalle en
+[docs/DEPLOY.md](docs/DEPLOY.md) §4). Manual:
+
 ```bash
 cd connector && go build -o ../dist-connector/agents-city-connector .
 # Token de un solo uso (10 min) desde la UI (ficha del edificio → "Generar token de instalación")

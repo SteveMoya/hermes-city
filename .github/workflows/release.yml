@@ -1,0 +1,51 @@
+name: Release
+
+# Al empujar un tag vX.Y.Z se compila el connector (linux amd64/arm64), se calcula SHA256SUMS y se publica
+# una GitHub Release. public/install.sh descarga y VERIFICA estos ficheros.
+on:
+  push:
+    tags: ["v*"]
+
+# Mínimo privilegio: escribir contenidos solo es necesario aquí (crear la Release).
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Compilar y publicar
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: connector/go.mod
+      - name: Probar el connector
+        working-directory: connector
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+      - name: Compilar (estático, reproducible)
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          mkdir -p dist-release
+          for arch in amd64 arm64; do
+            (cd connector && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
+              -ldflags "-s -w -X main.version=${TAG}" \
+              -o "../dist-release/agents-city-connector-linux-${arch}" .)
+          done
+          cp scripts/agents-city-helper.sh dist-release/agents-city-helper.sh
+      - name: SHA256SUMS
+        working-directory: dist-release
+        run: |
+          set -eu
+          sha256sum agents-city-connector-linux-amd64 agents-city-connector-linux-arm64 agents-city-helper.sh > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Publicar la Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          gh release create "$TAG" dist-release/* --title "$TAG" --generate-notes --verify-tag

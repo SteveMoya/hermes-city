@@ -64,8 +64,36 @@ describe("instalación", () => {
     expect(cmd.run).not.toContain("--allow-pty");
   });
 
+  it("comando principal: curl | sudo sh con --url y --token; sin opciones extra por defecto", () => {
+    const cmd = installCommands("https://agents.city", "tok_123");
+    expect(cmd.oneLiner).toBe("curl -fsSL 'https://agents.city/install.sh' | sudo sh -s -- --url 'https://agents.city' --token 'tok_123'");
+    expect(cmd.scriptUrl).toBe("https://agents.city/install.sh");
+  });
+
+  it("las casillas añaden --allow-pty y --allow-actions al comando principal y a la vía manual", () => {
+    const cmd = installCommands("https://agents.city", "tok_123", { allowPty: true, allowActions: true });
+    expect(cmd.oneLiner.endsWith("--token 'tok_123' --allow-pty --allow-actions")).toBe(true);
+    expect(cmd.register).toBe("agents-city-connector register --url 'https://agents.city' --token 'tok_123' --allow-actions");
+    expect(cmd.run).toBe("agents-city-connector run --allow-pty --allow-actions");
+    const pty = installCommands("https://agents.city", "tok_123", { allowPty: true });
+    expect(pty.oneLiner).toContain("--allow-pty");
+    expect(pty.oneLiner).not.toContain("--allow-actions");
+  });
+
+  it("el token aparece una sola vez y solo detrás de --token", () => {
+    const cmd = installCommands("https://agents.city", "tok_UNIQUE", { allowPty: true, allowActions: true });
+    for (const line of [cmd.oneLiner, cmd.register]) {
+      expect(line.split("tok_UNIQUE")).toHaveLength(2);
+      expect(line).toContain("--token 'tok_UNIQUE'");
+    }
+    expect(cmd.run).not.toContain("tok_UNIQUE");
+    expect(cmd.scriptUrl).not.toContain("tok_UNIQUE");
+  });
+
   it("escapa comillas simples en los valores", () => {
     expect(installCommands("https://a.city", "a'b").register).toContain(`'a'\\''b'`);
+    expect(installCommands("https://a.city", "a'b").oneLiner).toContain(`--token 'a'\\''b'`);
+    expect(installCommands("https://a.city", "x; reboot").oneLiner).toContain(`--token 'x; reboot'`);
   });
 });
 

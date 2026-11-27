@@ -47,6 +47,24 @@ jobs:
       - run: go vet ./...
       - run: go test -race -count=1 ./...
 
+  scripts:
+    name: Scripts de shell
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sintaxis POSIX (sh -n)
+        run: |
+          set -eu
+          for f in public/*.sh scripts/*.sh; do
+            [ -e "$f" ] || continue
+            sh -n "$f"
+          done
+      - name: shellcheck
+        run: |
+          set -eu
+          files=$(ls public/*.sh scripts/*.sh 2>/dev/null || true)
+          [ -z "$files" ] || shellcheck $files
+
   secrets:
     name: Escaneo de secretos
     runs-on: ubuntu-latest

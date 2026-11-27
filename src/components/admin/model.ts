@@ -130,11 +130,34 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-/** Los dos comandos que se ejecutan en el servidor. --allow-pty es opcional y no se incluye. */
-export function installCommands(origin: string, token: string): { register: string; run: string } {
+export interface InstallOptions {
+  /** Terminal completa (--allow-pty). */
+  allowPty?: boolean;
+  /** Acciones de administración (--allow-actions: instala el helper con sudoers mínimo). */
+  allowActions?: boolean;
+}
+
+export interface InstallCommands {
+  /** Comando principal: `curl … | sudo sh -s -- --url … --token …` (instala usuario, servicio y registro). */
+  oneLiner: string;
+  /** URL del script, para que el usuario lo revise antes de ejecutarlo. */
+  scriptUrl: string;
+  /** Vía manual, paso 1 (binario ya instalado). */
+  register: string;
+  /** Vía manual, paso 2. */
+  run: string;
+}
+
+/** Comandos que se ejecutan en el servidor. El token solo aparece tras `--token` (y entre comillas). */
+export function installCommands(origin: string, token: string, options: InstallOptions = {}): InstallCommands {
+  const scriptUrl = `${origin}/install.sh`;
+  const pty = options.allowPty ? " --allow-pty" : "";
+  const actions = options.allowActions ? " --allow-actions" : "";
   return {
-    register: `agents-city-connector register --url ${shellQuote(origin)} --token ${shellQuote(token)}`,
-    run: "agents-city-connector run",
+    oneLiner: `curl -fsSL ${shellQuote(scriptUrl)} | sudo sh -s -- --url ${shellQuote(origin)} --token ${shellQuote(token)}${pty}${actions}`,
+    scriptUrl,
+    register: `agents-city-connector register --url ${shellQuote(origin)} --token ${shellQuote(token)}${actions}`,
+    run: `agents-city-connector run${pty}${actions}`,
   };
 }
 

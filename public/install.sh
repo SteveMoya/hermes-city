@@ -1,0 +1,232 @@
+#!/bin/sh
+# Instalador del connector de Agents City (POSIX sh). Revisa este script antes de ejecutarlo.
+#
+#   curl -fsSL https://<worker>/install.sh | sudo sh -s -- --url https://<worker> --token <token> \
+#     [--allow-pty] [--allow-actions] [--version vX.Y.Z] [--with-clamav] [--run-as-current]
+#   curl -fsSL https://<worker>/install.sh | sudo sh -s -- --uninstall [--purge]
+#
+# Qué hace: descarga el binario (y el helper con --allow-actions) de la Release de GitHub, VERIFICA el
+# SHA256SUMS antes de instalar nada, crea el usuario de sistema «agentscity», registra el connector con el
+# token de un solo uso y lo deja como servicio systemd. El token solo viaja como argumento de `register`:
+# no se imprime ni se guarda en la unidad. Variables de prueba: INSTALL_ROOT (prefijo de todas las rutas).
+set -eu
+
+REPO="SteveMoya/hermes-city"
+SERVICE_USER="agentscity"
+ROOT="${INSTALL_ROOT:-}"
+BIN="$ROOT/usr/local/bin/agents-city-connector"
+HELPER="$ROOT/usr/local/libexec/agents-city-helper"
+SUDOERS="$ROOT/etc/sudoers.d/agents-city"
+UNIT="$ROOT/etc/systemd/system/agents-city-connector.service"
+STATE="$ROOT/var/lib/agents-city"
+CONFIG="$STATE/connector.json"
+UNIT_NAME="agents-city-connector.service"
+
+URL=""
+TOKEN=""
+VERSION="latest"
+ALLOW_PTY=0
+ALLOW_ACTIONS=0
+WITH_CLAMAV=0
+RUN_AS_CURRENT=0
+UNINSTALL=0
+PURGE=0
+TMP=""
+
+log() { printf '%s\n' "agents-city: $*"; }
+die() { printf '%s\n' "agents-city: error: $*" >&2; exit 1; }
+
+cleanup() {
+  if [ -n "$TMP" ] && [ -d "$TMP" ]; then rm -rf "$TMP"; fi
+}
+trap cleanup EXIT INT TERM
+
+need_value() { [ "$1" -ge 2 ] || die "la opción $2 necesita un valor"; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --url) need_value "$#" "$1"; URL="$2"; shift 2 ;;
+    --token) need_value "$#" "$1"; TOKEN="$2"; shift 2 ;;
+    --version) need_value "$#" "$1"; VERSION="$2"; shift 2 ;;
+    --allow-pty) ALLOW_PTY=1; shift ;;
+    --allow-actions) ALLOW_ACTIONS=1; shift ;;
+    --with-clamav) WITH_CLAMAV=1; shift ;;
+    --run-as-current) RUN_AS_CURRENT=1; shift ;;
+    --uninstall) UNINSTALL=1; shift ;;
+    --purge) PURGE=1; shift ;;
+    -h|--help) log "uso: ... | sudo sh -s -- --url https://<worker> --token <token> [--allow-pty] [--allow-actions] [--version vX.Y.Z] [--with-clamav] | --uninstall [--purge]"; exit 0 ;;
+    *) die "opción desconocida: $1" ;;
+  esac
+done
+
+# --- Validación estricta: nada de lo que llegue se interpreta como shell ---------------------------
+case "$VERSION" in
+  latest) ;;
+  v[0-9]*) case "$VERSION" in *[!A-Za-z0-9._-]*) die "--version no es válida" ;; esac ;;
+  *) die "--version debe ser latest o vX.Y.Z" ;;
+esac
+if [ "$UNINSTALL" -eq 0 ]; then
+  [ -n "$URL" ] || die "falta --url (https://<worker>)"
+  case "$URL" in https://?*) ;; *) die "--url debe empezar por https://" ;; esac
+  case "$URL" in *[!A-Za-z0-9._:/-]*) die "--url contiene caracteres no permitidos" ;; esac
+fi
+if [ -n "$TOKEN" ]; then
+  case "$TOKEN" in -*) die "--token no es válido" ;; esac
+  case "$TOKEN" in *[!A-Za-z0-9._~+=-]*) die "--token contiene caracteres no permitidos" ;; esac
+fi
+
+[ "$(id -u)" = "0" ] || die "este instalador necesita root (usa: ... | sudo sh -s -- ...)"
+
+# --- Desinstalación --------------------------------------------------------------------------------
+if [ "$UNINSTALL" -eq 1 ]; then
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl disable --now "$UNIT_NAME" >/dev/null 2>&1 || true
+  fi
+  rm -f "$UNIT" "$BIN" "$HELPER" "$SUDOERS"
+  if command -v systemctl >/dev/null 2>&1; then systemctl daemon-reload >/dev/null 2>&1 || true; fi
+  if [ "$PURGE" -eq 1 ]; then
+    rm -rf "$STATE"
+    if id "$SERVICE_USER" >/dev/null 2>&1; then userdel "$SERVICE_USER" >/dev/null 2>&1 || true; fi
+    log "desinstalado por completo (configuración y usuario incluidos)"
+  else
+    log "desinstalado; se conserva $STATE (usa --purge para borrarlo junto con el usuario)"
+  fi
+  exit 0
+fi
+
+[ -n "$URL" ] || die "falta --url"
+if [ ! -f "$CONFIG" ] && [ -z "$TOKEN" ]; then die "falta --token (genéralo en «Nuevo servidor»)"; fi
+
+# --- Arquitectura ----------------------------------------------------------------------------------
+machine="$(uname -m)"
+case "$machine" in
+  x86_64|amd64) ARCH="amd64" ;;
+  aarch64|arm64) ARCH="arm64" ;;
+  *) die "arquitectura no soportada: $machine (solo x86_64 y aarch64)" ;;
+esac
+ASSET="agents-city-connector-linux-$ARCH"
+HELPER_ASSET="agents-city-helper.sh"
+
+# --- Descarga y verificación (si algo falla, aborta sin tocar el sistema) --------------------------
+if [ "$VERSION" = "latest" ]; then
+  BASE="https://github.com/$REPO/releases/latest/download"
+else
+  BASE="https://github.com/$REPO/releases/download/$VERSION"
+fi
+TMP="$(mktemp -d)"
+log "descargando $ASSET ($VERSION)"
+curl -fsSL -o "$TMP/$ASSET" "$BASE/$ASSET" || die "no se pudo descargar $ASSET"
+curl -fsSL -o "$TMP/SHA256SUMS" "$BASE/SHA256SUMS" || die "no se pudo descargar SHA256SUMS"
+WANTED="$ASSET"
+if [ "$ALLOW_ACTIONS" -eq 1 ]; then
+  curl -fsSL -o "$TMP/$HELPER_ASSET" "$BASE/$HELPER_ASSET" || die "no se pudo descargar $HELPER_ASSET"
+  WANTED="$ASSET $HELPER_ASSET"
+fi
+: > "$TMP/wanted.sums"
+for name in $WANTED; do
+  line="$(grep -E "^[0-9a-f]{64} [ *]?(\./)?$name\$" "$TMP/SHA256SUMS" | head -n 1 || true)"
+  [ -n "$line" ] || die "checksum ausente en SHA256SUMS para $name"
+  printf '%s\n' "$line" >> "$TMP/wanted.sums"
+done
+(cd "$TMP" && sha256sum -c wanted.sums >/dev/null 2>&1) || die "el checksum no coincide: no se instala nada"
+log "checksum verificado"
+
+# --- Usuario del servicio --------------------------------------------------------------------------
+if [ "$RUN_AS_CURRENT" -eq 1 ]; then
+  RUN_USER="${SUDO_USER:-root}"
+else
+  RUN_USER="$SERVICE_USER"
+  if ! id "$SERVICE_USER" >/dev/null 2>&1; then
+    NOLOGIN="/usr/sbin/nologin"
+    [ -x "$NOLOGIN" ] || NOLOGIN="/bin/false"
+    useradd --system --home-dir /var/lib/agents-city --no-create-home --shell "$NOLOGIN" "$SERVICE_USER"
+    log "usuario de sistema $SERVICE_USER creado"
+  fi
+fi
+
+# --- Instalación de ficheros -----------------------------------------------------------------------
+mkdir -p "$(dirname "$BIN")" "$STATE" "$(dirname "$UNIT")"
+cp "$TMP/$ASSET" "$BIN.new"
+chmod 0755 "$BIN.new"
+mv -f "$BIN.new" "$BIN"
+chmod 0750 "$STATE"
+chown "$RUN_USER" "$STATE"
+
+if [ "$ALLOW_ACTIONS" -eq 1 ]; then
+  mkdir -p "$(dirname "$HELPER")"
+  cp "$TMP/$HELPER_ASSET" "$HELPER.new"
+  chown root:root "$HELPER.new"
+  chmod 0755 "$HELPER.new"
+  mv -f "$HELPER.new" "$HELPER"
+  command -v visudo >/dev/null 2>&1 || die "visudo no está disponible: no se puede validar sudoers"
+  mkdir -p "$(dirname "$SUDOERS")"
+  HELPER_PATH="/usr/local/libexec/agents-city-helper"
+  {
+    printf '%s\n' "# Agents City: el usuario del servicio solo puede ejecutar el helper (nada más)."
+    printf '%s\n' "Defaults!$HELPER_PATH !requiretty"
+    printf '%s\n' "$RUN_USER ALL=(root) NOPASSWD: $HELPER_PATH *"
+  } > "$SUDOERS.new"
+  chmod 0440 "$SUDOERS.new"
+  if ! visudo -cf "$SUDOERS.new" >/dev/null 2>&1; then
+    rm -f "$SUDOERS.new" "$SUDOERS"
+    die "visudo rechazó la regla de sudoers: abortado, no se dejó nada"
+  fi
+  mv -f "$SUDOERS.new" "$SUDOERS"
+else
+  # Reinstalar sin acciones retira cualquier permiso anterior.
+  rm -f "$SUDOERS" "$HELPER"
+fi
+
+# --- Registro (solo si aún no está registrado: reejecutar conserva el registro) --------------------
+FLAGS=""
+if [ "$ALLOW_ACTIONS" -eq 1 ]; then FLAGS="$FLAGS --allow-actions"; fi
+if [ "$RUN_USER" = "root" ]; then ROOT_FLAG=" --allow-root"; else ROOT_FLAG=""; fi
+if [ -f "$CONFIG" ]; then
+  log "ya hay un registro en $CONFIG: se conserva"
+else
+  if command -v runuser >/dev/null 2>&1; then
+    # shellcheck disable=SC2086
+    runuser -u "$RUN_USER" -- "$BIN" register --url "$URL" --token "$TOKEN" --config "$CONFIG"$ROOT_FLAG$FLAGS >/dev/null \
+      || die "el registro falló (¿token caducado o ya usado? genera uno nuevo)"
+  else
+    die "falta runuser para ejecutar el registro como $RUN_USER"
+  fi
+  chmod 0600 "$CONFIG" 2>/dev/null || true
+fi
+
+# --- Unidad systemd --------------------------------------------------------------------------------
+EXEC="$BIN run --config $CONFIG"
+if [ "$RUN_USER" = "root" ]; then EXEC="$EXEC --allow-root"; fi
+if [ "$ALLOW_PTY" -eq 1 ]; then EXEC="$EXEC --allow-pty"; fi
+if [ "$ALLOW_ACTIONS" -eq 1 ]; then EXEC="$EXEC --allow-actions"; fi
+{
+  printf '%s\n' "[Unit]"
+  printf '%s\n' "Description=Agents City connector"
+  printf '%s\n' "After=network-online.target"
+  printf '%s\n' "Wants=network-online.target"
+  printf '\n%s\n' "[Service]"
+  printf '%s\n' "User=$RUN_USER"
+  printf '%s\n' "ExecStart=$EXEC"
+  printf '%s\n' "Restart=always"
+  printf '%s\n' "RestartSec=5"
+  if [ "$ALLOW_ACTIONS" -eq 0 ]; then printf '%s\n' "NoNewPrivileges=yes"; fi
+  printf '%s\n' "ProtectSystem=strict"
+  printf '%s\n' "ProtectHome=read-only"
+  printf '%s\n' "PrivateTmp=yes"
+  printf '%s\n' "ReadWritePaths=/var/lib/agents-city"
+  printf '\n%s\n' "[Install]"
+  printf '%s\n' "WantedBy=multi-user.target"
+} > "$UNIT"
+chmod 0644 "$UNIT"
+
+# --- ClamAV opcional -------------------------------------------------------------------------------
+if [ "$WITH_CLAMAV" -eq 1 ]; then
+  if command -v apt-get >/dev/null 2>&1; then apt-get install -y clamav >/dev/null
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y clamav clamav-update >/dev/null
+  elif command -v pacman >/dev/null 2>&1; then pacman -S --noconfirm clamav >/dev/null
+  else log "aviso: gestor de paquetes desconocido, ClamAV no se instaló"; fi
+fi
+
+systemctl daemon-reload
+systemctl enable --now "$UNIT_NAME"
+log "listo: el servidor aparecerá en la ciudad en unos segundos (systemctl status $UNIT_NAME)"

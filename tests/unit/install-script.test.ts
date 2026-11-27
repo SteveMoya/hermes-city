@@ -1,0 +1,236 @@
+// public/install.sh: se ejecuta SIEMPRE contra un PATH falso (stubs) y un INSTALL_ROOT temporal.
+// Nunca toca el sistema real: curl, systemctl, useradd, sha256sum, id, uname... son stubs.
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+const SCRIPT = resolve(__dirname, "../../public/install.sh");
+const SECRET = "tok_S3cretValue-123";
+
+let work: string;
+let bin: string;
+let root: string;
+let fixtures: string;
+let log: string;
+
+function stub(name: string, body: string): void {
+  const file = join(bin, name);
+  writeFileSync(file, `#!/bin/sh\n${body}\n`);
+  chmodSync(file, 0o755);
+}
+
+function setup(): void {
+  work = mkdtempSync(join(tmpdir(), "ac-install-"));
+  bin = join(work, "bin");
+  root = join(work, "root");
+  fixtures = join(work, "fixtures");
+  log = join(work, "calls.log");
+  for (const dir of [bin, root, fixtures]) mkdirSync(dir, { recursive: true });
+  writeFileSync(log, "");
+  // Artefactos «publicados»: binario + helper + SHA256SUMS (los sumas reales los calcula sha256sum del sistema).
+  writeFileSync(join(fixtures, "agents-city-connector-linux-amd64"), "#!/bin/sh\necho connector-amd64\n");
+  writeFileSync(join(fixtures, "agents-city-connector-linux-arm64"), "#!/bin/sh\necho connector-arm64\n");
+  writeFileSync(join(fixtures, "agents-city-helper.sh"), "#!/bin/sh\necho helper\n");
+  const sums = spawnSync("sha256sum", ["agents-city-connector-linux-amd64", "agents-city-connector-linux-arm64", "agents-city-helper.sh"], { cwd: fixtures, encoding: "utf8" });
+  writeFileSync(join(fixtures, "SHA256SUMS"), sums.stdout);
+
+  stub("id", `case "$1" in -u) echo "\${FAKE_UID:-0}";; *) [ -n "\${FAKE_USER_EXISTS:-}" ];; esac`);
+  stub("uname", `[ "$1" = "-m" ] && echo "\${FAKE_ARCH:-x86_64}" || echo Linux`);
+  stub("curl", `echo "curl $*" >> "$STUB_LOG"
+out=""; url=""
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; -*) shift;; *) url="$1"; shift;; esac; done
+echo "$url" >> "$STUB_LOG"
+[ -n "\${FAKE_CURL_FAIL:-}" ] && exit 22
+cp "$FIXTURES/$(basename "$url")" "$out"`);
+  for (const name of ["systemctl", "useradd", "userdel", "groupdel", "chown", "runuser", "visudo", "apt-get", "dnf", "pacman"]) {
+    stub(name, `echo "${name} $*" >> "$STUB_LOG"\n[ "${name}" = visudo ] && [ -n "\${FAKE_VISUDO_FAIL:-}" ] && exit 1\nexit 0`);
+  }
+}
+
+function run(args: string[], env: Record<string, string> = {}) {
+  const result = spawnSync("/bin/sh", [SCRIPT, ...args], {
+    encoding: "utf8",
+    env: { PATH: `${bin}:/usr/bin:/bin`, INSTALL_ROOT: root, STUB_LOG: log, FIXTURES: fixtures, HOME: work, ...env },
+  });
+  return { ...result, out: `${result.stdout}${result.stderr}`, calls: readFileSync(log, "utf8") };
+}
+
+const base = ["--url", "https://vps-demo.example", "--token", SECRET];
+const installed = (path: string) => existsSync(join(root, path));
+
+beforeEach(setup);
+afterEach(() => rmSync(work, { recursive: true, force: true }));
+
+describe("public/install.sh", () => {
+  it("es sintácticamente válido (sh -n)", () => {
+    const check = spawnSync("sh", ["-n", SCRIPT], { encoding: "utf8" });
+    expect(check.status, check.stderr).toBe(0);
+  });
+
+  it("se niega a correr sin root y no toca nada", () => {
+    const r = run(base, { FAKE_UID: "1000" });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toMatch(/root/i);
+    expect(installed("usr/local/bin/agents-city-connector")).toBe(false);
+    expect(r.calls).not.toContain("useradd");
+  });
+
+  it("rechaza arquitecturas desconocidas con un mensaje claro", () => {
+    const r = run(base, { FAKE_ARCH: "riscv64" });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain("riscv64");
+    expect(r.out).toMatch(/arquitectura/i);
+    expect(r.calls).not.toContain("curl");
+  });
+
+  it.each([
+    ["opción desconocida", [...base, "--bogus"]],
+    ["falta --url", ["--token", SECRET]],
+    ["url sin https", ["--url", "http://vps-demo.example", "--token", SECRET]],
+    ["url con inyección", ["--url", "https://x.example;reboot", "--token", SECRET]],
+    ["token con inyección", ["--url", "https://vps-demo.example", "--token", "a;touch /tmp/pwn"]],
+    ["token con sustitución", ["--url", "https://vps-demo.example", "--token", "$(id)"]],
+    ["versión inválida", [...base, "--version", "v1;rm"]],
+    ["--token sin valor", ["--url", "https://vps-demo.example", "--token"]],
+  ])("rechaza argumentos inválidos: %s", (_name, args) => {
+    const r = run(args);
+    expect(r.status).not.toBe(0);
+    expect(r.calls).not.toContain("curl");
+    expect(installed("usr/local/bin/agents-city-connector")).toBe(false);
+  });
+
+  it("instala sin imprimir el token ni dejarlo en la unidad systemd", () => {
+    const r = run([...base, "--version", "v1.2.3"]);
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).not.toContain(SECRET);
+    expect(readFileSync(join(root, "etc/systemd/system/agents-city-connector.service"), "utf8")).not.toContain(SECRET);
+    expect(r.calls).toContain("https://github.com/SteveMoya/hermes-city/releases/download/v1.2.3/agents-city-connector-linux-amd64");
+    expect(r.calls).toContain("useradd");
+    expect(r.calls).toContain("systemctl enable --now agents-city-connector.service");
+    // register: el token solo viaja como argumento de register.
+    const register = r.calls.split("\n").filter((l) => l.startsWith("runuser"));
+    expect(register).toHaveLength(1);
+    expect(register[0]).toContain("register --url https://vps-demo.example --token");
+    expect(register[0]).toContain("--config /var/lib/agents-city/connector.json".replace("/var", join(root, "var")));
+    expect(statSync(join(root, "usr/local/bin/agents-city-connector")).mode & 0o777).toBe(0o755);
+  });
+
+  it("usa latest por defecto y elige el binario arm64 en aarch64", () => {
+    const r = run(base, { FAKE_ARCH: "aarch64" });
+    expect(r.status, r.out).toBe(0);
+    expect(r.calls).toContain("/releases/latest/download/agents-city-connector-linux-arm64");
+  });
+
+  it("aborta sin instalar nada si el checksum no coincide", () => {
+    writeFileSync(join(fixtures, "SHA256SUMS"), `${"0".repeat(64)}  agents-city-connector-linux-amd64\n${"0".repeat(64)}  agents-city-helper.sh\n`);
+    const r = run(base);
+    expect(r.status).not.toBe(0);
+    expect(r.out).toMatch(/checksum/i);
+    expect(installed("usr/local/bin/agents-city-connector")).toBe(false);
+    expect(r.calls).not.toContain("useradd");
+  });
+
+  it("aborta si falla la descarga", () => {
+    const r = run(base, { FAKE_CURL_FAIL: "1" });
+    expect(r.status).not.toBe(0);
+    expect(installed("usr/local/bin/agents-city-connector")).toBe(false);
+  });
+
+  it("sin --allow-actions: sin helper, sin sudoers y NoNewPrivileges activo", () => {
+    const r = run(base);
+    expect(r.status, r.out).toBe(0);
+    expect(installed("usr/local/libexec/agents-city-helper")).toBe(false);
+    expect(installed("etc/sudoers.d/agents-city")).toBe(false);
+    const unit = readFileSync(join(root, "etc/systemd/system/agents-city-connector.service"), "utf8");
+    expect(unit).toContain("NoNewPrivileges=yes");
+    for (const line of ["User=agentscity", "Restart=always", "RestartSec=5", "ProtectSystem=strict", "ProtectHome=read-only", "PrivateTmp=yes", "ReadWritePaths="]) {
+      expect(unit).toContain(line);
+    }
+    expect(unit).not.toContain("--allow-pty");
+    expect(unit).not.toContain("--allow-actions");
+  });
+
+  it("--allow-pty --allow-actions: helper root:root 0755, sudoers 0440 mínimo, sin NoNewPrivileges", () => {
+    const r = run([...base, "--allow-pty", "--allow-actions"]);
+    expect(r.status, r.out).toBe(0);
+    const helper = join(root, "usr/local/libexec/agents-city-helper");
+    expect(statSync(helper).mode & 0o777).toBe(0o755);
+    expect(r.calls).toMatch(/chown root:root .*agents-city-helper/);
+    const sudoersPath = join(root, "etc/sudoers.d/agents-city");
+    expect(statSync(sudoersPath).mode & 0o777).toBe(0o440);
+    const sudoers = readFileSync(sudoersPath, "utf8");
+    const rules = sudoers.split("\n").filter((l) => l.trim() && !l.startsWith("#"));
+    expect(rules.some((l) => /^agentscity\s+ALL=\(root\)\s+NOPASSWD:\s+\S*agents-city-helper\s*\*?$/.test(l))).toBe(true);
+    expect(sudoers).not.toMatch(/ALL=\(ALL\)|NOPASSWD:\s*ALL/);
+    expect(r.calls).toContain("visudo -cf");
+    const unit = readFileSync(join(root, "etc/systemd/system/agents-city-connector.service"), "utf8");
+    expect(unit).not.toContain("NoNewPrivileges");
+    expect(unit).toContain("--allow-pty");
+    expect(unit).toContain("--allow-actions");
+    expect(r.calls.split("\n").find((l) => l.startsWith("runuser"))).toContain("--allow-actions");
+  });
+
+  it("si visudo rechaza el sudoers, lo borra y aborta", () => {
+    const r = run([...base, "--allow-actions"], { FAKE_VISUDO_FAIL: "1" });
+    expect(r.status).not.toBe(0);
+    expect(installed("etc/sudoers.d/agents-city")).toBe(false);
+    expect(r.calls).not.toContain("systemctl enable");
+  });
+
+  it("es idempotente: reejecutar actualiza el binario y conserva el registro", () => {
+    expect(run(base).status).toBe(0);
+    const config = join(root, "var/lib/agents-city/connector.json");
+    mkdirSync(join(root, "var/lib/agents-city"), { recursive: true });
+    writeFileSync(config, '{"existing":true}');
+    writeFileSync(log, "");
+    writeFileSync(join(fixtures, "agents-city-connector-linux-amd64"), "#!/bin/sh\necho nuevo\n");
+    const sums = spawnSync("sha256sum", ["agents-city-connector-linux-amd64", "agents-city-connector-linux-arm64", "agents-city-helper.sh"], { cwd: fixtures, encoding: "utf8" });
+    writeFileSync(join(fixtures, "SHA256SUMS"), sums.stdout);
+    const second = run(base, { FAKE_USER_EXISTS: "1" });
+    expect(second.status, second.out).toBe(0);
+    expect(readFileSync(join(root, "usr/local/bin/agents-city-connector"), "utf8")).toContain("nuevo");
+    expect(readFileSync(config, "utf8")).toBe('{"existing":true}');
+    expect(second.calls).not.toContain("register");
+    expect(second.calls).not.toContain("useradd");
+  });
+
+  it("--uninstall sin instalación previa no falla", () => {
+    const r = run(["--uninstall"]);
+    expect(r.status, r.out).toBe(0);
+    expect(r.calls).not.toContain("curl");
+  });
+
+  it("--uninstall borra servicio, binario, helper y sudoers; --purge también config y usuario", () => {
+    expect(run([...base, "--allow-actions"]).status).toBe(0);
+    const keep = run(["--uninstall"], { FAKE_USER_EXISTS: "1" });
+    expect(keep.status, keep.out).toBe(0);
+    for (const path of ["usr/local/bin/agents-city-connector", "usr/local/libexec/agents-city-helper", "etc/sudoers.d/agents-city", "etc/systemd/system/agents-city-connector.service"]) {
+      expect(installed(path), path).toBe(false);
+    }
+    expect(keep.calls).toContain("systemctl disable --now agents-city-connector.service");
+    expect(installed("var/lib/agents-city")).toBe(true);
+    expect(keep.calls).not.toContain("userdel");
+    const purge = run(["--uninstall", "--purge"], { FAKE_USER_EXISTS: "1" });
+    expect(purge.status, purge.out).toBe(0);
+    expect(installed("var/lib/agents-city")).toBe(false);
+    expect(purge.calls).toContain("userdel agentscity");
+  });
+
+  it("--uninstall exige root", () => {
+    expect(run(["--uninstall"], { FAKE_UID: "1000" }).status).not.toBe(0);
+  });
+
+  it("--with-clamav usa el gestor de paquetes detectado", () => {
+    stubManager();
+    const r = run([...base, "--with-clamav"]);
+    expect(r.status, r.out).toBe(0);
+    expect(r.calls).toMatch(/apt-get install -y clamav/);
+  });
+});
+
+function stubManager(): void {
+  // En el PATH falso solo existe apt-get (el resto de gestores se eliminan para que la detección sea determinista).
+  for (const name of ["dnf", "pacman"]) rmSync(join(bin, name), { force: true });
+}
