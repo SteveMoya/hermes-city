@@ -1,0 +1,18 @@
+node_modules/
+dist/
+.astro/
+.wrangler/
+.env
+.env.*
+!.env.example
+.dev.vars
+*.log
+.DS_Store
+tests/e2e/captures/*.png
+test-results/
+playwright-report/
+dist-connector/
+
+# Despliegue con identificadores propios (scripts/deploy.mjs)
+.env.deploy
+worker/wrangler.deploy.toml
