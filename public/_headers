@@ -1,5 +1,11 @@
-# Panel privado: nunca indexable (PRD §8, IMPLEMENTATION §8).
+# Cabeceras del sitio. Los invariantes de seguridad siguen: sin MIME sniffing y sin referrer.
+# La vista pública SÍ se indexa (SEO/GEO); el sprite lab (solo desarrollo) queda fuera.
 /*
-  X-Robots-Tag: noindex, nofollow
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
+
+/debug
+  X-Robots-Tag: noindex, nofollow
+
+/debug/*
+  X-Robots-Tag: noindex, nofollow

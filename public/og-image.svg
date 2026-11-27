@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <title>Hermes City — cada edificio es un servidor</title>
+  <defs>
+    <radialGradient id="glow" cx="0.74" cy="0.52" r="0.55">
+      <stop offset="0" stop-color="#38BDF8" stop-opacity="0.16" />
+      <stop offset="0.55" stop-color="#38BDF8" stop-opacity="0.05" />
+      <stop offset="1" stop-color="#38BDF8" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0A1120" />
+      <stop offset="1" stop-color="#070D19" />
+    </linearGradient>
+    <pattern id="grid" width="60" height="60" patternUnits="userSpaceOnUse">
+      <path d="M60 0H0V60" fill="none" stroke="#2A3B5C" stroke-width="1" opacity="0.35" />
+    </pattern>
+    <clipPath id="face-a"><polygon points="860,411 922,380 922,270 860,301" /></clipPath>
+    <clipPath id="face-b"><polygon points="1010,465 1080,430 1080,255 1010,290" /></clipPath>
+    <clipPath id="face-c"><polygon points="760,502 824,470 824,330 760,362" /></clipPath>
+    <clipPath id="face-d"><polygon points="900,538 976,500 976,405 900,443" /></clipPath>
+    <clipPath id="face-e"><polygon points="1055,559 1113,530 1113,460 1055,489" /></clipPath>
+    <style>
+      .mono { font-family: "JetBrainsMono Nerd Font", "JetBrains Mono", "DejaVu Sans Mono", monospace; }
+      .dim { fill: #A3B3CC; }
+      .body { fill: #C3CFE2; }
+      .ink { fill: #E2E8F0; }
+      .accent { fill: #38BDF8; }
+      .face-l { fill: #0F1A2E; stroke: #38BDF8; stroke-opacity: 0.55; stroke-width: 1.5; }
+      .face-r { fill: #16233B; stroke: #38BDF8; stroke-opacity: 0.55; stroke-width: 1.5; }
+      .win { fill: #38BDF8; opacity: 0.5; }
+      .win-warm { fill: #FBBF24; opacity: 0.75; }
+      .win-green { fill: #34D399; opacity: 0.6; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="630" fill="url(#sky)" />
+  <rect width="1200" height="630" fill="url(#grid)" opacity="0.55" />
+  <rect width="1200" height="630" fill="url(#glow)" />
+  <path d="M0 512H1200" stroke="#2A3B5C" stroke-width="1" opacity="0.8" />
+  <ellipse cx="930" cy="520" rx="280" ry="72" fill="#38BDF8" opacity="0.06" />
+
+  <!-- Ciudad isométrica: cada edificio es un servidor -->
+  <g>
+    <polygon points="922,380 860,411 860,301 922,270" class="face-r" />
+    <polygon points="860,411 798,380 798,270 860,301" class="face-l" />
+    <polygon points="798,270 860,239 922,270 860,301" fill="#A78BFA" />
+    <g clip-path="url(#face-a)">
+      <rect x="868" y="300" width="9" height="96" rx="1" class="win" />
+      <rect x="886" y="300" width="9" height="96" rx="1" class="win" />
+      <rect x="904" y="300" width="9" height="96" rx="1" class="win" />
+    </g>
+  </g>
+
+  <g>
+    <polygon points="1080,430 1010,465 1010,290 1080,255" class="face-r" />
+    <polygon points="1010,465 940,430 940,255 1010,290" class="face-l" />
+    <polygon points="940,255 1010,220 1080,255 1010,290" fill="#FBBF24" />
+    <g clip-path="url(#face-b)">
+      <rect x="1020" y="290" width="10" height="150" rx="1" class="win-warm" />
+      <rect x="1040" y="290" width="10" height="150" rx="1" class="win-warm" />
+      <rect x="1060" y="290" width="10" height="150" rx="1" class="win-warm" />
+    </g>
+  </g>
+
+  <g>
+    <polygon points="824,470 760,502 760,362 824,330" class="face-r" />
+    <polygon points="760,502 696,470 696,330 760,362" class="face-l" />
+    <polygon points="696,330 760,298 824,330 760,362" fill="#38BDF8" />
+    <g clip-path="url(#face-c)">
+      <rect x="770" y="368" width="9" height="110" rx="1" class="win" />
+      <rect x="788" y="368" width="9" height="110" rx="1" class="win" />
+      <rect x="806" y="368" width="9" height="110" rx="1" class="win" />
+    </g>
+  </g>
+
+  <g>
+    <polygon points="976,500 900,538 900,443 976,405" class="face-r" />
+    <polygon points="900,538 824,500 824,405 900,443" class="face-l" />
+    <polygon points="824,405 900,367 976,405 900,443" fill="#34D399" />
+    <g clip-path="url(#face-d)">
+      <rect x="912" y="442" width="11" height="70" rx="1" class="win-green" />
+      <rect x="934" y="442" width="11" height="70" rx="1" class="win-green" />
+      <rect x="956" y="442" width="11" height="70" rx="1" class="win-green" />
+    </g>
+  </g>
+
+  <g>
+    <polygon points="1113,530 1055,559 1055,489 1113,460" class="face-r" />
+    <polygon points="1055,559 997,530 997,460 1055,489" class="face-l" />
+    <polygon points="997,460 1055,431 1113,460 1055,489" fill="#38BDF8" />
+    <g clip-path="url(#face-e)">
+      <rect x="1064" y="490" width="9" height="50" rx="1" class="win" />
+      <rect x="1082" y="490" width="9" height="50" rx="1" class="win" />
+    </g>
+  </g>
+
+  <!-- Texto -->
+  <text x="80" y="126" class="mono accent" font-size="18" letter-spacing="6">AGENTS.CITY</text>
+  <text x="80" y="228" class="mono ink" font-size="80" font-weight="700" letter-spacing="2">HERMES CITY</text>
+  <text x="80" y="292" class="mono dim" font-size="28">El IT Manager de tus servidores</text>
+  <text x="80" y="330" class="mono dim" font-size="28">y agentes de Hermes.</text>
+  <path d="M80 372H556" stroke="#2A3B5C" stroke-width="2" />
+  <text x="80" y="418" class="mono body" font-size="20">Cada edificio es un servidor. Cada piso,</text>
+  <text x="80" y="448" class="mono body" font-size="20">un departamento. Cada agente, un sprite.</text>
+
+  <g class="mono" font-size="15">
+    <rect x="80" y="492" width="150" height="38" rx="4" fill="#0F1A2E" stroke="#2A3B5C" />
+    <text x="96" y="517" class="accent">3D · Three.js</text>
+    <rect x="242" y="492" width="242" height="38" rx="4" fill="#0F1A2E" stroke="#2A3B5C" />
+    <text x="258" y="517" class="ink">Cloudflare Workers</text>
+    <rect x="496" y="492" width="86" height="38" rx="4" fill="#0F1A2E" stroke="#2A3B5C" />
+    <text x="512" y="517" class="ink">MIT</text>
+  </g>
+
+  <text x="80" y="586" class="mono dim" font-size="16" letter-spacing="2">agents.stevemoya.me</text>
+  <text x="1120" y="586" class="mono dim" font-size="16" text-anchor="end">github.com/SteveMoya/agents-city</text>
+</svg>

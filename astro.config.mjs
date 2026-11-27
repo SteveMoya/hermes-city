@@ -8,6 +8,8 @@ import tailwindcss from "@tailwindcss/vite";
 const WORKER_DEV_URL = "http://localhost:8787";
 
 export default defineConfig({
+  // Dominio canónico del producto (docs/PRD.md). Debe coincidir con SITE_URL en src/lib/site.ts.
+  site: "https://agents.stevemoya.me",
   integrations: [react()],
   vite: {
     plugins: [tailwindcss()],

@@ -1,20 +1,158 @@
 ---
 // Shell de la ciudad: Astro sirve la página y React solo monta el canvas + HUD.
+// La cabecera es estática (metadatos, Open Graph, JSON-LD) y el <noscript> da contenido real a
+// los rastreadores que no ejecutan JavaScript (la mayoría de los motores de IA).
 import App from "../components/App";
 import "../styles/global.css";
+import {
+  AUTHOR_NAME,
+  AUTHOR_URL,
+  OG_IMAGE_HEIGHT,
+  OG_IMAGE_PATH,
+  OG_IMAGE_WIDTH,
+  REPO_URL,
+  SITE_ALTERNATE_NAME,
+  SITE_DESCRIPTION,
+  SITE_NAME,
+  SITE_URL,
+} from "../lib/site";
+
+const canonical = `${SITE_URL}/`;
+const ogImage = `${SITE_URL}${OG_IMAGE_PATH}`;
+const title = "Hermes City — tus servidores como un city builder 3D";
+const imageAlt = "Una ciudad isométrica nocturna: cada edificio es un servidor de Hermes";
+
+// JSON-LD: qué es el sitio, qué es el producto y quién lo mantiene. Solo datos verificables en el
+// repositorio (licencia MIT, código abierto, enlace al código).
+const structuredData = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": `${SITE_URL}/#website`,
+      url: canonical,
+      name: SITE_NAME,
+      alternateName: SITE_ALTERNATE_NAME,
+      description: SITE_DESCRIPTION,
+      inLanguage: "es",
+      image: ogImage,
+      publisher: { "@id": `${SITE_URL}/#author` },
+    },
+    {
+      "@type": "Person",
+      "@id": `${SITE_URL}/#author`,
+      name: AUTHOR_NAME,
+      url: AUTHOR_URL,
+      sameAs: [AUTHOR_URL],
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": `${SITE_URL}/#app`,
+      name: SITE_NAME,
+      alternateName: SITE_ALTERNATE_NAME,
+      url: canonical,
+      description: SITE_DESCRIPTION,
+      image: ogImage,
+      applicationCategory: "DeveloperApplication",
+      applicationSubCategory: "Infrastructure monitoring",
+      operatingSystem: "Web",
+      inLanguage: "es",
+      isAccessibleForFree: true,
+      license: "https://opensource.org/licenses/MIT",
+      codeRepository: REPO_URL,
+      author: { "@id": `${SITE_URL}/#author` },
+      featureList: [
+        "Ciudad isométrica 3D: cada edificio es un servidor y cada piso un departamento",
+        "Agentes de Hermes representados como sprites con su estado real",
+        "Métricas enviadas por un connector que abre una conexión saliente",
+        "Vista pública de solo lectura con proyección por lista blanca",
+        "Terminal web auditada y solo lectura por defecto",
+      ],
+      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+    },
+  ],
+};
 ---
 
 <!doctype html>
-<html lang="es">
+<html lang="es" dir="ltr">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="robots" content="noindex, nofollow" />
-    <meta name="description" content="agents.city — panel de operaciones con forma de city builder para servidores y agentes de Hermes." />
+
+    <title>{title}</title>
+    <meta name="description" content={SITE_DESCRIPTION} />
+    <meta
+      name="keywords"
+      content="Hermes City, agents.city, panel de servidores, city builder, agentes de IA, observabilidad, Three.js, Cloudflare Workers, Hermes Agent"
+    />
+    <meta name="author" content={AUTHOR_NAME} />
+    <meta name="application-name" content={SITE_NAME} />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
     <meta name="theme-color" content="#0A1120" />
-    <title>Hermes City — agents.city</title>
+    <meta name="color-scheme" content="dark" />
+
+    <link rel="canonical" href={canonical} />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="sitemap" type="application/xml" href="/sitemap.xml" />
+    <link rel="alternate" hreflang="es" href={canonical} />
+    <link rel="alternate" hreflang="x-default" href={canonical} />
+
+    <!-- Open Graph (WhatsApp, LinkedIn, Discord, Facebook…) -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content={SITE_NAME} />
+    <meta property="og:locale" content="es_ES" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={SITE_DESCRIPTION} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={ogImage} />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content={String(OG_IMAGE_WIDTH)} />
+    <meta property="og:image:height" content={String(OG_IMAGE_HEIGHT)} />
+    <meta property="og:image:alt" content={imageAlt} />
+
+    <!-- Twitter/X -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={SITE_DESCRIPTION} />
+    <meta name="twitter:image" content={ogImage} />
+    <meta name="twitter:image:alt" content={imageAlt} />
+
+    <script type="application/ld+json" is:inline set:html={JSON.stringify(structuredData)} />
   </head>
   <body>
     <App client:only="react" />
+
+    <!-- Sin JavaScript no hay ciudad 3D, pero el producto se entiende y se enlaza igual. -->
+    <noscript>
+      <main class="mx-auto flex min-h-screen max-w-3xl flex-col justify-center gap-6 px-6 py-12">
+        <header>
+          <p class="text-[10px] uppercase tracking-[0.28em] text-ink-dim">{SITE_ALTERNATE_NAME}</p>
+          <h1 class="mt-2 text-3xl font-bold uppercase tracking-[0.18em] text-ink">{SITE_NAME}</h1>
+          <p class="mt-3 text-sm leading-relaxed text-ink-dim">{SITE_DESCRIPTION}</p>
+        </header>
+
+        <section>
+          <h2 class="text-xs uppercase tracking-[0.18em] text-accent">Qué es</h2>
+          <p class="mt-2 text-sm leading-relaxed text-ink-dim">
+            Un panel de operaciones con forma de city builder para servidores y agentes de Hermes.
+            Si un servidor se queda sin disco o un agente lleva media hora en error, se ve en la
+            ciudad antes de abrir una tabla.
+          </p>
+          <ul class="mt-3 list-disc space-y-1 pl-5 text-sm leading-relaxed text-ink-dim">
+            <li>Cada edificio es un servidor; cada piso, un departamento.</li>
+            <li>Cada agente es un sprite que trabaja, piensa, espera o descansa según su estado real.</li>
+            <li>Las métricas llegan de un connector que se instala en cada servidor y abre una conexión saliente.</li>
+            <li>Sin datos medidos no hay datos: un edificio sin connector se muestra sin conexión.</li>
+          </ul>
+        </section>
+
+        <p class="text-sm leading-relaxed text-ink-dim">
+          La ciudad 3D necesita JavaScript. El código es abierto con licencia MIT:
+          <a class="text-accent underline" href={REPO_URL}>{REPO_URL}</a>
+        </p>
+      </main>
+    </noscript>
   </body>
 </html>
