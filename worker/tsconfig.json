@@ -40,7 +40,6 @@
     "../tests/unit/worker-ws-routing.test.ts",
     "../tests/unit/auth-session.test.ts",
     "../tests/unit/auth-d1.test.ts",
-    "../tests/unit/metrics-reads.test.ts",
     "../tests/unit/auth-login.test.ts",
     "../tests/unit/auth-routes.test.ts",
     "../tests/unit/auth-buildings.test.ts",

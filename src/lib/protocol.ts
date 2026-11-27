@@ -32,6 +32,8 @@ export interface Alert {
 /** Mundo tal como lo sirve GET /api/world y el mensaje snapshot: incluye alertas abiertas. */
 export interface WorldSnapshot extends World {
   alerts: Alert[];
+  /** El servidor sirve una copia local porque la base de datos no responde (p. ej. cupo diario agotado). */
+  storageLimited?: boolean;
 }
 
 // --- Mensajes del servidor (WebSocket /ws/world) ---

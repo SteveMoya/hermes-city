@@ -349,7 +349,7 @@ la escena.
    el Worker devuelve un `connector_id` y un secreto de sesión. Solo se guarda el hash.
 3. **Conexión:** `WSS /ws/connector` con el secreto. La conexión la inicia el servidor, así
    que no hace falta abrir puertos.
-4. **Heartbeat:** cada 15 s `{type:"heartbeat", metrics:{cpu,ram,disk,load,uptime}}`.
+4. **Heartbeat:** cada 30 s `{type:"heartbeat", metrics:{cpu,ram,disk,load,uptime}}`.
 5. **Logs:** `{type:"log", stream:"stdout", line:"..."}` bajo demanda.
 6. **PTY:** `{type:"pty.open", cols, rows}` → `{type:"pty.data", b64}` en ambos sentidos.
 7. **Revocación:** el Worker corta el socket y marca `revoked_at`; el connector reintenta y
@@ -525,3 +525,4 @@ docker compose up             # demo completo sin Cloudflare
 | 2026-11-26 | El connector nunca sigue redirecciones; solo acepta un nombre de modelo escalar; redacta secretos en títulos/tareas (connector y Worker) | El token de un uso y el Bearer no viajan a otro host; nada de `api_key` en el estado publicado |
 | 2026-11-26 | Se quitan controles bidi y de anchura cero en el borde del Worker | Sin suplantación visual de nombres o hosts |
 | 2026-11-26 | Pendiente: rate limit en rutas de máquina (A7) y fallos de auditoría de cierre/alta/revocación solo registrados (A8) | Fuera del alcance de la corrección; coste/DoS, no acceso |
+| 2026-11-27 | Las métricas ya no se guardan en D1 (migración 0008); latido a 30 s; procesos y latido en memoria; copia local del mundo | Mantenerse siempre en el plan gratuito de Cloudflare (ver docs/FREE-PLAN.md) | Tras reiniciar el objeto, la telemetría tarda hasta un latido en volver |

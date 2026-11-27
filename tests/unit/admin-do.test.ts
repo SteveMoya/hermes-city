@@ -71,7 +71,11 @@ interface Room {
   dispatchAction(buildingId: string, actionId: string, action: ServerAction, args: unknown): Promise<boolean>;
   settingsChanged(buildingId: string, settings: { autoUpdate: boolean; autoUpdateHour: number }): Promise<void>;
   getPublicWorld(): Promise<unknown>;
-  getSnapshot(): Promise<unknown>;
+  getSnapshot(): Promise<{ buildings: Array<{ id: string; metrics?: { cpu: number } | null; connector?: { lastHeartbeatAt?: string | null } | null }> } | null>;
+  reloadFromStore(): Promise<void>;
+  ingestAgentState(event: { agentId: string; state: string; at: string; task?: string | null; tokensToday?: number }): Promise<unknown>;
+  getProcesses(buildingId: string): Promise<{ processes: unknown[]; measuredAt: string } | null>;
+  requestProcesses(buildingId: string): Promise<{ ok: true; state: { processes: unknown[]; measuredAt: string } } | { ok: false; status: number; error: string }>;
 }
 
 interface Rig {
@@ -80,11 +84,13 @@ interface Rig {
   sql: SqliteDb;
   env: Env;
   d1: ReturnType<typeof createTestD1>;
+  storage: SqliteDb;
 }
 
-async function rig(): Promise<Rig> {
-  const d1 = createTestD1();
-  const storage = openSqlite();
+/** `shared` reutiliza la D1 y el almacenamiento del objeto (un «reinicio» del Durable Object); `db` sustituye el binding. */
+async function rig(shared?: { d1: ReturnType<typeof createTestD1>; storage: SqliteDb }, db?: Env["DB"]): Promise<Rig> {
+  const d1 = shared?.d1 ?? createTestD1();
+  const storage = shared?.storage ?? openSqlite();
   const sockets: FakeSocket[] = [];
   let alarm: number | null = null;
   const ctx = {
@@ -109,10 +115,10 @@ async function rig(): Promise<Rig> {
     },
     getWebSockets: (tag?: string) => sockets.filter((s) => s.readyState === 1 && (tag === undefined || s.tags.includes(tag))),
   };
-  const env = { DB: d1.db, WORLD_ID: "demo", ACCESS_TEAM_DOMAIN: "", ACCESS_AUD: "", ...ADMIN } as unknown as Env;
+  const env = { DB: db ?? d1.db, WORLD_ID: "demo", ACCESS_TEAM_DOMAIN: "", ACCESS_AUD: "", ...ADMIN } as unknown as Env;
   const { WorldRoom } = await import("../../worker/src/world-do");
   const room = new (WorldRoom as unknown as new (c: unknown, e: Env) => Room)(ctx, env);
-  return { room, sockets, sql: d1.sql, env, d1 };
+  return { room, sockets, sql: d1.sql, env, d1, storage };
 }
 
 const BUILDING = "dokploy-01";
@@ -480,26 +486,26 @@ describe("server.offline / server.online con histéresis", () => {
     const ws = await connect(r);
     await send(r, ws, hello());
     await send(r, ws, { type: "heartbeat", metrics: null });
-    // 50 s sin latido: el DO lo marca offline (como siempre), pero aún no hay notificación.
-    vi.setSystemTime(new Date(Date.parse(T0) + 50_000));
+    // 100 s sin latido (tope 90 s): el DO lo marca offline (como siempre), pero aún no hay notificación.
+    vi.setSystemTime(new Date(Date.parse(T0) + 100_000));
     await r.room.alarm();
     expect(all(r, "SELECT status FROM connectors")).toEqual([{ status: "offline" }]);
     expect(kinds(r)).toEqual([]);
     // Un parpadeo: vuelve antes de 2 min → ni offline ni online.
-    vi.setSystemTime(new Date(Date.parse(T0) + 60_000));
+    vi.setSystemTime(new Date(Date.parse(T0) + 110_000));
     const ws2 = await connect(r);
     await send(r, ws2, hello());
     expect(kinds(r)).toEqual([]);
     // Cae de verdad.
     await r.room.webSocketClose(ws2 as unknown as WebSocket, 1006, "");
-    vi.setSystemTime(new Date(Date.parse(T0) + 60_000 + 119_000));
+    vi.setSystemTime(new Date(Date.parse(T0) + 110_000 + 119_000));
     await r.room.alarm();
     expect(kinds(r)).toEqual([]);
-    vi.setSystemTime(new Date(Date.parse(T0) + 60_000 + 121_000));
+    vi.setSystemTime(new Date(Date.parse(T0) + 110_000 + 121_000));
     await r.room.alarm();
     expect(notifications(r)).toEqual([expect.objectContaining({ kind: "server.offline", severity: "warn" })]);
     // Más alarmas no duplican.
-    vi.setSystemTime(new Date(Date.parse(T0) + 60_000 + 400_000));
+    vi.setSystemTime(new Date(Date.parse(T0) + 110_000 + 400_000));
     await r.room.alarm();
     expect(kinds(r)).toEqual(["server.offline"]);
     // Vuelve.
@@ -594,5 +600,130 @@ describe("privacidad: nada de esto llega a la vista pública", () => {
     }
     const pub = await h.request("https://agents.test/api/public/world");
     expect(JSON.stringify(await pub.json())).not.toContain("MARCA");
+  });
+});
+
+// --- Fase 6: presupuesto del plan gratuito de Cloudflare ---------------------------------------
+// Las métricas viven solo en memoria del objeto; el régimen estable (latidos, procesos, estados de
+// agentes sin cambios) no debe tocar D1; y si D1 se agota, el objeto sigue sirviendo el mundo.
+
+/** Cuenta las sentencias que llegan a D1 desde este momento. */
+function countD1(r: Rig): { reads: () => number; writes: () => number; statements: () => string[] } {
+  const seen: string[] = [];
+  const prepare = r.d1.db.prepare.bind(r.d1.db);
+  r.d1.db.prepare = ((text: string) => {
+    seen.push(text);
+    return prepare(text);
+  }) as typeof r.d1.db.prepare;
+  const isWrite = (t: string): boolean => /^\s*(INSERT|UPDATE|DELETE|REPLACE|DROP|CREATE|ALTER)\b/i.test(t);
+  return { reads: () => seen.filter((t) => !isWrite(t)).length, writes: () => seen.filter(isWrite).length, statements: () => seen };
+}
+
+const metricsAt = (at: number, cpu: number) => ({ cpu, ram: 40, disk: 50, load: 0.5, uptimeSec: 86_400 * 3, measuredAt: new Date(at).toISOString() });
+const heartbeat = (at: number, cpu = 12) => ({ type: "heartbeat", metrics: metricsAt(at, cpu), hermes: null });
+
+describe("presupuesto del plan gratuito", () => {
+  async function online(): Promise<{ r: Rig; ws: FakeSocket }> {
+    const r = await rig();
+    addConnector(r);
+    const ws = await connect(r);
+    await send(r, ws, hello());
+    await r.room.getSnapshot();
+    return { r, ws };
+  }
+
+  it("las métricas viven en memoria: se ven en el mundo y no se guardan en D1", async () => {
+    const { r, ws } = await online();
+    const d1 = countD1(r);
+    await send(r, ws, heartbeat(Date.now(), 73));
+    const snapshot = await r.room.getSnapshot();
+    expect(snapshot?.buildings.find((b) => b.id === BUILDING)?.metrics?.cpu).toBe(73);
+    expect(d1.statements().filter((t) => /building_metrics/i.test(t))).toEqual([]);
+    expect(all(r, "SELECT name FROM sqlite_master WHERE name = 'building_metrics'")).toEqual([]);
+  });
+
+  it("1000 latidos seguidos hacen 0 lecturas y muy pocas escrituras en D1", async () => {
+    const { r, ws } = await online();
+    await send(r, ws, heartbeat(Date.now()));
+    const d1 = countD1(r);
+    for (let i = 1; i <= 1000; i += 1) {
+      vi.setSystemTime(new Date(Date.parse(T0) + i * 30_000));
+      await send(r, ws, heartbeat(Date.now(), i % 100));
+    }
+    expect(d1.reads(), d1.statements().slice(0, 5).join(" | ")).toBe(0);
+    // ≈8,3 h simuladas: como mucho una persistencia del latido cada 5 min (~100) y nada más.
+    expect(d1.writes(), d1.statements().slice(0, 5).join(" | ")).toBeLessThanOrEqual(110);
+  });
+
+  it("las métricas sobreviven a una recarga desde D1 (CRUD) y no se pisan con una medición más antigua", async () => {
+    const { r, ws } = await online();
+    await send(r, ws, heartbeat(Date.now(), 55));
+    await r.room.reloadFromStore();
+    expect((await r.room.getSnapshot())?.buildings.find((b) => b.id === BUILDING)?.metrics?.cpu).toBe(55);
+    await send(r, ws, heartbeat(Date.now() - 600_000, 99));
+    expect((await r.room.getSnapshot())?.buildings.find((b) => b.id === BUILDING)?.metrics?.cpu).toBe(55);
+  });
+
+  it("un estado de agente sin cambios (solo lastSeen/tokens) no se persiste más de una vez cada 5 min", async () => {
+    const r = await rig();
+    const agentId = (all(r, "SELECT a.id FROM agents a JOIN floors f ON f.id = a.floor_id WHERE f.building_id = ? LIMIT 1", BUILDING)[0] as { id: string }).id;
+    await r.room.getSnapshot();
+    const pendingRows = (): number => (r.storage.prepare("SELECT count(*) AS n FROM pending").all()[0] as { n: number }).n;
+    await r.room.ingestAgentState({ agentId, state: "working", at: now(), task: "tarea", tokensToday: 1 });
+    const first = pendingRows();
+    for (let i = 1; i <= 20; i += 1) {
+      vi.setSystemTime(new Date(Date.now() + 4_000));
+      await r.room.ingestAgentState({ agentId, state: "working", at: now(), task: "tarea", tokensToday: 1 + i });
+    }
+    expect(pendingRows()).toBe(first);
+    await r.room.ingestAgentState({ agentId, state: "idle", at: now(), task: null });
+    expect(pendingRows()).toBe(first + 1);
+  });
+
+  it("proc.list es efímero: no crea acción, ni auditoría, ni estado en D1; los procesos quedan en memoria", async () => {
+    const { r, ws } = await online();
+    ws.sent.length = 0;
+    const d1 = countD1(r);
+    const pending = r.room.requestProcesses(BUILDING);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const request = sentTypes(ws).find((m) => m["type"] === "action");
+    expect(request?.["action"]).toBe("proc.list");
+    await send(r, ws, { type: "state", kind: "processes", data: { processes: [{ pid: 7, name: "demo", user: "u", cpuPercent: 1, memBytes: 10, cmd: "demo" }], measuredAt: now() } });
+    const result = await pending;
+    expect(result.ok).toBe(true);
+    expect(((await r.room.getProcesses(BUILDING))?.processes ?? []).length).toBe(1);
+    // El resultado del connector para esa petición efímera tampoco toca D1.
+    await send(r, ws, { type: "action.result", actionId: String(request?.["actionId"]), status: "ok", summary: "listo" });
+    expect(all(r, "SELECT id FROM server_actions")).toEqual([]);
+    expect(all(r, "SELECT kind FROM audit_log WHERE kind LIKE 'action.%'")).toEqual([]);
+    expect(all(r, "SELECT kind FROM server_state WHERE kind = 'processes'")).toEqual([]);
+    expect(d1.writes(), d1.statements().join(" | ")).toBe(0);
+  });
+
+  it("proc.list sin connector en línea o sin acciones habilitadas responde 409 sin tocar D1", async () => {
+    const r = await rig();
+    addConnector(r);
+    await r.room.getSnapshot();
+    const d1 = countD1(r);
+    const result = await r.room.requestProcesses(BUILDING);
+    expect(result.ok).toBe(false);
+    expect(d1.writes()).toBe(0);
+  });
+
+  it("si D1 se agota, un objeto reiniciado sirve el último mundo desde su copia local (la vista pública no da 500)", async () => {
+    const first = await rig();
+    expect(await first.room.getSnapshot()).not.toBeNull();
+    const broken = {
+      prepare: () => {
+        throw new Error("D1_ERROR: Your account has exceeded D1's free tier daily row read limit.");
+      },
+      batch: async () => {
+        throw new Error("D1_ERROR: Your account has exceeded D1's free tier daily row read limit.");
+      },
+    } as unknown as Env["DB"];
+    const restarted = await rig({ d1: first.d1, storage: first.storage }, broken);
+    const snapshot = await restarted.room.getSnapshot();
+    expect(snapshot?.buildings.map((b) => b.id).sort()).toEqual(["dokploy-01", "hermes-local", "workers-edge"]);
+    expect(await restarted.room.getPublicWorld()).not.toBeNull();
   });
 });

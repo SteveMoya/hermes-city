@@ -46,7 +46,7 @@ El chip junto a la marca indica `DEMO`, `EN VIVO`, `RECONECTANDO` o `SIN CONEXI�
 
 El connector es un binario Go que se instala en cada servidor y abre una conexión **saliente**
 hacia el Worker (no hay que abrir puertos ni guardar claves SSH en Cloudflare). Envía métricas
-reales cada 15 s y el estado en vivo de los agentes de Hermes (`~/.hermes`, solo metadatos).
+reales cada 30 s y el estado en vivo de los agentes de Hermes (`~/.hermes`, solo metadatos).
 
 Instalación recomendada (un comando por servidor): en «Nuevo servidor» el asistente muestra la línea con
 tu token; pégala en el servidor y el edificio se enciende.
@@ -139,7 +139,7 @@ worker/src/rules.ts          reglas de alerta puras
 worker/src/auth.ts, jwt.ts   Cloudflare Access (RS256) con bypass solo local
 worker/src/terminal.ts, audit.ts  terminal (allowlist/PTY) y auditoría cifrada AES-GCM
 worker/src/connectors.ts     registro, revocación y protocolo del connector
-worker/migrations/           esquema §4 + building_metrics + seed demo + connectors/auditoría
+worker/migrations/           esquema §4 + seed demo + connectors/auditoría
 connector/                   connector Go: métricas, lector de Hermes, exec allowlist, PTY
 tests/unit/                  Vitest
 tests/live/                  prueba de latencia contra wrangler dev

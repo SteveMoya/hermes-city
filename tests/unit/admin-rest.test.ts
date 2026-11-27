@@ -51,6 +51,8 @@ async function rig(): Promise<Rig> {
       dispatched.push({ buildingId, actionId, action, args, auditedBefore: n });
       return dispatchResult.value;
     },
+    getProcesses: async () => null,
+    requestProcesses: async () => ({ ok: true, state: { processes: [], measuredAt: "2026-11-27T10:00:00.000Z" } }),
     settingsChanged: async (buildingId: string, settings: ServerSettings) => {
       settingsPushed.push({ buildingId, settings });
     },
@@ -241,12 +243,12 @@ describe("POST /api/buildings/:id/actions", () => {
     const r = await rig();
     connect(r.h);
     expect((await post(r, { action: "updates.check" })).status).toBe(202);
-    expect((await post(r, { action: "proc.list" })).status).toBe(429);
+    expect((await post(r, { action: "av.scan" })).status).toBe(429);
     expect(r.dispatched).toHaveLength(1);
     r.h.d1.sql.prepare("UPDATE server_actions SET status = 'running'").run();
-    expect((await post(r, { action: "proc.list" })).status).toBe(429);
+    expect((await post(r, { action: "av.scan" })).status).toBe(429);
     r.h.d1.sql.prepare("UPDATE server_actions SET status = 'ok', finished_at = '2026-11-27T10:00:00.000Z'").run();
-    expect((await post(r, { action: "proc.list" })).status).toBe(202);
+    expect((await post(r, { action: "av.scan" })).status).toBe(202);
     expect(rows(r.h, "SELECT id FROM server_actions")).toHaveLength(2);
   });
 
@@ -296,7 +298,7 @@ describe("timeout de acciones", () => {
     const r = await rig();
     connect(r.h);
     r.h.d1.sql.prepare("INSERT INTO server_actions (id, building_id, action, status, requested_at) VALUES ('old', ?, 'updates.check', 'pending', ?)").run(BUILDING, ago(10 * 60_000));
-    expect((await post(r, { action: "proc.list" })).status).toBe(202);
+    expect((await post(r, { action: "av.scan" })).status).toBe(202);
     expect(rows(r.h, "SELECT status, finished_at IS NOT NULL AS done FROM server_actions WHERE id = 'old'")).toEqual([{ status: "timeout", done: 1 }]);
     expect(rows(r.h, "SELECT kind, severity FROM notifications WHERE building_id = ?", BUILDING)).toEqual([{ kind: "action.failed", severity: "warn" }]);
   });
@@ -305,9 +307,9 @@ describe("timeout de acciones", () => {
     const r = await rig();
     connect(r.h);
     r.h.d1.sql.prepare("INSERT INTO server_actions (id, building_id, action, status, requested_at) VALUES ('slow', ?, 'updates.apply', 'running', ?)").run(BUILDING, ago(10 * 60_000));
-    expect((await post(r, { action: "proc.list" })).status).toBe(429);
+    expect((await post(r, { action: "av.scan" })).status).toBe(429);
     r.h.d1.sql.prepare("UPDATE server_actions SET requested_at = ? WHERE id = 'slow'").run(ago(31 * 60_000));
-    expect((await post(r, { action: "proc.list" })).status).toBe(202);
+    expect((await post(r, { action: "av.scan" })).status).toBe(202);
     expect(rows(r.h, "SELECT status FROM server_actions WHERE id = 'slow'")).toEqual([{ status: "timeout" }]);
   });
 
@@ -335,6 +337,16 @@ describe("timeout de acciones", () => {
 });
 
 describe("GET /api/buildings/:id/admin y /actions/:id", () => {
+  it("proc.list es efímera: responde sin registrar acción ni auditoría ni tocar D1", async () => {
+    const r = await rig();
+    connect(r.h);
+    const res = await post(r, { action: "proc.list" });
+    expect(res.status).toBe(202);
+    expect(rows(r.h, "SELECT id FROM server_actions")).toEqual([]);
+    expect(rows(r.h, "SELECT id FROM audit_log WHERE kind = 'action.request'")).toEqual([]);
+    expect(r.dispatched).toEqual([]);
+  });
+
   it("sin datos: valores por defecto, sin inventar nada", async () => {
     const r = await rig();
     const res = await r.h.request(`${ORIGIN}/api/buildings/${BUILDING}/admin`, { headers: r.headers });

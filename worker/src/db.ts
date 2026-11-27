@@ -7,7 +7,6 @@ import type {
   AgentSource,
   AgentState,
   Building,
-  BuildingMetrics,
   BuildingStyle,
   ConnectorInfo,
   ConnectorStatus,
@@ -41,12 +40,6 @@ export interface AgentStateWrite {
   previousState: AgentState;
 }
 
-export interface MetricsWrite {
-  id: string;
-  buildingId: string;
-  metrics: BuildingMetrics;
-}
-
 export interface BuildingStateWrite {
   buildingId: string;
   state: ServerState;
@@ -54,7 +47,6 @@ export interface BuildingStateWrite {
 
 export interface PendingBatch {
   agentStates: AgentStateWrite[];
-  metrics: MetricsWrite[];
   buildingStates: BuildingStateWrite[];
 }
 
@@ -64,8 +56,6 @@ export interface WorldExport {
   world: WorldSnapshot;
   /** Histórico completo de alertas (abiertas y resueltas). */
   alertHistory: Alert[];
-  /** Histórico de métricas por servidor, más reciente primero. */
-  metricsHistory: Array<BuildingMetrics & { buildingId: string }>;
 }
 
 export interface WorldRepository {
@@ -168,16 +158,6 @@ export function toConnectorInfo(row: ConnectorRow): ConnectorInfo {
   };
 }
 
-interface MetricsRow {
-  building_id: string;
-  cpu: number;
-  ram: number;
-  disk: number;
-  load: number;
-  uptime_days: number;
-  measured_at: string;
-}
-
 interface AlertRow {
   id: string;
   building_id: string | null;
@@ -191,17 +171,6 @@ interface AlertRow {
 
 /** Hora de referencia cuando un agente nunca reportó (filas antiguas): epoch, no "ahora". */
 const NEVER_SEEN = new Date(0).toISOString();
-
-function toMetrics(row: MetricsRow): BuildingMetrics {
-  return {
-    cpu: row.cpu,
-    ram: row.ram,
-    disk: row.disk,
-    load: row.load,
-    uptimeDays: row.uptime_days,
-    measuredAt: row.measured_at,
-  };
-}
 
 function toAgent(row: AgentRow): Agent {
   const agent: Agent = {
@@ -239,7 +208,6 @@ export function assembleWorld(
   buildings: readonly BuildingRow[],
   floors: readonly FloorRow[],
   agents: readonly AgentRow[],
-  latestMetrics: readonly MetricsRow[],
   connectors: readonly ConnectorRow[] = [],
 ): World {
   const connectorByBuilding = new Map(connectors.map((c) => [c.building_id, toConnectorInfo(c)]));
@@ -262,7 +230,6 @@ export function assembleWorld(
     });
     floorsByBuilding.set(row.building_id, list);
   }
-  const metricsByBuilding = new Map(latestMetrics.map((m) => [m.building_id, toMetrics(m)]));
   return {
     id: world.id,
     name: world.name,
@@ -278,7 +245,8 @@ export function assembleWorld(
         state: b.state,
         skin: { facadeColor: b.facade_color, accentColor: b.accent_color, timeOfDay: b.time_of_day, ...(b.style ? { style: b.style } : {}) },
         position: { x: b.position_x, z: b.position_z },
-        metrics: metricsByBuilding.get(b.id) ?? null,
+        // Las métricas NO se guardan: las pone el Durable Object en memoria a partir de los latidos del connector.
+        metrics: null,
         // Orden por posición explícita, no por orden de creación.
         floors: (floorsByBuilding.get(b.id) ?? []).sort((x, y) => x.position - y.position),
         connector: connectorByBuilding.get(b.id) ?? null,
@@ -290,27 +258,13 @@ export function assembleWorld(
 // Subconsultas reutilizadas para limitar cada operación al mundo actual.
 const BUILDING_IN_WORLD = "SELECT id FROM buildings WHERE world_id = ?";
 
-/**
- * Última medición de cada servidor del mundo (`?` = world_id). Va por el índice (building_id, measured_at):
- * lee ~1 fila por edificio. La versión anterior (ROW_NUMBER sobre toda la tabla) leía ≈10 000 filas por
- * llamada y agotó el cupo diario del plan gratuito de D1 (5 M de filas leídas).
- */
-export const LATEST_METRICS_SQL = `SELECT m.building_id, m.cpu, m.ram, m.disk, m.load, m.uptime_days, m.measured_at
-  FROM buildings b
-  JOIN building_metrics m ON m.id = (
-    SELECT id FROM building_metrics WHERE building_id = b.id ORDER BY measured_at DESC LIMIT 1
-  )
-  WHERE b.world_id = ?`;
-
-/** Las mediciones más antiguas que esto (respecto a la nueva) se borran al guardar: la tabla no crece sin límite. */
-export const METRICS_RETENTION_MS = 24 * 60 * 60 * 1000;
 const FLOOR_IN_WORLD = `SELECT id FROM floors WHERE building_id IN (${BUILDING_IN_WORLD})`;
 
 export class D1WorldRepository implements WorldRepository {
   constructor(private readonly db: D1Database) {}
 
   async getWorld(worldId: string): Promise<World | null> {
-    const [worlds, buildings, floors, agents, metrics, connectors] = await this.db.batch([
+    const [worlds, buildings, floors, agents, connectors] = await this.db.batch([
       this.db.prepare("SELECT id, name, owner_id FROM worlds WHERE id = ?").bind(worldId),
       this.db
         .prepare(
@@ -331,8 +285,6 @@ export class D1WorldRepository implements WorldRepository {
              FROM agents WHERE floor_id IN (${FLOOR_IN_WORLD}) ORDER BY rowid`,
         )
         .bind(worldId),
-      // Última medición por servidor (Building.metrics); sin filas = sin telemetría.
-      this.db.prepare(LATEST_METRICS_SQL).bind(worldId),
       // Connector vigente por servidor (Fase 3): el activo más reciente; si no hay, el último revocado.
       this.db
         .prepare(
@@ -351,7 +303,6 @@ export class D1WorldRepository implements WorldRepository {
       (buildings?.results ?? []) as BuildingRow[],
       (floors?.results ?? []) as FloorRow[],
       (agents?.results ?? []) as AgentRow[],
-      (metrics?.results ?? []) as MetricsRow[],
       (connectors?.results ?? []) as ConnectorRow[],
     );
   }
@@ -684,24 +635,6 @@ export class D1WorldRepository implements WorldRepository {
           .bind(w.state, w.task, w.tokensToday ?? null, w.at, w.agentId),
       );
     }
-    for (const m of batch.metrics) {
-      statements.push(
-        this.db
-          .prepare(
-            `INSERT INTO building_metrics (id, building_id, cpu, ram, disk, load, uptime_days, measured_at)
-             SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM buildings WHERE id = ?2)`,
-          )
-          .bind(m.id, m.buildingId, m.metrics.cpu, m.metrics.ram, m.metrics.disk, m.metrics.load, m.metrics.uptimeDays, m.metrics.measuredAt),
-      );
-      const measuredMs = Date.parse(m.metrics.measuredAt);
-      if (Number.isFinite(measuredMs)) {
-        statements.push(
-          this.db
-            .prepare("DELETE FROM building_metrics WHERE building_id = ? AND measured_at < ?")
-            .bind(m.buildingId, new Date(measuredMs - METRICS_RETENTION_MS).toISOString()),
-        );
-      }
-    }
     for (const s of batch.buildingStates) {
       statements.push(this.db.prepare("UPDATE buildings SET state = ? WHERE id = ?").bind(s.state, s.buildingId));
     }
@@ -711,7 +644,7 @@ export class D1WorldRepository implements WorldRepository {
   async exportWorld(worldId: string, now: string): Promise<WorldExport | null> {
     const world = await this.getWorld(worldId);
     if (!world) return null;
-    const [alerts, metrics] = await this.db.batch([
+    const [alerts] = await this.db.batch([
       this.db
         .prepare(
           `SELECT id, building_id, agent_id, rule, severity, message, created_at, resolved_at FROM alerts
@@ -720,12 +653,6 @@ export class D1WorldRepository implements WorldRepository {
             ORDER BY created_at DESC`,
         )
         .bind(worldId, worldId),
-      this.db
-        .prepare(
-          `SELECT building_id, cpu, ram, disk, load, uptime_days, measured_at FROM building_metrics
-            WHERE building_id IN (${BUILDING_IN_WORLD}) ORDER BY measured_at DESC`,
-        )
-        .bind(worldId),
     ]);
     const alertHistory = ((alerts?.results ?? []) as AlertRow[]).map(toAlert);
     return {
@@ -733,7 +660,6 @@ export class D1WorldRepository implements WorldRepository {
       exportedAt: now,
       world: { ...world, alerts: alertHistory.filter((a) => a.resolvedAt === null) },
       alertHistory,
-      metricsHistory: ((metrics?.results ?? []) as MetricsRow[]).map((m) => ({ buildingId: m.building_id, ...toMetrics(m) })),
     };
   }
 }

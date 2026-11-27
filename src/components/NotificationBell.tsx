@@ -6,7 +6,7 @@ import type { AppNotification } from "../lib/admin-protocol";
 import { announceText, formatUnread, groupByBuilding, markRead, newNotificationIds, relativeTime, SEVERITY_INFO, unreadCount } from "../lib/notifications-model";
 import { errorText, useTicker } from "./ConnectorPanel";
 
-export const NOTIFICATION_POLL_MS = 20_000;
+export const NOTIFICATION_POLL_MS = 60_000;
 
 export interface NotificationBellProps {
   /** Abre la vista de administración del servidor de una notificación. */

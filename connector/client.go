@@ -24,7 +24,7 @@ import (
 var errRevoked = errors.New("connector revocado")
 
 const (
-	heartbeatInterval = 15 * time.Second
+	heartbeatInterval = 30 * time.Second
 	// Ping/pong del WebSocket: detecta un socket "medio abierto" (la conexión TCP sigue pero el
 	// otro lado ya no contesta) para reconectar en vez de quedarse mudo con el servidor offline.
 	pingInterval   = 20 * time.Second

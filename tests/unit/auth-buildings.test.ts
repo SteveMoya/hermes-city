@@ -167,7 +167,7 @@ describe("DELETE /api/buildings/:id", () => {
     expect(timeline.indexOf("buildingDeleting")).toBeLessThan(timeline.indexOf("reloadFromStore"));
     expect(h.room.calls["reloadFromStore"]).toHaveLength(1);
 
-    for (const table of ["buildings", "floors", "agents", "alerts", "connectors", "building_metrics", "connector_tokens"]) {
+    for (const table of ["buildings", "floors", "agents", "alerts", "connectors", "connector_tokens"]) {
       const column = table === "buildings" ? "id" : table === "agents" ? "floor_id" : "building_id";
       const where = table === "agents" ? "floor_id LIKE 'dokploy-01-%'" : `${column} = 'dokploy-01'`;
       expect(rows(h, `SELECT 1 FROM ${table} WHERE ${where}`), table).toEqual([]);

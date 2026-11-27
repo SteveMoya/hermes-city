@@ -33,7 +33,7 @@ import {
   type WorldSnapshot,
 } from "../../src/lib/protocol";
 import type { Agent, Building, BuildingMetrics, ConnectorStatus, ServerState, World } from "../../src/lib/types";
-import type { ServerAction, ActionArgs, ServerSettings } from "../../src/lib/admin-protocol";
+import type { ServerAction, ActionArgs, ProcessesState, ServerCapabilities, ServerSettings } from "../../src/lib/admin-protocol";
 import { D1AdminRepository } from "./admin-db";
 import {
   APPLIED_DEDUPE_MS,
@@ -56,7 +56,6 @@ import {
   D1WorldRepository,
   type AgentStateWrite,
   type BuildingStateWrite,
-  type MetricsWrite,
   type PendingBatch,
   type WorldRepository,
 } from "./db";
@@ -99,8 +98,15 @@ import { connectorSocketsToClose, resolveSocketRoute, socketTags, type SocketRou
 
 export const RULES_INTERVAL_MS = 30_000;
 export const FLUSH_INTERVAL_MS = 10_000;
-/** Sin heartbeat durante más de esto, el connector pasa a offline. */
-export const CONNECTOR_HEARTBEAT_TIMEOUT_MS = 45_000;
+/** Sin heartbeat durante más de esto, el connector pasa a offline (el connector late cada 30 s). */
+export const CONNECTOR_HEARTBEAT_TIMEOUT_MS = 90_000;
+/**
+ * Presupuesto del plan gratuito: lo que no cambia de verdad (latido del connector, lastSeen/tokens de un
+ * agente) se guarda en memoria y solo se persiste en D1 como mucho una vez en este intervalo.
+ */
+export const PERSIST_REFRESH_MS = 5 * 60_000;
+/** Espera máxima de una lista de procesos pedida al connector. */
+export const PROCESS_LIST_TIMEOUT_MS = 5_000;
 /** Filas de `pending` por batch de D1. */
 const FLUSH_CHUNK = 100;
 /** Mensajes del cliente más largos que esto se ignoran (solo se espera {"type":"ping"}). */
@@ -124,10 +130,7 @@ export const CLOSE_SESSION_ENDED = 4004;
 
 export type RoomResult = { ok: true; at: string } | { ok: false; status: 404 | 503; error: string };
 
-type PendingEntry =
-  | { kind: "agent"; data: AgentStateWrite }
-  | { kind: "metrics"; data: MetricsWrite }
-  | { kind: "building_state"; data: BuildingStateWrite };
+type PendingEntry = { kind: "agent"; data: AgentStateWrite } | { kind: "building_state"; data: BuildingStateWrite };
 
 interface PendingRow extends Record<string, SqlStorageValue> {
   seq: number;
@@ -158,13 +161,6 @@ function applyEntry(world: World, entry: PendingEntry): void {
     found.agent.task = entry.data.task;
     found.agent.lastSeenAt = entry.data.at;
     if (entry.data.tokensToday !== undefined) found.agent.tokensToday = entry.data.tokensToday;
-  } else if (entry.kind === "metrics") {
-    const building = world.buildings.find((b) => b.id === entry.data.buildingId);
-    if (!building) return;
-    // Solo reemplaza la métrica actual si es más reciente (llegadas fuera de orden).
-    if (!building.metrics || Date.parse(entry.data.metrics.measuredAt) >= Date.parse(building.metrics.measuredAt)) {
-      building.metrics = { ...entry.data.metrics };
-    }
   } else {
     const building = world.buildings.find((b) => b.id === entry.data.buildingId);
     if (building) building.state = entry.data.state;
@@ -197,6 +193,21 @@ export class WorldRoom extends DurableObject<Env> {
   private publicLastPushAt = 0;
   private publicTimer: ReturnType<typeof setTimeout> | null = null;
   private publicPushSeq = 0;
+  // --- Presupuesto del plan gratuito: estado EN MEMORIA que no se guarda en D1 ---
+  /** Última medición por servidor (las métricas no se persisten: las da el servidor en cada latido). */
+  private readonly metricsMemo = new Map<string, BuildingMetrics>();
+  /** Último latido por connector (memoria); a D1 solo se persiste cada PERSIST_REFRESH_MS. */
+  private readonly heartbeatMemo = new Map<string, string>();
+  private readonly connectorPersisted = new Map<string, { status: string; at: number }>();
+  /** Última vez que se persistió el estado de cada agente (para no escribir lastSeen/tokens a cada latido). */
+  private readonly agentPersistedAt = new Map<string, number>();
+  private readonly processesMemo = new Map<string, ProcessesState>();
+  private readonly processWaiters = new Map<string, Array<(state: ProcessesState) => void>>();
+  /** ids de acciones efímeras (proc.list): su resultado no toca D1. */
+  private readonly ephemeralActions = new Set<string>();
+  private readonly capsMemo = new Map<string, ServerCapabilities>();
+  /** D1 no respondió (p. ej. cupo diario agotado): se sirve la copia local del mundo. */
+  private storageLimited = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -211,6 +222,10 @@ export class WorldRoom extends DurableObject<Env> {
            payload TEXT NOT NULL
          )`,
       );
+      // Copia local del último mundo cargado de D1: si D1 se agota, el objeto sigue sirviendo la vista.
+      this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS world_cache (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL, saved_at TEXT NOT NULL)`);
+      // Las métricas ya no se persisten: se descartan las que dejó la versión anterior.
+      this.ctx.storage.sql.exec("DELETE FROM pending WHERE kind = 'metrics'");
     });
   }
 
@@ -225,7 +240,6 @@ export class WorldRoom extends DurableObject<Env> {
       // El payload lo escribe solo este objeto; el kind decide la forma.
       const data: unknown = JSON.parse(row.payload);
       if (row.kind === "agent") out.push({ seq: row.seq, entry: { kind: "agent", data: data as AgentStateWrite } });
-      else if (row.kind === "metrics") out.push({ seq: row.seq, entry: { kind: "metrics", data: data as MetricsWrite } });
       else if (row.kind === "building_state") out.push({ seq: row.seq, entry: { kind: "building_state", data: data as BuildingStateWrite } });
     }
     return out;
@@ -235,20 +249,77 @@ export class WorldRoom extends DurableObject<Env> {
     this.ctx.storage.sql.exec("INSERT INTO pending (kind, payload) VALUES (?, ?)", entry.kind, JSON.stringify(entry.data));
   }
 
-  /** Lee el mundo de D1, reaplica lo pendiente y reconstruye alertas y "error desde". */
+  /** Copia local (DO) del último mundo leído de D1, sin métricas ni estado en vivo. */
+  private saveWorldCache(world: World, alerts: Alert[]): void {
+    try {
+      this.ctx.storage.sql.exec(
+        "INSERT INTO world_cache (id, json, saved_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json, saved_at = excluded.saved_at",
+        JSON.stringify({ world, alerts }),
+        new Date().toISOString(),
+      );
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudo guardar la copia local del mundo", error: String(error) }));
+    }
+  }
+
+  private readWorldCache(): { world: World; alerts: Alert[] } | null {
+    try {
+      const rows = this.ctx.storage.sql.exec<{ json: string } & Record<string, SqlStorageValue>>("SELECT json FROM world_cache WHERE id = 1").toArray();
+      const row = rows[0];
+      return row ? (JSON.parse(row.json) as { world: World; alerts: Alert[] }) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Reaplica sobre un mundo recién cargado lo que solo vive en memoria: métricas y último latido. */
+  private restoreLive(world: World, nowIso: string): void {
+    for (const building of world.buildings) {
+      const metrics = this.metricsMemo.get(building.id);
+      if (metrics) building.metrics = { ...metrics };
+      const info = building.connector;
+      if (!info || info.status !== "online") continue;
+      // D1 guarda el latido como mucho cada PERSIST_REFRESH_MS: un connector «en línea» que sigue conectado
+      // late dentro del plazo; sin latido en memoria se le da el margen completo en lugar de marcarlo caído.
+      info.lastHeartbeatAt = this.heartbeatMemo.get(info.id) ?? nowIso;
+    }
+  }
+
+  /** Lee el mundo de D1 (o de la copia local si D1 falla), reaplica lo pendiente y reconstruye alertas y "error desde". */
   private async loadFromStore(): Promise<void> {
     const worldId = this.env.WORLD_ID;
-    const [world, alerts] = await Promise.all([this.repo.getWorld(worldId), this.repo.getOpenAlerts(worldId)]);
+    let world: World | null;
+    let alerts: Alert[];
+    try {
+      [world, alerts] = await Promise.all([this.repo.getWorld(worldId), this.repo.getOpenAlerts(worldId)]);
+      this.storageLimited = false;
+      if (world) this.saveWorldCache(world, alerts);
+    } catch (error) {
+      const cached = this.readWorldCache();
+      if (!cached) throw error;
+      console.error(JSON.stringify({ level: "error", msg: "world-room: D1 no responde; se sirve la copia local del mundo", error: String(error) }));
+      world = cached.world;
+      alerts = cached.alerts;
+      this.storageLimited = true;
+    }
     if (!world) {
       this.world = null;
       this.openAlerts = [];
       return;
     }
+    this.restoreLive(world, new Date().toISOString());
     const pending = this.readPending();
     for (const { entry } of pending) applyEntry(world, entry);
 
     const errorAgents = allAgents(world).filter((a) => a.state === "error");
-    const known = await this.repo.getLastStateChange(errorAgents.map((a) => a.id));
+    let known: Record<string, string> = {};
+    if (errorAgents.length > 0) {
+      try {
+        known = await this.repo.getLastStateChange(errorAgents.map((a) => a.id));
+      } catch {
+        known = {};
+      }
+    }
     const errorSince: Record<string, string> = {};
     for (const agent of errorAgents) {
       // Prioridad: lo que ya sabíamos en memoria → último state_change en D1 → lastSeenAt.
@@ -284,7 +355,7 @@ export class WorldRoom extends DurableObject<Env> {
   }
 
   private snapshot(world: World): WorldSnapshot {
-    return { ...world, alerts: [...this.openAlerts] };
+    return { ...world, alerts: [...this.openAlerts], ...(this.storageLimited ? { storageLimited: true } : {}) };
   }
 
   // --- Difusión ---
@@ -501,10 +572,9 @@ export class WorldRoom extends DurableObject<Env> {
           const rows = this.readPending(FLUSH_CHUNK);
           const last = rows[rows.length - 1];
           if (!last) return;
-          const batch: PendingBatch = { agentStates: [], metrics: [], buildingStates: [] };
+          const batch: PendingBatch = { agentStates: [], buildingStates: [] };
           for (const { entry } of rows) {
             if (entry.kind === "agent") batch.agentStates.push(entry.data);
-            else if (entry.kind === "metrics") batch.metrics.push(entry.data);
             else batch.buildingStates.push(entry.data);
           }
           await this.repo.writePending(batch, () => crypto.randomUUID());
@@ -578,6 +648,16 @@ export class WorldRoom extends DurableObject<Env> {
     const found = findAgent(world, event.agentId);
     if (!found) return { ok: false, status: 404, error: `No existe el agente ${event.agentId}` };
     const { agent } = found;
+    // Presupuesto: si solo cambian lastSeen/tokens (mismo estado y tarea) se actualiza la memoria y se
+    // persiste como mucho una vez cada PERSIST_REFRESH_MS; los cambios reales se escriben y difunden siempre.
+    const sameDiscrete = event.state === agent.state && (event.task === undefined || event.task === agent.task);
+    const nowMs = Date.now();
+    if (sameDiscrete && nowMs - (this.agentPersistedAt.get(agent.id) ?? 0) < PERSIST_REFRESH_MS && this.agentPersistedAt.has(agent.id)) {
+      agent.lastSeenAt = event.at;
+      if (event.tokensToday !== undefined) agent.tokensToday = event.tokensToday;
+      return { ok: true, at: event.at };
+    }
+    this.agentPersistedAt.set(agent.id, nowMs);
     const write: AgentStateWrite = {
       agentId: agent.id,
       state: event.state,
@@ -600,20 +680,24 @@ export class WorldRoom extends DurableObject<Env> {
     return { ok: true, at: write.at };
   }
 
+  /**
+   * Las métricas NO se guardan en D1 (plan gratuito): el servidor las da en cada latido y aquí solo se
+   * conserva la última de cada servidor, en memoria, con su `measuredAt`.
+   */
   async ingestMetrics(buildingId: string, metrics: BuildingMetrics): Promise<RoomResult> {
     const world = await this.ensureLoaded();
     if (!world) return { ok: false, status: 503, error: "Mundo no cargado (¿migraciones aplicadas?)" };
     const building = world.buildings.find((b) => b.id === buildingId);
     if (!building) return { ok: false, status: 404, error: `No existe el servidor ${buildingId}` };
     const at = new Date().toISOString();
-    const write: MetricsWrite = { id: crypto.randomUUID(), buildingId, metrics: { ...metrics } };
-    this.enqueue({ kind: "metrics", data: write });
-    const before = building.metrics;
-    applyEntry(world, { kind: "metrics", data: write });
-    // Solo se difunde si pasa a ser la métrica vigente (una medición antigua no la pisa).
-    if (building.metrics !== before && building.metrics) this.broadcast({ type: "metrics", buildingId, metrics: building.metrics, at });
+    const previous = this.metricsMemo.get(buildingId);
+    // Solo se difunde si pasa a ser la métrica vigente (una medición antigua, llegada fuera de orden, no la pisa).
+    if (!previous || Date.parse(metrics.measuredAt) >= Date.parse(previous.measuredAt)) {
+      this.metricsMemo.set(buildingId, { ...metrics });
+      building.metrics = { ...metrics };
+      this.broadcast({ type: "metrics", buildingId, metrics: building.metrics, at });
+    }
     await this.runRules(Date.now());
-    await this.scheduleFlush();
     return { ok: true, at };
   }
 
@@ -832,11 +916,20 @@ export class WorldRoom extends DurableObject<Env> {
     if (!info || info.status === "revoked") return;
     const wasOnline = info.status === "online";
     info.status = status;
-    if (heartbeatAt) info.lastHeartbeatAt = heartbeatAt;
-    try {
-      await this.connectors.setStatus(info.id, status, heartbeatAt);
-    } catch (error) {
-      console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudo guardar el estado del connector", error: String(error) }));
+    if (heartbeatAt) {
+      info.lastHeartbeatAt = heartbeatAt;
+      this.heartbeatMemo.set(info.id, heartbeatAt);
+    }
+    // Presupuesto: el latido vive en memoria; a D1 solo cuando cambia el estado o pasaron PERSIST_REFRESH_MS.
+    const persisted = this.connectorPersisted.get(info.id);
+    const nowMs = Date.now();
+    if (!persisted || persisted.status !== status || heartbeatAt === null || nowMs - persisted.at >= PERSIST_REFRESH_MS) {
+      try {
+        await this.connectors.setStatus(info.id, status, heartbeatAt);
+        this.connectorPersisted.set(info.id, { status, at: nowMs });
+      } catch (error) {
+        console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudo guardar el estado del connector", error: String(error) }));
+      }
     }
     this.broadcastConnector(building);
     if (status === "online" && !wasOnline) await this.noteConnectorOnline(building.id);
@@ -960,7 +1053,9 @@ export class WorldRoom extends DurableObject<Env> {
   /** `hello`: capacidades declaradas por el connector y envío inmediato de los ajustes guardados. */
   private async onAdminHello(ws: WebSocket, buildingId: string, hello: Extract<ConnectorInbound, { type: "hello" }>, at: string): Promise<void> {
     try {
-      await this.admin.upsertCapabilities(buildingId, { allowActions: hello.allowActions, packageManager: hello.packageManager, clamav: hello.clamav }, at);
+      const capabilities: ServerCapabilities = { allowActions: hello.allowActions, packageManager: hello.packageManager, clamav: hello.clamav };
+      this.capsMemo.set(buildingId, capabilities);
+      await this.admin.upsertCapabilities(buildingId, capabilities, at);
       const settings = await this.admin.getSettings(buildingId);
       this.sendToConnector(ws, { type: "settings", autoUpdate: settings.autoUpdate, autoUpdateHour: settings.autoUpdateHour });
     } catch (error) {
@@ -983,9 +1078,13 @@ export class WorldRoom extends DurableObject<Env> {
         await this.admin.upsertState(buildingId, "security", message.data, message.data.measuredAt);
         await this.notify(buildingId, securityNotifications(prev, message.data), at);
       } else {
-        const prev = await this.admin.getState(buildingId, "processes");
+        // Procesos: solo en memoria (cambian a cada petición y no merecen una escritura en D1).
+        const prev = this.processesMemo.get(buildingId);
         if (prev && Date.parse(prev.measuredAt) > Date.parse(message.data.measuredAt)) return;
-        await this.admin.upsertState(buildingId, "processes", message.data, message.data.measuredAt);
+        this.processesMemo.set(buildingId, message.data);
+        const waiters = this.processWaiters.get(buildingId) ?? [];
+        this.processWaiters.delete(buildingId);
+        for (const resolve of waiters) resolve(message.data);
       }
     } catch (error) {
       console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudo guardar el estado del servidor", error: String(error) }));
@@ -999,6 +1098,7 @@ export class WorldRoom extends DurableObject<Env> {
     message: Extract<ConnectorInbound, { type: "action.result" }>,
     at: string,
   ): Promise<void> {
+    if (this.ephemeralActions.delete(message.actionId)) return; // proc.list: efímera, sin D1
     try {
       const summary = message.summary === "" ? null : message.summary;
       const closed = await this.admin.finishAction(buildingId, message.actionId, message.status, summary, at);
@@ -1072,6 +1172,54 @@ export class WorldRoom extends DurableObject<Env> {
     this.sendToConnector(socket, { type: "action", actionId, action, args });
     await this.admin.markRunning(actionId);
     return true;
+  }
+
+  /** RPC: última lista de procesos del servidor (solo memoria). */
+  async getProcesses(buildingId: string): Promise<ProcessesState | null> {
+    return this.processesMemo.get(buildingId) ?? null;
+  }
+
+  /**
+   * RPC: pide una lista de procesos al connector SIN tocar D1 (ni acción registrada ni auditoría: es solo
+   * lectura). Espera la respuesta hasta PROCESS_LIST_TIMEOUT_MS.
+   */
+  async requestProcesses(buildingId: string): Promise<{ ok: true; state: ProcessesState } | { ok: false; status: 404 | 409 | 504; error: string }> {
+    const world = await this.ensureLoaded();
+    const building = world?.buildings.find((b) => b.id === buildingId);
+    if (!building) return { ok: false, status: 404, error: `No existe el servidor ${buildingId}` };
+    const socket = this.connectorSocket(buildingId);
+    if (!building.connector || building.connector.status !== "online" || !socket) {
+      return { ok: false, status: 409, error: "El connector de este servidor no está en línea." };
+    }
+    let capabilities = this.capsMemo.get(buildingId);
+    if (!capabilities) {
+      capabilities = await this.admin.getCapabilities(buildingId);
+      this.capsMemo.set(buildingId, capabilities);
+    }
+    if (!capabilities.allowActions) {
+      return { ok: false, status: 409, error: "El connector no se registró con --allow-actions: las acciones están desactivadas." };
+    }
+    const waiters = this.processWaiters.get(buildingId) ?? [];
+    const answer = new Promise<ProcessesState>((resolve) => waiters.push(resolve));
+    const alreadyAsked = this.processWaiters.has(buildingId);
+    this.processWaiters.set(buildingId, waiters);
+    if (!alreadyAsked) {
+      const actionId = crypto.randomUUID();
+      this.ephemeralActions.add(actionId);
+      if (this.ephemeralActions.size > 50) this.ephemeralActions.delete(this.ephemeralActions.values().next().value as string);
+      this.sendToConnector(socket, { type: "action", actionId, action: "proc.list", args: null });
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), PROCESS_LIST_TIMEOUT_MS);
+    });
+    const state = await Promise.race([answer, timeout]);
+    if (timer !== undefined) clearTimeout(timer);
+    if (state === null) {
+      this.processWaiters.delete(buildingId);
+      return { ok: false, status: 504, error: "El connector no respondió a tiempo con la lista de procesos." };
+    }
+    return { ok: true, state };
   }
 
   /** RPC: los ajustes cambiaron; si el connector está conectado se le envían ya (si no, al reconectar). */

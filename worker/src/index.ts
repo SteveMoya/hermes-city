@@ -421,7 +421,9 @@ app.get("/api/buildings/:id/admin", async (c) => {
   if (!isValidId(buildingId)) return c.json({ error: "id de servidor no válido" }, 400);
   const store = adminRepo(c.env);
   if ((await store.buildingName(c.env.WORLD_ID, buildingId)) === null) return c.json({ error: `No existe el servidor ${buildingId}` }, 404);
-  return c.json(await store.bundle(c.env.WORLD_ID, buildingId));
+  const bundle = await store.bundle(c.env.WORLD_ID, buildingId);
+  // Los procesos viven solo en memoria del objeto (no se guardan en D1).
+  return c.json({ ...bundle, processes: await room(c.env).getProcesses(buildingId) });
 });
 
 /**
@@ -430,8 +432,6 @@ app.get("/api/buildings/:id/admin", async (c) => {
  * despacho. Si la auditoría falla, la acción se descarta (`rejected`) y no se despacha nada (como la terminal).
  */
 app.post("/api/buildings/:id/actions", async (c) => {
-  const key = await requireAuditKey(c);
-  if (key instanceof Response) return key;
   const buildingId = c.req.param("id");
   if (!isValidId(buildingId)) return c.json({ error: "id de servidor no válido" }, 400);
   const store = adminRepo(c.env);
@@ -440,6 +440,22 @@ app.post("/api/buildings/:id/actions", async (c) => {
   const parsed = parseActionRequest(await readJson(c), name);
   if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
   const { action, args } = parsed.value;
+
+  // proc.list es solo lectura y se pide a cada pocos segundos: va por el objeto, sin acción registrada,
+  // sin auditoría y sin tocar D1 (presupuesto del plan gratuito). El resto de acciones, que modifican
+  // algo, se registran y auditan ANTES de despachar.
+  if (action === "proc.list") {
+    const result = await room(c.env).requestProcesses(buildingId);
+    if (!result.ok) return c.json({ error: result.error }, result.status);
+    const at = new Date().toISOString();
+    return c.json(
+      { action: { id: crypto.randomUUID(), buildingId, action, args: null, status: "ok", requestedAt: at, finishedAt: at, summary: "Procesos actualizados." } },
+      202,
+    );
+  }
+
+  const key = await requireAuditKey(c);
+  if (key instanceof Response) return key;
 
   const [capabilities, online] = await Promise.all([store.getCapabilities(buildingId), store.connectorOnline(buildingId)]);
   if (!online) return c.json({ error: "El connector de este servidor no está en línea." }, 409);
