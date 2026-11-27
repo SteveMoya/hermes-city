@@ -1,9 +1,21 @@
 // Edificios: vestíbulo (planta baja), pisos de datos en corte abierto, hueco del ascensor con
 // cabina, azotea con baliza de estado y rótulo. Las paredes tienen las cuatro caras y se
 // desvanecen según el ángulo de la cámara para que el interior se vea desde cualquier lado.
+// El exterior (fachada, marco, entrada, revestimiento del hueco y remate) depende del estilo
+// arquitectónico del edificio (src/game/building-styles, T14).
 import * as THREE from "three";
-import type { Building, Floor, Selection } from "../lib/types";
+import type { Building, BuildingStyle, Floor, Selection } from "../lib/types";
 import { DEPARTMENTS, SERVER_STATE_INFO } from "../lib/types";
+import {
+  LIGHT_VARIANTS,
+  buildStyleParts,
+  fallbackStyle,
+  stylePalette,
+  wallTextures,
+  type LeveledMesh,
+  type StylePalette,
+  type WallKind,
+} from "./building-styles/index";
 import type { LabelBounds } from "./camera";
 import { MaterialKit, MeshBatch, type SharedGeometries } from "./engine/resources";
 import { buildInterior, type DecorWall } from "./interiors/index";
@@ -29,12 +41,17 @@ import {
   sortedFloors,
   type BuildingLayout,
 } from "./layout";
-import { createGlowTexture, createLabelTexture, createWindowTexture, mixHex } from "./sprites";
+import { createGlowTexture, createLabelTexture, mixHex } from "./sprites";
+
+// La escena resuelve los estilos de todo el mundo y los pasa en `BuildContext.styles`.
+export { resolveBuildingStyles } from "./building-styles/index";
 
 /** Píxeles lógicos del rótulo por unidad de mundo. */
 export const LABEL_PX_PER_UNIT = 56;
 /** Altura del rótulo sobre la azotea. */
 const LABEL_LIFT = 1.05;
+/** Holgura mínima entre lo más alto del remate y la base del rótulo. */
+const LABEL_CROWN_GAP = 0.35;
 /** Hueco de la puerta del ascensor en el lateral +x de cada nivel (z local). */
 const DOOR_Z_MIN = SHAFT_Z - SHAFT_D / 2 + 0.03;
 const DOOR_Z_MAX = SHAFT_Z + SHAFT_D / 2 - 0.03;
@@ -109,6 +126,13 @@ export interface BuildingView {
   /** Materiales del hueco y la cabina que se desvanecen cuando tapan el interior. */
   shaftFade: FadeEntry[];
   shaftApplied: number;
+  /** Estilo arquitectónico con el que se construyó. */
+  style: BuildingStyle;
+  /** Marco y piezas de pared del estilo: un InstancedMesh por material con conteo por nivel. */
+  styleMeshes: LeveledMesh[];
+  /** Pared visible (factor ≥ 0,5) en los niveles normales y en el nivel enfocado. */
+  sideOn: Record<WallSide, boolean>;
+  focusSideOn: Record<WallSide, boolean>;
 }
 
 /** Material que se desvanece con el ángulo de la cámara. */
@@ -122,6 +146,11 @@ export interface BuildContext {
   geometries: SharedGeometries;
   /** Registra un objeto seleccionable del núcleo. */
   register: (object: THREE.Object3D, target: Selection) => void;
+  /**
+   * Estilos de todo el mundo (`resolveBuildingStyles`): sin repetir con ≤ 7 edificios. Si falta,
+   * cada edificio usa su estilo explícito o el de su hash (`fallbackStyle`).
+   */
+  styles?: ReadonlyMap<string, BuildingStyle>;
 }
 
 /* ------------------------------------------------------------------ */
@@ -134,12 +163,12 @@ export function buildBuilding(ctx: BuildContext, building: Building, layout: Bui
   group.name = `building:${building.id}`;
   group.position.set(layout.origin.x, 0, layout.origin.z);
 
-  const facade = building.skin.facadeColor;
-  const accent = building.skin.accentColor;
-  const darkFacade = mixHex(facade, "#000000", 0.35);
   const buildingTarget: Selection = { level: "building", buildingId: building.id };
   const animated: Animated[] = [];
   const g = ctx.geometries;
+  // Estilo: el del mundo resuelto (sin repetir) o, sin contexto, el explícito o el del hash.
+  const style = ctx.styles?.get(building.id) ?? fallbackStyle(building);
+  const palette = stylePalette(style, building.skin);
 
   // Zócalo bajo toda la huella (incluido el hueco del ascensor).
   const base = new MeshBatch(g.unitBox);
@@ -147,7 +176,7 @@ export function buildBuilding(ctx: BuildContext, building: Building, layout: Bui
   const plinthCx = (FLOOR_W / 2 + SHAFT_GAP + SHAFT_W - FLOOR_W / 2) / 2;
   base.add(
     g.unitBox,
-    kit.std("#16213A", 1),
+    kit.std(palette.plinth, 1),
     new THREE.Matrix4().makeScale(plinthW, 0.06, FLOOR_D + PLINTH_MARGIN * 2).setPosition(plinthCx, 0.03, 0),
     false,
     true,
@@ -156,11 +185,12 @@ export function buildBuilding(ctx: BuildContext, building: Building, layout: Bui
 
   const floors = sortedFloors(building);
   const levels: LevelView[] = [];
-  levels.push(buildLobby(ctx, kit, building, layout, bIndex, group));
-  floors.forEach((floor, i) => levels.push(buildFloorLevel(ctx, kit, building, floor, i + 1, bIndex, group, animated)));
+  const walls: WallLook = { style, palette, bIndex };
+  levels.push(buildLobby(ctx, kit, building, layout, group, walls));
+  floors.forEach((floor, i) => levels.push(buildFloorLevel(ctx, kit, building, floor, i + 1, group, animated, walls)));
 
   const shaftFade: FadeEntry[] = [];
-  const shaft = buildShaft(ctx, kit, building, layout, group, shaftFade);
+  const shaft = buildShaft(ctx, kit, layout, group, shaftFade, palette);
   buildCabin(kit, g, building, layout, group, shaftFade);
 
   // Azotea: clic → edificio.
@@ -170,17 +200,27 @@ export function buildBuilding(ctx: BuildContext, building: Building, layout: Bui
   const roofBase = layout.roofBaseY;
   const roofTop = layout.roofTopY;
   const roofBatch = new MeshBatch(g.unitBox);
-  roofBatch.box(FLOOR_W + 0.14, ROOF_T, FLOOR_D + 0.14, 0, roofBase + ROOF_T / 2, 0, kit.std(darkFacade, 0.9));
-  const parapetMat = kit.std(mixHex(facade, "#FFFFFF", 0.08));
-  roofBatch.box(FLOOR_W + 0.14, 0.16, 0.08, 0, roofTop + 0.08, -FLOOR_D / 2 - 0.03, parapetMat);
-  roofBatch.box(0.08, 0.16, FLOOR_D + 0.14, -FLOOR_W / 2 - 0.03, roofTop + 0.08, 0, parapetMat);
-  roofBatch.box(FLOOR_W + 0.14, 0.04, 0.06, 0, roofTop + 0.02, FLOOR_D / 2 + 0.04, kit.basic(accent), false);
-  roofBatch.box(0.06, 0.04, FLOOR_D + 0.14, FLOOR_W / 2 + 0.04, roofTop + 0.02, 0, kit.basic(accent), false);
-  // Baliza de estado (RF-05): color por estado + halo pulsante.
+  roofBatch.box(FLOOR_W + 0.14, ROOF_T, FLOOR_D + 0.14, 0, roofBase + ROOF_T / 2, 0, kit.std(palette.roof, 0.9));
+  // Baliza de estado (RF-05): color por estado + halo pulsante. Los remates de los estilos la
+  // respetan (ninguna pieza ancha entra en su cono de visión: building-styles/common.ts).
   const bx = FLOOR_W / 2 - 0.55;
   const bz = -FLOOR_D / 2 + 0.55;
   roofBatch.box(0.08, 0.5, 0.08, bx, roofTop + 0.25, bz, kit.std("#475569", 0.6, 0.4));
   registerAll(ctx, roofBatch.flush(roof), buildingTarget);
+
+  // Exterior del estilo: marco (no seleccionable), piezas de pared, revestimiento del hueco
+  // (se desvanece con él) y remate de la azotea (clic → edificio).
+  const parts = buildStyleParts({
+    style,
+    kit,
+    geometries: g,
+    building,
+    layout,
+    targets: { building: group, roof, shaft },
+    shaftFade,
+    animated,
+  });
+  registerAll(ctx, parts.crown, buildingTarget);
 
   const stateHex = SERVER_STATE_INFO[building.state].color;
   const lamp = new THREE.MeshBasicMaterial({ color: stateHex, toneMapped: false });
@@ -216,17 +256,20 @@ export function buildBuilding(ctx: BuildContext, building: Building, layout: Bui
   const lh = label.height / LABEL_PX_PER_UNIT;
   labelSprite.center.set(0.5, 0);
   labelSprite.scale.set(lw, lh, 1);
-  labelSprite.position.set(0, roofTop + LABEL_LIFT, 0);
+  // RF-02: el rótulo queda siempre por encima de lo más alto del remate (nunca lo corta ni lo tapa).
+  const labelY = Math.max(roofTop + LABEL_LIFT, parts.crownTop + LABEL_CROWN_GAP);
+  labelSprite.position.set(0, labelY, 0);
   labelSprite.renderOrder = 10;
   group.add(labelSprite);
   ctx.register(labelSprite, buildingTarget);
 
-  // Puntos para el encuadre: huella completa (zócalo + ascensor) hasta el remate del hueco.
+  // Puntos para el encuadre: huella completa (zócalo + ascensor) hasta el remate (hueco o estilo).
   const fp = layout.footprint;
+  const top = Math.max(roofTop + 0.8, layout.elevator.topY, parts.crownTop);
   const boundsPoints: THREE.Vector3[] = [];
   for (const x of [fp.minX, fp.maxX]) {
     for (const z of [fp.minZ, fp.maxZ]) {
-      for (const y of [0, Math.max(roofTop + 0.8, layout.elevator.topY)]) boundsPoints.push(new THREE.Vector3(x, y, z));
+      for (const y of [0, top]) boundsPoints.push(new THREE.Vector3(x, y, z));
     }
   }
 
@@ -240,7 +283,7 @@ export function buildBuilding(ctx: BuildContext, building: Building, layout: Bui
     label: labelSprite,
     labelMaterial,
     labelKey: buildingLabelKey(building),
-    labelBounds: { center: new THREE.Vector3(layout.origin.x, roofTop + LABEL_LIFT, layout.origin.z), w: lw, h: lh },
+    labelBounds: { center: new THREE.Vector3(layout.origin.x, labelY, layout.origin.z), w: lw, h: lh },
     boundsPoints,
     lamp,
     stateColor: new THREE.Color(stateHex),
@@ -254,28 +297,45 @@ export function buildBuilding(ctx: BuildContext, building: Building, layout: Bui
     cutLevel: null,
     shaftFade,
     shaftApplied: Number.NaN,
+    style,
+    styleMeshes: parts.leveled,
+    sideOn: { front: true, back: true, left: true, right: true },
+    focusSideOn: { front: true, back: true, left: true, right: true },
   };
 }
 
 export function buildingLabelKey(building: Building): string {
-  return `${building.name}\u0000${building.host}\u0000${building.state}`;
+  return `${building.name}\u0000${building.host}\u0000${building.state}\u0000${building.publicView === true ? "public" : ""}`;
+}
+
+/**
+ * Líneas del rótulo (RF-02): nombre, host y estado en texto (el estado nunca solo por color). En la
+ * vista pública solo hay etiqueta genérica y «EN LÍNEA» / «SIN CONEXIÓN»: ni host ni salud.
+ */
+export function buildingLabelLines(building: Building): Array<{ text: string; color: string; size: number; bold?: boolean }> {
+  if (building.publicView === true) {
+    const online = building.state !== "offline";
+    return [
+      { text: building.name, color: "#F1F5F9", size: 20, bold: true },
+      {
+        text: online ? "● EN LÍNEA" : "● SIN CONEXIÓN",
+        color: SERVER_STATE_INFO[online ? "healthy" : "offline"].color,
+        size: 13,
+        bold: true,
+      },
+    ];
+  }
+  const info = SERVER_STATE_INFO[building.state];
+  return [
+    { text: building.name, color: "#F1F5F9", size: 20, bold: true },
+    { text: building.host, color: "#A3B3CC", size: 14 },
+    { text: `● ${info.label.toUpperCase()}`, color: info.color, size: 13, bold: true },
+  ];
 }
 
 /** Textura del rótulo (cacheada en sprites.ts por contenido: no se libera al cambiarla). */
 export function buildingLabelTexture(building: Building): ReturnType<typeof createLabelTexture> {
-  return createLabelTexture(
-    [
-      { text: building.name, color: "#F1F5F9", size: 20, bold: true },
-      { text: building.host, color: "#A3B3CC", size: 14 },
-      {
-        text: `● ${SERVER_STATE_INFO[building.state].label.toUpperCase()}`,
-        color: SERVER_STATE_INFO[building.state].color,
-        size: 13,
-        bold: true,
-      },
-    ],
-    building.skin.accentColor,
-  );
+  return createLabelTexture(buildingLabelLines(building), building.skin.accentColor);
 }
 
 /* ---------------- Paredes ---------------- */
@@ -290,29 +350,52 @@ interface WallSpec {
   y: number;
 }
 
-/** Pared con ventanas (material propio: se desvanece por separado). */
+/** Estilo de las paredes de un edificio (fachada pintada por estilo y variante de luces). */
+interface WallLook {
+  style: BuildingStyle;
+  palette: StylePalette;
+  bIndex: number;
+}
+
+const SIDE_INDEX: Readonly<Record<WallSide, number>> = { back: 0, left: 1, front: 2, right: 3 };
+
+/** Textura según la longitud de la pared (las ventanas no se deforman entre paredes). */
+function wallKindFor(side: WallSide, lobby: boolean): WallKind {
+  if (side === "front" || side === "back") return lobby ? "lobbyLong" : "long";
+  if (side === "left") return lobby ? "lobbyShort" : "short";
+  return "right";
+}
+
+/**
+ * Pared con fachada (material propio: se desvanece por separado). El mapa de día es la fachada del
+ * estilo; el emisivo, sus ventanas encendidas (la fachada al ~30 %, como el brillo de la Fase 1),
+ * con un patrón distinto por nivel y lado. `darken` sombrea cada lado (luz falsa).
+ */
 function windowWall(
   kit: MaterialKit,
   geometries: SharedGeometries,
   building: Building,
   spec: WallSpec,
-  seed: number,
+  look: WallLook,
+  level: number,
   darken: number,
 ): WallEntry {
-  const facade = mixHex(building.skin.facadeColor, "#000000", darken);
-  const texture = createWindowTexture({
-    facadeColor: facade,
-    accentColor: building.skin.accentColor,
-    timeOfDay: building.skin.timeOfDay,
-    seed,
-  });
+  const skin = building.skin;
+  const variant = (look.bIndex * 7 + level * 3 + SIDE_INDEX[spec.side]) % LIGHT_VARIANTS;
+  const textures = wallTextures(
+    look.style,
+    wallKindFor(spec.side, level === 0),
+    { facade: skin.facadeColor, accent: skin.accentColor, timeOfDay: skin.timeOfDay },
+    variant,
+  );
   const material = kit.track(
     new THREE.MeshStandardMaterial({
-      map: texture,
-      emissiveMap: texture,
+      color: new THREE.Color().setScalar(1 - darken),
+      map: textures.map,
+      emissiveMap: textures.lights,
       emissive: "#FFFFFF",
-      emissiveIntensity: building.skin.timeOfDay === "night" ? 0.32 : 0.14,
-      roughness: 0.9,
+      emissiveIntensity: look.palette.windowGlow * (skin.timeOfDay === "night" ? 1 : 0.5),
+      roughness: look.palette.wallRoughness,
       // Siempre transparente: cambiar `transparent` en caliente obligaría a recompilar el shader.
       transparent: true,
     }),
@@ -347,20 +430,22 @@ function levelWalls(
   geometries: SharedGeometries,
   building: Building,
   height: number,
-  seedBase: number,
+  look: WallLook,
+  level: number,
 ): WallEntry[] {
   const y = SLAB_T + height / 2;
   const rightLen = FLOOR_D / 2 - DOOR_Z_MAX;
   return [
-    windowWall(kit, geometries, building, { side: "back", x: 0, z: -FLOOR_D / 2 + WALL_T / 2, length: FLOOR_W, height, y }, seedBase, 0),
-    windowWall(kit, geometries, building, { side: "left", x: -FLOOR_W / 2 + WALL_T / 2, z: 0, length: FLOOR_D, height, y }, seedBase + 101, 0.12),
-    windowWall(kit, geometries, building, { side: "front", x: 0, z: FLOOR_D / 2 - WALL_T / 2, length: FLOOR_W, height, y }, seedBase + 203, 0.06),
+    windowWall(kit, geometries, building, { side: "back", x: 0, z: -FLOOR_D / 2 + WALL_T / 2, length: FLOOR_W, height, y }, look, level, 0),
+    windowWall(kit, geometries, building, { side: "left", x: -FLOOR_W / 2 + WALL_T / 2, z: 0, length: FLOOR_D, height, y }, look, level, 0.12),
+    windowWall(kit, geometries, building, { side: "front", x: 0, z: FLOOR_D / 2 - WALL_T / 2, length: FLOOR_W, height, y }, look, level, 0.06),
     windowWall(
       kit,
       geometries,
       building,
       { side: "right", x: FLOOR_W / 2 - WALL_T / 2, z: DOOR_Z_MAX + rightLen / 2, length: rightLen, height, y },
-      seedBase + 307,
+      look,
+      level,
       0.18,
     ),
   ];
@@ -368,14 +453,11 @@ function levelWalls(
 
 /* ---------------- Elementos comunes de cada nivel ---------------- */
 
-/** Pilares de las cuatro esquinas, franja del departamento y marco de la puerta del ascensor. */
-function levelFrame(batch: MeshBatch, kit: MaterialKit, building: Building, height: number, stripColor: string | null): void {
-  const pillar = kit.std(mixHex(building.skin.facadeColor, "#000000", 0.35));
-  for (const sx of [-1, 1]) {
-    for (const sz of [-1, 1]) {
-      batch.box(0.14, height, 0.14, sx * (FLOOR_W / 2 - 0.07), height / 2, sz * (FLOOR_D / 2 - 0.07), pillar);
-    }
-  }
+/**
+ * Franja del departamento y marco de la puerta del ascensor. Los pilares de las esquinas los pone
+ * el estilo (building-styles): un solo lote para todo el edificio.
+ */
+function levelFrame(batch: MeshBatch, kit: MaterialKit, building: Building, stripColor: string | null): void {
   if (stripColor) {
     // Franja del departamento en los cuatro bordes: se lee desde cualquier ángulo.
     const strip = kit.custom(`strip:${stripColor}`, () => new THREE.MeshBasicMaterial({ color: stripColor, toneMapped: false }));
@@ -400,8 +482,8 @@ function buildLobby(
   kit: MaterialKit,
   building: Building,
   layout: BuildingLayout,
-  bIndex: number,
   parent: THREE.Group,
+  look: WallLook,
 ): LevelView {
   const group = layout.lobby.group;
   group.position.set(0, 0, 0);
@@ -425,12 +507,13 @@ function buildLobby(
   const rug = kit.std(mixHex(accent, "#0B1220", 0.55), 1);
   batch.add(g.unitBox, rug, new THREE.Matrix4().makeScale(ENTRANCE_W - 0.2, 0.012, 1.3).setPosition(ENTRANCE_X, SLAB_T + 0.012, FLOOR_D / 2 - 0.75), false, true);
   batch.add(g.unitBox, rug, new THREE.Matrix4().makeScale(1.55, 0.012, 0.6).setPosition(1.3, SLAB_T + 0.012, SHAFT_Z + 0.15), false, true);
-  levelFrame(batch, kit, building, LOBBY_H, null);
+  levelFrame(batch, kit, building, null);
 
   // Escaparate en la fachada +z: puerta (marco + dintel), travesaño a la altura de la puerta y
   // montantes. Son piezas finas: no tapan el interior y dejan leer la entrada desde la vista
-  // inicial, donde el vidrio (cara que mira a la cámara) queda casi transparente.
-  const frame = kit.std(mixHex(facade, "#000000", 0.45), 0.55, 0.3);
+  // inicial, donde el vidrio (cara que mira a la cámara) queda casi transparente. El color del
+  // marco sale del estilo (acero, hierro, dorado…).
+  const frame = kit.std(look.palette.storefront, 0.55, 0.3);
   const zf = FLOOR_D / 2 - 0.04;
   const doorL = ENTRANCE_X - ENTRANCE_W / 2;
   const doorR = ENTRANCE_X + ENTRANCE_W / 2;
@@ -459,12 +542,11 @@ function buildLobby(
   group.add(signMesh);
   ctx.register(signMesh, target);
 
-  // Paredes: fondo y lateral con ventanas; fachadas +z/+x de vidrio con hueco de entrada.
+  // Paredes: fondo y lateral con la fachada del estilo; fachadas +z/+x de vidrio con la entrada.
   const y = SLAB_T + wallH / 2;
-  const seed = bIndex * 11;
   const walls: WallEntry[] = [
-    windowWall(kit, g, building, { side: "back", x: 0, z: -FLOOR_D / 2 + WALL_T / 2, length: FLOOR_W, height: wallH, y }, seed + 50, 0),
-    windowWall(kit, g, building, { side: "left", x: -FLOOR_W / 2 + WALL_T / 2, z: 0, length: FLOOR_D, height: wallH, y }, seed + 151, 0.12),
+    windowWall(kit, g, building, { side: "back", x: 0, z: -FLOOR_D / 2 + WALL_T / 2, length: FLOOR_W, height: wallH, y }, look, 0, 0),
+    windowWall(kit, g, building, { side: "left", x: -FLOOR_W / 2 + WALL_T / 2, z: 0, length: FLOOR_D, height: wallH, y }, look, 0, 0.12),
   ];
   const leftEnd = doorL - 0.04;
   const rightStart = doorR + 0.04;
@@ -491,9 +573,9 @@ function buildFloorLevel(
   building: Building,
   floor: Floor,
   level: number,
-  bIndex: number,
   parent: THREE.Group,
   animated: Animated[],
+  look: WallLook,
 ): LevelView {
   const group = new THREE.Group();
   group.name = `level:${level}`;
@@ -509,7 +591,7 @@ function buildFloorLevel(
 
   // Losa (el pavimento y el mobiliario de cada departamento los pone src/game/interiors).
   batch.box(FLOOR_W, SLAB_T, FLOOR_D, 0, SLAB_T / 2, 0, kit.std(mixHex(facade, "#0B1220", 0.25), 0.9));
-  levelFrame(batch, kit, building, FLOOR_H, dept.color);
+  levelFrame(batch, kit, building, dept.color);
   // Todo lo estático del piso (losa, muebles, franjas) selecciona el piso.
   registerAll(ctx, batch.flush(group), target);
   const interior = buildInterior({
@@ -523,7 +605,7 @@ function buildFloorLevel(
   });
   registerAll(ctx, interior.pickables, target);
 
-  const walls = levelWalls(kit, g, building, wallH, bIndex * 11 + level);
+  const walls = levelWalls(kit, g, building, wallH, look, level);
   for (const wall of walls) {
     group.add(wall.mesh);
     ctx.register(wall.mesh, target);
@@ -533,53 +615,40 @@ function buildFloorLevel(
 
 /* ---------------- Hueco del ascensor y cabina ---------------- */
 
+/**
+ * Hueco del ascensor: foso y vidrio translúcido. Los pilares, anillos, panel trasero y cuarto de
+ * máquinas los pone el estilo (revestimiento con materiales que se desvanecen con el hueco).
+ */
 function buildShaft(
   ctx: BuildContext,
   kit: MaterialKit,
-  building: Building,
   layout: BuildingLayout,
   parent: THREE.Group,
   fade: FadeEntry[],
+  palette: StylePalette,
 ): THREE.Group {
   const g = ctx.geometries;
   const shaft = new THREE.Group();
   shaft.name = "elevator-shaft";
   parent.add(shaft);
-  const top = layout.elevator.topY;
-  const batch = new MeshBatch(g.unitBox);
-  // Estructura con material propio (siempre transparente): se desvanece cuando el hueco queda
-  // entre la cámara y el interior del edificio.
-  const frame = kit.custom(
-    "shaft-frame",
-    () => new THREE.MeshStandardMaterial({ color: mixHex(building.skin.facadeColor, "#000000", 0.45), roughness: 0.5, metalness: 0.4, transparent: true }),
-  );
-  fade.push({ material: frame, baseOpacity: 1, minFactor: 0.18 });
-  const hx = SHAFT_W / 2;
-  const hz = SHAFT_D / 2;
-  // Postes de las esquinas de suelo a remate.
-  for (const sx of [-1, 1]) {
-    for (const sz of [-1, 1]) batch.box(0.06, top, 0.06, SHAFT_X + sx * (hx - 0.03), top / 2, SHAFT_Z + sz * (hz - 0.03), frame);
-  }
-  // Anillos a la altura de cada losa.
-  for (let level = 0; level <= layout.levelCount; level++) {
-    const y = level === layout.levelCount ? layout.roofBaseY : layout.levelBaseY(level) + SLAB_T / 2;
-    batch.box(SHAFT_W, 0.05, 0.05, SHAFT_X, y, SHAFT_Z + hz - 0.025, frame, false);
-    batch.box(SHAFT_W, 0.05, 0.05, SHAFT_X, y, SHAFT_Z - hz + 0.025, frame, false);
-    batch.box(0.05, 0.05, SHAFT_D, SHAFT_X + hx - 0.025, y, SHAFT_Z, frame, false);
-  }
-  // Foso y cuarto de máquinas sobre la azotea.
-  batch.box(SHAFT_W - 0.04, 0.04, SHAFT_D - 0.04, SHAFT_X, 0.02, SHAFT_Z, kit.std("#0F172A", 1), false);
-  const capH = top - layout.roofBaseY;
-  batch.box(SHAFT_W + 0.08, capH * 0.45, SHAFT_D + 0.08, SHAFT_X, top - capH * 0.225, SHAFT_Z, kit.std(mixHex(building.skin.facadeColor, "#000000", 0.3), 0.8));
-  batch.box(SHAFT_W + 0.12, 0.04, SHAFT_D + 0.12, SHAFT_X, top + 0.02, SHAFT_Z, kit.basic(building.skin.accentColor), false);
-  const target: Selection = { level: "building", buildingId: building.id };
-  registerAll(ctx, batch.flush(shaft), target);
+  // Foso (bajo la cabina parada en el vestíbulo: no se ve, pero cierra el hueco).
+  const pit = new THREE.Mesh(g.unitBox, kit.std("#0F172A", 1));
+  pit.scale.set(SHAFT_W - 0.04, 0.04, SHAFT_D - 0.04);
+  pit.position.set(SHAFT_X, 0.02, SHAFT_Z);
+  pit.receiveShadow = true;
+  shaft.add(pit);
 
   // Vidrio del hueco: una caja translúcida (solo caras delanteras) que no tapa la cabina.
   const glassMaterial = kit.track(
-    new THREE.MeshBasicMaterial({ color: "#7DD3FC", transparent: true, opacity: 0.12, depthWrite: false, toneMapped: false }),
+    new THREE.MeshBasicMaterial({
+      color: palette.shaftGlass.color,
+      transparent: true,
+      opacity: palette.shaftGlass.opacity,
+      depthWrite: false,
+      toneMapped: false,
+    }),
   );
-  fade.push({ material: glassMaterial, baseOpacity: 0.12, minFactor: 0.3 });
+  fade.push({ material: glassMaterial, baseOpacity: palette.shaftGlass.opacity, minFactor: 0.3 });
   const glass = new THREE.Mesh(g.unitBox, glassMaterial);
   glass.scale.set(SHAFT_W - 0.04, layout.roofBaseY, SHAFT_D - 0.04);
   glass.position.set(SHAFT_X, layout.roofBaseY / 2, SHAFT_Z);
@@ -676,8 +745,32 @@ export function setBuildingCut(view: BuildingView, level: number | null): boolea
   if (view.cutLevel === level) return false;
   view.cutLevel = level;
   for (const lv of view.levels) lv.group.visible = level === null || lv.level <= level;
+  // El remate del estilo cuelga de la azotea: se oculta con ella.
   view.roof.visible = level === null;
+  applyStyleCounts(view);
   return true;
+}
+
+/**
+ * Marco y piezas de pared del estilo: cada malla tiene sus instancias ordenadas por nivel, así que
+ * ocultar los niveles por encima del foco es acortar `count`. Las piezas colgadas de una pared se
+ * ocultan con ella (en el nivel enfocado, con el factor más agresivo del foco).
+ */
+function applyStyleCounts(view: BuildingView): void {
+  const cut = view.cutLevel;
+  const meshes = view.styleMeshes;
+  for (let i = 0; i < meshes.length; i++) {
+    const lm = meshes[i];
+    if (!lm) continue;
+    const last = lm.prefix.length - 1;
+    let count = lm.prefix[cut === null ? last : Math.min(cut, last)] ?? 0;
+    if (lm.side) {
+      if (!view.sideOn[lm.side]) count = 0;
+      else if (cut !== null && !view.focusSideOn[lm.side]) count = cut > 0 ? (lm.prefix[Math.min(cut - 1, last)] ?? 0) : 0;
+    }
+    if (lm.mesh.count !== count) lm.mesh.count = count;
+    lm.mesh.visible = count > 0;
+  }
 }
 
 /** Pulso de la baliza (con movimiento). */
@@ -709,6 +802,20 @@ export function applyWallFade(
   setPickable: (object: THREE.Object3D, enabled: boolean) => void,
 ): boolean {
   let visibilityChanged = false;
+  // Piezas exteriores del estilo colgadas de cada pared: se ven si su pared se ve.
+  let sidesChanged = false;
+  for (let s = 0; s < WALL_SIDES.length; s++) {
+    const side = WALL_SIDES[s];
+    if (!side) continue;
+    const on = sideFactor[side] >= 0.5;
+    const focusOn = focusFactor[side] >= 0.5;
+    if (view.sideOn[side] !== on || view.focusSideOn[side] !== focusOn) {
+      view.sideOn[side] = on;
+      view.focusSideOn[side] = focusOn;
+      sidesChanged = true;
+    }
+  }
+  if (sidesChanged) applyStyleCounts(view);
   // Bucles por índice: se ejecuta en cada frame mientras la cámara gira.
   for (let l = 0; l < view.levels.length; l++) {
     const lv = view.levels[l];

@@ -132,6 +132,7 @@ export function publicToWorld(world: PublicWorld): World {
       region: "",
       os: "",
       state: pb.online ? "healthy" : "offline",
+      publicView: true,
       skin,
       position: { x: (index - (count - 1) / 2) * SLOT_SPACING, z: 0 },
       metrics: null,

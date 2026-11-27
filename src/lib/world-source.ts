@@ -6,6 +6,7 @@
 import { demoWorld } from "../data/demo-world";
 import {
   AGENT_STATES,
+  BUILDING_STYLES,
   CONNECTOR_STATUSES,
   FLOOR_KINDS,
   SERVER_STATES,
@@ -180,7 +181,13 @@ function parseBuilding(value: unknown): Building | null {
     region: value["region"],
     os: value["os"],
     state: value["state"],
-    skin: { facadeColor: skin["facadeColor"], accentColor: skin["accentColor"], timeOfDay: skin["timeOfDay"] },
+    skin: {
+      facadeColor: skin["facadeColor"],
+      accentColor: skin["accentColor"],
+      timeOfDay: skin["timeOfDay"],
+      // Un estilo desconocido (versión futura) se descarta: la escena elige uno estable.
+      ...(oneOf(BUILDING_STYLES, skin["style"]) ? { style: skin["style"] } : {}),
+    },
     position: { x: position["x"], z: position["z"] },
     metrics: isBuildingMetrics(metrics) ? metrics : null,
     floors: floors.map((floor) => ({ ...floor, agents: floor.agents.map(sanitizeAgent) })),

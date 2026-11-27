@@ -115,6 +115,11 @@ export interface Building {
   floors: Floor[];
   /** Connector instalado en el servidor (Fase 3). Ausente o null = sin connector. */
   connector?: ConnectorInfo | null;
+  /**
+   * Vista pública (Fase 4): el rótulo solo dice «En línea» / «Sin conexión», sin host ni
+   * vocabulario de salud. Lo fija únicamente el adaptador de la proyección pública.
+   */
+  publicView?: true;
 }
 
 export const CONNECTOR_STATUSES = ["pending", "online", "offline", "revoked"] as const;

@@ -15,6 +15,7 @@ import {
   applyWallFade,
   buildBuilding,
   disposeBuilding,
+  resolveBuildingStyles,
   restBuilding,
   setBuildingCut,
   shaftFadeFactor,
@@ -160,7 +161,8 @@ export function createCityScene(options: CitySceneOptions): CitySceneHandle {
     viewList.length = 0;
     picking.clear("core");
     if (recompute) layout = computeCityLayout(currentWorld);
-    const ctx = { geometries, register: registerCore };
+    // Los estilos se resuelven sobre el mundo entero para que los vecinos no repitan (T14).
+    const ctx = { geometries, register: registerCore, styles: resolveBuildingStyles(currentWorld) };
     currentWorld.buildings.forEach((building, index) => {
       const bl = layout.byId.get(building.id);
       if (!bl) return;

@@ -179,7 +179,7 @@ export function worldStructureKey(world: World): string {
   const parts: string[] = [];
   for (const b of world.buildings) {
     const s = b.skin;
-    parts.push(`B:${b.id}|${b.position.x},${b.position.z}|${s.facadeColor},${s.accentColor},${s.timeOfDay}`);
+    parts.push(`B:${b.id}|${b.position.x},${b.position.z}|${s.facadeColor},${s.accentColor},${s.timeOfDay},${s.style ?? ""}`);
     for (const f of sortedFloors(b)) {
       parts.push(`F:${f.id}|${f.position}|${f.kind}`);
       for (const a of f.agents) parts.push(`A:${a.id}`);

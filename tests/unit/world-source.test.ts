@@ -166,6 +166,19 @@ describe("applyServerMessage", () => {
   });
 });
 
+describe("parseWorldSnapshot conserva el estilo del edificio", () => {
+  it("skin.style válido se conserva y uno desconocido se descarta (la escena elige uno estable)", () => {
+    const base = JSON.parse(JSON.stringify({ ...demoWorld, alerts: [] })) as { buildings: Array<{ skin: Record<string, unknown> }> };
+    const first = base.buildings[0];
+    if (!first) throw new Error("demo sin edificios");
+    first.skin["style"] = "neon";
+    expect(parseWorldSnapshot(base)?.buildings[0]?.skin.style).toBe("neon");
+    first.skin["style"] = "estilo-del-futuro";
+    const parsed = parseWorldSnapshot(base);
+    expect(parsed?.buildings[0]?.skin).not.toHaveProperty("style");
+  });
+});
+
 describe("parseServerMessage / parseWorldSnapshot", () => {
   it("ignora tipos desconocidos y formas inválidas", () => {
     expect(parseServerMessage({ type: "hola" })).toBeNull();
