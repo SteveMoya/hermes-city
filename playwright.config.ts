@@ -20,10 +20,10 @@ export default defineConfig({
   },
   webServer: {
     // Puerto propio (no 4321) para no reutilizar por error un `astro dev` abierto.
-    command: "pnpm build && pnpm preview --port 4173",
+    command: "PUBLIC_WORLD_SOURCE=demo pnpm build && pnpm preview --port 4173",
     url: "http://localhost:4173",
     timeout: 180_000,
-    // Reutiliza un `pnpm preview` ya abierto en 4173; si no hay ninguno, construye y lo levanta.
+    // Build en modo demo (anula .env.production); `?source=api` activa la API simulada. Reutiliza un `pnpm preview` ya abierto en 4173; si no hay ninguno, construye y lo levanta.
     reuseExistingServer: true,
   },
 });

@@ -101,3 +101,27 @@ test("móvil 414×896: hoja inferior sin tapar la ciudad", async ({ page }) => {
   await page.screenshot({ path: `${CAPTURES}/05-movil.png` });
   expect(errors).toEqual([]);
 });
+
+test("luz: el selector vive en el navbar (no en el panel), es auto por defecto y se recuerda", async ({ page }) => {
+  const errors = trackErrors(page);
+  await openCity(page);
+
+  // El panel de cámara ya no lleva controles de ciclo día/noche.
+  await expect(page.getByTestId("view-toolbar").getByTestId("daynight-select")).toHaveCount(0);
+  await expect(page.getByTestId("view-toolbar").locator("[data-testid^='daynight-']")).toHaveCount(0);
+
+  // El navbar de administración sí, con auto, día y noche (sin «ciclo»).
+  const select = page.getByTestId("admin-bar").getByTestId("daynight-select");
+  await expect(select).toBeVisible();
+  await expect(select).toHaveValue("auto");
+  await expect(select.locator("option")).toHaveText(["Auto", "Día", "Noche"]);
+
+  await select.selectOption("night");
+  await expect(select).toHaveValue("night");
+
+  await page.reload();
+  await expect(page.locator("[data-ready='true']")).toHaveCount(1, { timeout: 30_000 });
+  await expect(page.getByTestId("admin-bar").getByTestId("daynight-select")).toHaveValue("night");
+
+  expect(errors).toEqual([]);
+});

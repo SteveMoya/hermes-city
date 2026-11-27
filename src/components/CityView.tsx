@@ -9,17 +9,17 @@ import { allAgents, allFloors } from "../data/demo-world";
 import { createCityScene } from "../game/scene";
 import type { AuthState, ConnectionStatus, Role, TerminalMode, WorldSnapshot } from "../lib/protocol";
 import {
-  DAY_NIGHT_MODES,
   DEPARTMENTS,
   FLOOR_KINDS,
   type CitySceneHandle,
   type ConnectorInfo,
-  type DayNightMode,
   type Selection,
   type World,
 } from "../lib/types";
 import { applyServerMessage, openAlerts, type WorldSource } from "../lib/world-source";
+import { loadDayNightPref, saveDayNightPref, type DayNightChoice } from "../lib/day-night-pref";
 import AdminBar from "./admin/AdminBar";
+import DayNightSelect from "./DayNightSelect";
 import ServerManager, { type ManagerView } from "./admin/ServerManager";
 import Inspector, { resolveSelection } from "./Inspector";
 import type { TerminalProps } from "./Terminal";
@@ -101,13 +101,6 @@ const CONNECTION_INFO: Record<ConnectionStatus, { label: string; color: string; 
   error: { label: "SIN CONEXIÓN", color: "#F87171", description: "Sin conexión con el servidor, reintentando" },
 };
 
-const DAY_NIGHT_INFO: Record<DayNightMode, { label: string; description: string }> = {
-  auto: { label: "Auto", description: "Según la hora local" },
-  cycle: { label: "Ciclo", description: "Ciclo día/noche acelerado" },
-  day: { label: "Día", description: "Siempre de día" },
-  night: { label: "Noche", description: "Siempre de noche" },
-};
-
 const toolButton =
   "pointer-events-auto flex w-full items-center justify-center border border-line bg-panel text-ink hover:border-accent hover:text-accent motion-safe:transition-colors";
 
@@ -119,18 +112,8 @@ function ToolButton({ label, onClick, children }: { label: string; onClick: () =
   );
 }
 
-/** Barra vertical de cámara (S8) y luz (S9). En móvil, el selector de luz es un <select> compacto. */
-function ViewToolbar({
-  dayNight,
-  onRotate,
-  onReset,
-  onDayNight,
-}: {
-  dayNight: DayNightMode;
-  onRotate: (radians: number) => void;
-  onReset: () => void;
-  onDayNight: (mode: DayNightMode) => void;
-}) {
+/** Barra vertical de cámara (S8). La luz (día/noche) vive en el navbar. */
+function ViewToolbar({ onRotate, onReset }: { onRotate: (radians: number) => void; onReset: () => void }) {
   return (
     <div
       role="group"
@@ -147,40 +130,6 @@ function ViewToolbar({
       <ToolButton label="Restablecer la vista" onClick={onReset}>
         ⌂
       </ToolButton>
-      <span aria-hidden="true" className="my-0.5 h-px bg-line" />
-      <div role="group" aria-label="Ciclo día/noche" className="hidden flex-col gap-1 min-[861px]:flex">
-        {DAY_NIGHT_MODES.map((mode) => (
-          <button
-            key={mode}
-            type="button"
-            aria-pressed={dayNight === mode}
-            title={DAY_NIGHT_INFO[mode].description}
-            data-testid={`daynight-${mode}`}
-            onClick={() => onDayNight(mode)}
-            className={`${toolButton} h-7 text-[10px] uppercase tracking-[0.08em] aria-pressed:border-accent aria-pressed:bg-accent/15 aria-pressed:text-accent`}
-          >
-            {DAY_NIGHT_INFO[mode].label}
-          </button>
-        ))}
-      </div>
-      <label className="min-[861px]:hidden">
-        <span className="sr-only">Ciclo día/noche</span>
-        <select
-          value={dayNight}
-          data-testid="daynight-select"
-          onChange={(event) => {
-            const next = DAY_NIGHT_MODES.find((m) => m === event.target.value);
-            if (next) onDayNight(next);
-          }}
-          className="h-8 w-full appearance-none border border-line bg-panel px-0.5 text-center text-[9px] uppercase text-ink"
-        >
-          {DAY_NIGHT_MODES.map((mode) => (
-            <option key={mode} value={mode}>
-              {DAY_NIGHT_INFO[mode].label}
-            </option>
-          ))}
-        </select>
-      </label>
     </div>
   );
 }
@@ -247,7 +196,8 @@ export default function CityView({ source, role, auth = null, demo = false, onRe
   const reducedMotion = useMediaQuery(REDUCED_MOTION_QUERY);
   const [sheetHeight, setSheetHeight] = useState(0);
   // La escena arranca en "auto"; solo se le habla cuando el usuario cambia el modo.
-  const [dayNight, setDayNight] = useState<DayNightMode>("auto");
+  const [dayNight, setDayNight] = useState<DayNightChoice>(() => loadDayNightPref());
+  const dayNightRef = useRef<DayNightChoice>(dayNight);
   const [terminal, setTerminal] = useState<{
     buildingId: string;
     mode: TerminalMode;
@@ -293,8 +243,10 @@ export default function CityView({ source, role, auth = null, demo = false, onRe
 
   const rotate = useCallback((radians: number) => handleRef.current?.rotateBy(radians), []);
   const resetView = useCallback(() => handleRef.current?.resetView(), []);
-  const changeDayNight = useCallback((mode: DayNightMode) => {
+  const changeDayNight = useCallback((mode: DayNightChoice) => {
     setDayNight(mode);
+    dayNightRef.current = mode;
+    saveDayNightPref(mode);
     handleRef.current?.setDayNightMode(mode);
   }, []);
 
@@ -325,6 +277,7 @@ export default function CityView({ source, role, auth = null, demo = false, onRe
       interactive: !isPublic,
     });
     handle.setSelection(initialRef.current.selection);
+    handle.setDayNightMode(dayNightRef.current);
     handleRef.current = handle;
     return () => {
       handleRef.current = null;
@@ -401,7 +354,7 @@ export default function CityView({ source, role, auth = null, demo = false, onRe
   const topStyle = isPublic ? undefined : { top: ADMIN_BAR_HEIGHT };
   const toolbar = (
     <div className="absolute right-3 top-0 flex items-center min-[861px]:right-4" style={{ bottom: bottomInset }}>
-      <ViewToolbar dayNight={dayNight} onRotate={rotate} onReset={resetView} onDayNight={changeDayNight} />
+      <ViewToolbar onRotate={rotate} onReset={resetView} />
     </div>
   );
 
@@ -415,6 +368,7 @@ export default function CityView({ source, role, auth = null, demo = false, onRe
               <h1 className="text-sm font-bold uppercase tracking-[0.28em] text-ink">Hermes City</h1>
               <PublicStatusDot status={status} />
             </div>
+            <DayNightSelect value={dayNight} onChange={changeDayNight} className="mt-0" />
           </header>
           {noBuildings && (
             <div className="absolute inset-0 flex items-center justify-center p-6">
@@ -448,6 +402,8 @@ export default function CityView({ source, role, auth = null, demo = false, onRe
         username={auth?.username ?? "admin"}
         expiresAt={auth?.expiresAt ?? null}
         demo={demo}
+        dayNight={dayNight}
+        onDayNight={changeDayNight}
         onOpenServers={() => setManager({ kind: "list" })}
         onOpenConnectors={() => setManager({ kind: "list" })}
         onOpenAudit={() => setManager({ kind: "audit" })}
