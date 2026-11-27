@@ -1,0 +1,39 @@
+# Política de seguridad
+
+agents.city muestra el estado de servidores y agentes y permite abrir una terminal en ellos, así
+que la seguridad es parte del producto.
+
+## Cómo reportar una vulnerabilidad
+
+**No abras un issue público.** Usa los avisos de seguridad privados de GitHub
+(*Security → Report a vulnerability*) en este repositorio. Incluye los pasos para reproducirlo, la
+versión o el commit y el impacto que ves. Responderé lo antes posible y coordinaremos la
+publicación del arreglo.
+
+## Alcance
+
+Interesa especialmente lo que permita, sin ser administrador:
+
+- leer datos que no sean la proyección pública (`/api/public/world`, `/ws/public`);
+- entrar como administrador, saltarse el límite de intentos o reutilizar una sesión cerrada;
+- ejecutar acciones de administración (CSRF, rutas codificadas, cabeceras falsificadas);
+- abrir o usar la terminal, o ejecutar comandos sin que queden auditados;
+- suplantar o secuestrar un connector.
+
+## Modelo de seguridad (resumen)
+
+- Vista pública = proyección por lista blanca construida en el servidor, con ids opacos.
+- Administrador = cookie firmada de 12 h (`HttpOnly`, `Secure`, `SameSite=Strict`), cabecera
+  `X-AC-Client` y comprobación de `Origin` en toda mutación; cerrar sesión la invalida en el servidor.
+- Límite de 5 intentos de login por IP cada 15 min, reservado de forma atómica.
+- El connector solo abre conexiones salientes; cada comando de la terminal se audita (cifrado
+  AES-GCM) **antes** de ejecutarse.
+- Los secretos solo viven en secretos de Wrangler; ningún valor de cuenta está en el repositorio.
+
+Limitaciones conocidas (documentadas en `docs/IMPLEMENTATION.md`, §12): el límite por IP no frena un
+ataque distribuido, `CF-Connecting-IP` solo es fiable detrás de Cloudflare, y un comando lanzado con
+atajos del shell sin Enter (por ejemplo `Ctrl-X Ctrl-E`) se audita al siguiente Enter.
+
+## Versiones con soporte
+
+Solo la rama principal.
