@@ -12,7 +12,13 @@ import { openText, sealText } from "./crypto";
 /** Eventos de sesión y borrado de servidores (migración 0005). Los de sesión usan building_id "_auth". */
 export const AUTH_AUDIT_KINDS = ["auth.login", "auth.fail", "auth.logout", "auth.lockout", "building.delete"] as const;
 export type ExtraAuditKind = (typeof AUTH_AUDIT_KINDS)[number];
-export type AuditKind = AuditEntry["kind"];
+/**
+ * Fase 5 (migración 0007): acciones de administración y ajustes. Solo el Worker los conoce por ahora;
+ * `AuditEntry["kind"]` (src/lib/protocol.ts) los añadirá el padre.
+ */
+export const ADMIN_AUDIT_KINDS = ["action.request", "action.result", "settings.update"] as const;
+export type AdminAuditKind = (typeof ADMIN_AUDIT_KINDS)[number];
+export type AuditKind = AuditEntry["kind"] | AdminAuditKind;
 /** building_id de los eventos que no pertenecen a ningún servidor (login, logout, bloqueo). */
 export const AUTH_AUDIT_BUILDING = "_auth";
 
@@ -24,6 +30,7 @@ export const AUDIT_KINDS: readonly AuditKind[] = [
   "connector.revoke",
   "terminal.toggle",
   ...AUTH_AUDIT_KINDS,
+  ...ADMIN_AUDIT_KINDS,
 ];
 
 /** Lo que el llamador quiere registrar (el detalle va en claro hasta sellarse). */
@@ -114,7 +121,8 @@ export async function openAuditRecord(key: CryptoKey, record: AuditRecord): Prom
     buildingId: record.buildingId,
     sessionId: record.sessionId,
     actor: record.actor,
-    kind: record.kind,
+    // Los tipos de la Fase 5 aún no están en el contrato público de AuditEntry (lo amplía el padre).
+    kind: record.kind as AuditEntry["kind"],
     mode: record.mode,
     detail,
     createdAt: record.createdAt,

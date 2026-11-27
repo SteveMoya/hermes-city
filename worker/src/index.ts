@@ -5,6 +5,7 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { CLIENT_HEADER, type ConnectorTokenResponse } from "../../src/lib/protocol";
+import { D1AdminRepository } from "./admin-db";
 import { openAuditRecord, type AuditInput } from "./audit";
 import { authorize, DEV_ORIGINS, originMatches, type AuthVariables } from "./auth";
 import { authRoutes } from "./auth-routes";
@@ -16,7 +17,9 @@ import { D1WorldRepository, RepoError, type WorldRepository } from "./db";
 import type { Env } from "./env";
 import { resolveAuthMode } from "./jwt";
 import {
+  isValidActionId,
   isValidId,
+  parseActionRequest,
   parseAgentStateEvent,
   parseAuditQuery,
   parseConnectorTokenRequest,
@@ -25,9 +28,12 @@ import {
   parseCreateFloor,
   parseMetricsEvent,
   parseMoveAgent,
+  parseNotificationsQuery,
+  parseNotificationsRead,
   parsePatchAgent,
   parsePatchBuilding,
   parsePatchFloor,
+  parseServerSettings,
   parseTerminalToggle,
   type Result,
 } from "./validation";
@@ -63,6 +69,10 @@ function connectorRepo(env: Env): D1ConnectorRepository {
   return new D1ConnectorRepository(env.DB);
 }
 
+function adminRepo(env: Env): D1AdminRepository {
+  return new D1AdminRepository(env.DB);
+}
+
 // --- Cabeceras de seguridad (§8): panel no indexable, sin caché, sin incrustar ---
 app.use("*", async (c, next) => {
   await next();
@@ -82,7 +92,7 @@ app.use(
   "/api/*",
   cors({
     origin: (origin, c: Ctx) => (resolveAuthMode(c.env) === "dev-bypass" && DEV_ORIGINS.has(origin) ? origin : null),
-    allowMethods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allowMethods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
     allowHeaders: ["Content-Type", CLIENT_HEADER],
     maxAge: 600,
   }),
@@ -398,6 +408,133 @@ app.patch("/api/buildings/:id/terminal", async (c) => {
   }
   await room(c.env).terminalToggled(buildingId, parsed.value.enabled);
   return c.json({ buildingId, connectorId, enabled: parsed.value.enabled });
+});
+
+
+// --- Fase 5: administración de servidores (acciones, estado, ajustes) y notificaciones ---
+// Solo administrador (el middleware `authorize` las trata como "admin": sesión, X-AC-Client y Origin
+// en las mutaciones). Nada de esto llega a la vista pública.
+
+/** Paquete de administración de un servidor: capacidades, ajustes, último estado medido y acciones recientes. */
+app.get("/api/buildings/:id/admin", async (c) => {
+  const buildingId = c.req.param("id");
+  if (!isValidId(buildingId)) return c.json({ error: "id de servidor no válido" }, 400);
+  const store = adminRepo(c.env);
+  if ((await store.buildingName(c.env.WORLD_ID, buildingId)) === null) return c.json({ error: `No existe el servidor ${buildingId}` }, 404);
+  return c.json(await store.bundle(c.env.WORLD_ID, buildingId));
+});
+
+/**
+ * Pide una acción al connector. Orden: forma (400) → servidor (404) → argumentos y `confirm` (422) →
+ * connector en línea y con --allow-actions (409) → una sola acción viva por servidor (429) → AUDITORÍA →
+ * despacho. Si la auditoría falla, la acción se descarta (`rejected`) y no se despacha nada (como la terminal).
+ */
+app.post("/api/buildings/:id/actions", async (c) => {
+  const key = await requireAuditKey(c);
+  if (key instanceof Response) return key;
+  const buildingId = c.req.param("id");
+  if (!isValidId(buildingId)) return c.json({ error: "id de servidor no válido" }, 400);
+  const store = adminRepo(c.env);
+  const name = await store.buildingName(c.env.WORLD_ID, buildingId);
+  if (name === null) return c.json({ error: `No existe el servidor ${buildingId}` }, 404);
+  const parsed = parseActionRequest(await readJson(c), name);
+  if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
+  const { action, args } = parsed.value;
+
+  const [capabilities, online] = await Promise.all([store.getCapabilities(buildingId), store.connectorOnline(buildingId)]);
+  if (!online) return c.json({ error: "El connector de este servidor no está en línea." }, 409);
+  if (!capabilities.allowActions) return c.json({ error: "El connector no se registró con --allow-actions: las acciones están desactivadas." }, 409);
+
+  // Una acción abandonada que ya pasó su plazo no debe bloquear el servidor.
+  await store.expireStale(c.env.WORLD_ID, Date.now(), buildingId);
+  const actionId = crypto.randomUUID();
+  const requestedAt = new Date().toISOString();
+  if (!(await store.insertActionIfIdle({ id: actionId, buildingId, action, args, requestedAt }))) {
+    return c.json({ error: "Ya hay una acción en curso en este servidor. Espera a que termine." }, 429);
+  }
+  const discard = (summary: string): Promise<unknown> => store.finishAction(buildingId, actionId, "rejected", summary, new Date().toISOString());
+  try {
+    await writeAudit(c.env, {
+      buildingId,
+      sessionId: null,
+      actor: actorOf(c),
+      kind: "action.request",
+      mode: null,
+      detail: `accion=${action} id=${actionId}${args === null ? "" : ` args=${JSON.stringify(args)}`}`,
+    });
+  } catch (error) {
+    // Sin auditoría no se despacha nada: la acción se descarta para no dejar el servidor bloqueado.
+    await discard("No se pudo registrar la auditoría: la acción no se envió.").catch(() => undefined);
+    throw error;
+  }
+  let sent: boolean;
+  try {
+    sent = await room(c.env).dispatchAction(buildingId, actionId, action, args);
+  } catch (error) {
+    await discard("No se pudo entregar la acción al connector.").catch(() => undefined);
+    throw error;
+  }
+  if (!sent) {
+    await discard("El connector no estaba disponible para recibir la acción.");
+    return c.json({ error: "El connector de este servidor no está disponible para recibir la acción." }, 409);
+  }
+  const record = await store.getAction(buildingId, actionId);
+  return c.json({ action: record }, 202);
+});
+
+app.get("/api/buildings/:id/actions/:actionId", async (c) => {
+  const buildingId = c.req.param("id");
+  const actionId = c.req.param("actionId");
+  if (!isValidId(buildingId) || !isValidActionId(actionId)) return c.json({ error: "identificador no válido" }, 400);
+  const store = adminRepo(c.env);
+  await store.expireStale(c.env.WORLD_ID, Date.now(), buildingId);
+  const record = await store.getAction(buildingId, actionId);
+  if (!record) return c.json({ error: `No existe la acción ${actionId}` }, 404);
+  return c.json(record);
+});
+
+/** Ajustes del servidor (actualización automática). Se audita ANTES de guardar y se empujan al connector. */
+app.put("/api/buildings/:id/settings", async (c) => {
+  const key = await requireAuditKey(c);
+  if (key instanceof Response) return key;
+  const buildingId = c.req.param("id");
+  if (!isValidId(buildingId)) return c.json({ error: "id de servidor no válido" }, 400);
+  const store = adminRepo(c.env);
+  if ((await store.buildingName(c.env.WORLD_ID, buildingId)) === null) return c.json({ error: `No existe el servidor ${buildingId}` }, 404);
+  const parsed = parseServerSettings(await readJson(c));
+  if (!parsed.ok) return badRequest(c, parsed);
+  await writeAudit(c.env, {
+    buildingId,
+    sessionId: null,
+    actor: actorOf(c),
+    kind: "settings.update",
+    mode: null,
+    detail: `autoUpdate=${parsed.value.autoUpdate} autoUpdateHour=${parsed.value.autoUpdateHour}`,
+  });
+  await store.upsertSettings(buildingId, parsed.value);
+  try {
+    await room(c.env).settingsChanged(buildingId, parsed.value);
+  } catch (error) {
+    // Guardados: el connector los recibirá al reconectar.
+    console.error(JSON.stringify({ level: "error", msg: "api: no se pudieron enviar los ajustes al connector", error: String(error) }));
+  }
+  return c.json(parsed.value);
+});
+
+app.get("/api/notifications", async (c) => {
+  const query = parseNotificationsQuery(c.req.query("unread"), c.req.query("limit"));
+  if (!query.ok) return badRequest(c, query);
+  const store = adminRepo(c.env);
+  await store.expireStale(c.env.WORLD_ID, Date.now());
+  return c.json(await store.listNotifications(c.env.WORLD_ID, query.value));
+});
+
+app.post("/api/notifications/read", async (c) => {
+  const parsed = parseNotificationsRead(await readJson(c));
+  if (!parsed.ok) return badRequest(c, parsed);
+  const store = adminRepo(c.env);
+  await store.markRead(c.env.WORLD_ID, parsed.value.ids, parsed.value.all, new Date().toISOString());
+  return c.json(await store.listNotifications(c.env.WORLD_ID, { unreadOnly: false, limit: 50 }));
 });
 
 /** Registro de auditoría descifrado, más reciente primero. */

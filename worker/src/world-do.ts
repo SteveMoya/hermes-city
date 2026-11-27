@@ -16,6 +16,11 @@
 //   enviarse; si la auditoría falla, la entrada no se reenvía (T10, B2).
 // - El tipo de cada socket lo fija el Worker con X-AC-Route (ws-route.ts): este objeto nunca
 //   lo deduce de la URL (T10, B1).
+// Fase 5 (administración): el connector reporta capacidades (hello), estado medido (state) y el
+//   resultado de las acciones (action.result); el Worker le envía action y settings. Todo se guarda
+//   en D1 (admin-db.ts), genera notificaciones (admin-rules.ts) y NUNCA entra en el mundo, en
+//   /api/public/world ni en /ws/public. Una acción sin respuesta pasado su plazo se marca `timeout`
+//   en cada alarma (cada ≤ 30 s) y de forma perezosa al leerla por REST.
 import { DurableObject } from "cloudflare:workers";
 import {
   READONLY_COMMANDS,
@@ -28,6 +33,19 @@ import {
   type WorldSnapshot,
 } from "../../src/lib/protocol";
 import type { Agent, Building, BuildingMetrics, ConnectorStatus, ServerState, World } from "../../src/lib/types";
+import type { ServerAction, ActionArgs, ServerSettings } from "../../src/lib/admin-protocol";
+import { D1AdminRepository } from "./admin-db";
+import {
+  APPLIED_DEDUPE_MS,
+  failureNotification,
+  OFFLINE_NOTIFICATION,
+  ONLINE_NOTIFICATION,
+  securityNotifications,
+  shouldNotifyOffline,
+  successNotification,
+  updatesNotifications,
+  type NotificationBody,
+} from "./admin-rules";
 import { sealAuditRecord, type AuditInput } from "./audit";
 import { D1ConnectorRepository } from "./connector-db";
 import { metricsEventBody, parseConnectorMessage, type ConnectorInbound, type ConnectorOutbound, type HermesSnapshot } from "./connector-protocol";
@@ -163,6 +181,9 @@ export class WorldRoom extends DurableObject<Env> {
   private flushing: Promise<void> | null = null;
   private nextRulesAt = 0;
   private readonly connectors: D1ConnectorRepository;
+  private readonly admin: D1AdminRepository;
+  /** Servidores de los que ya se avisó «sin conexión» (evita una consulta a D1 por alarma). */
+  private readonly offlineNotified = new Set<string>();
   /** Última instantánea de Hermes pendiente por servidor (se procesan en serie, la más nueva gana). */
   private readonly hermesLatest = new Map<string, HermesSnapshot>();
   private hermesDraining: Promise<void> | null = null;
@@ -181,6 +202,7 @@ export class WorldRoom extends DurableObject<Env> {
     super(ctx, env);
     this.repo = new D1WorldRepository(env.DB);
     this.connectors = new D1ConnectorRepository(env.DB);
+    this.admin = new D1AdminRepository(env.DB);
     void ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(
         `CREATE TABLE IF NOT EXISTS pending (
@@ -513,6 +535,13 @@ export class WorldRoom extends DurableObject<Env> {
         console.error(JSON.stringify({ level: "error", msg: "world-room: fallo al revisar connectors/terminales", error: String(error) }));
       }
     }
+    if (world) {
+      try {
+        await this.maintainAdmin(now);
+      } catch (error) {
+        console.error(JSON.stringify({ level: "error", msg: "world-room: fallo al mantener la administración", error: String(error) }));
+      }
+    }
     let socketDeadline: number | null = null;
     try {
       socketDeadline = await this.maintainSockets(now);
@@ -801,6 +830,7 @@ export class WorldRoom extends DurableObject<Env> {
   private async setConnectorStatus(building: Building, status: Exclude<ConnectorStatus, "revoked">, heartbeatAt: string | null): Promise<void> {
     const info = building.connector;
     if (!info || info.status === "revoked") return;
+    const wasOnline = info.status === "online";
     info.status = status;
     if (heartbeatAt) info.lastHeartbeatAt = heartbeatAt;
     try {
@@ -809,6 +839,7 @@ export class WorldRoom extends DurableObject<Env> {
       console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudo guardar el estado del connector", error: String(error) }));
     }
     this.broadcastConnector(building);
+    if (status === "online" && !wasOnline) await this.noteConnectorOnline(building.id);
     if (status === "online" && info.lastHeartbeatAt) {
       await this.ensureAlarmBy(Date.parse(info.lastHeartbeatAt) + CONNECTOR_HEARTBEAT_TIMEOUT_MS + 1_000);
     }
@@ -848,8 +879,15 @@ export class WorldRoom extends DurableObject<Env> {
           console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudo guardar el hello", error: String(error) }));
         }
         await this.setConnectorStatus(building, "online", nowIso);
+        await this.onAdminHello(ws, building.id, message, nowIso);
         return;
       }
+      case "state":
+        await this.onAdminState(building.id, message, nowIso);
+        return;
+      case "action.result":
+        await this.onActionResult(att, building.id, message, nowIso);
+        return;
       case "heartbeat": {
         if (message.metrics) {
           // Misma validación que /api/ingest/metrics: measuredAt obligatorio y no futuro.
@@ -903,6 +941,143 @@ export class WorldRoom extends DurableObject<Env> {
         await this.closeTerminal(ws, att, "duración máxima (60 min)", null, { notifyConnector: true, sendExit: true });
       }
     }
+  }
+
+
+  // --- Administración de servidores (Fase 5) ---
+
+  /** Guarda notificaciones sin que un fallo de D1 rompa el flujo del connector. */
+  private async notify(buildingId: string, notes: readonly NotificationBody[], at: string): Promise<void> {
+    for (const note of notes) {
+      try {
+        await this.admin.insertNotification({ ...note, buildingId, at });
+      } catch (error) {
+        console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudo guardar una notificación", error: String(error) }));
+      }
+    }
+  }
+
+  /** `hello`: capacidades declaradas por el connector y envío inmediato de los ajustes guardados. */
+  private async onAdminHello(ws: WebSocket, buildingId: string, hello: Extract<ConnectorInbound, { type: "hello" }>, at: string): Promise<void> {
+    try {
+      await this.admin.upsertCapabilities(buildingId, { allowActions: hello.allowActions, packageManager: hello.packageManager, clamav: hello.clamav }, at);
+      const settings = await this.admin.getSettings(buildingId);
+      this.sendToConnector(ws, { type: "settings", autoUpdate: settings.autoUpdate, autoUpdateHour: settings.autoUpdateHour });
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudieron guardar las capacidades del connector", error: String(error) }));
+    }
+  }
+
+  /** `state`: guarda el último estado por tipo y genera las notificaciones que correspondan. */
+  private async onAdminState(buildingId: string, message: Extract<ConnectorInbound, { type: "state" }>, at: string): Promise<void> {
+    try {
+      if (message.kind === "updates") {
+        const prev = await this.admin.getState(buildingId, "updates");
+        if (prev && Date.parse(prev.measuredAt) > Date.parse(message.data.measuredAt)) return; // llegó desordenado
+        await this.admin.upsertState(buildingId, "updates", message.data, message.data.measuredAt);
+        const recentlyApplied = await this.admin.hasRecentNotification(buildingId, "updates.applied", new Date(Date.parse(at) - APPLIED_DEDUPE_MS).toISOString());
+        await this.notify(buildingId, updatesNotifications(prev, message.data, recentlyApplied), at);
+      } else if (message.kind === "security") {
+        const prev = await this.admin.getState(buildingId, "security");
+        if (prev && Date.parse(prev.measuredAt) > Date.parse(message.data.measuredAt)) return;
+        await this.admin.upsertState(buildingId, "security", message.data, message.data.measuredAt);
+        await this.notify(buildingId, securityNotifications(prev, message.data), at);
+      } else {
+        const prev = await this.admin.getState(buildingId, "processes");
+        if (prev && Date.parse(prev.measuredAt) > Date.parse(message.data.measuredAt)) return;
+        await this.admin.upsertState(buildingId, "processes", message.data, message.data.measuredAt);
+      }
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudo guardar el estado del servidor", error: String(error) }));
+    }
+  }
+
+  /** `action.result`: cierra la acción (solo si es de ESTE servidor y sigue viva), audita y notifica. */
+  private async onActionResult(
+    att: ConnectorAttachment,
+    buildingId: string,
+    message: Extract<ConnectorInbound, { type: "action.result" }>,
+    at: string,
+  ): Promise<void> {
+    try {
+      const summary = message.summary === "" ? null : message.summary;
+      const closed = await this.admin.finishAction(buildingId, message.actionId, message.status, summary, at);
+      if (!closed) return; // desconocida, de otro servidor o ya cerrada (resultado repetido o tardío)
+      try {
+        await this.audit({
+          buildingId,
+          sessionId: null,
+          actor: `connector:${att.connectorId}`,
+          kind: "action.result",
+          mode: null,
+          detail: `accion=${closed.action} id=${closed.id} estado=${closed.status}${summary === null ? "" : ` resumen=${summary}`}`,
+        });
+      } catch (error) {
+        // El resultado ya está guardado: perderlo por un fallo de auditoría sería peor.
+        console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudo auditar el resultado de la acción", error: String(error) }));
+      }
+      const failure = failureNotification(closed.action, closed.status, summary);
+      if (failure) {
+        await this.notify(buildingId, [failure], at);
+        return;
+      }
+      const success = successNotification(closed.action, closed.status, summary);
+      if (success && !(await this.admin.hasRecentNotification(buildingId, success.kind, new Date(Date.parse(at) - APPLIED_DEDUPE_MS).toISOString()))) {
+        await this.notify(buildingId, [success], at);
+      }
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudo procesar el resultado de la acción", error: String(error) }));
+    }
+  }
+
+  /** El connector vuelve: solo se avisa «en línea» si antes se había avisado «sin conexión» (histéresis). */
+  private async noteConnectorOnline(buildingId: string): Promise<void> {
+    try {
+      if ((await this.admin.lastConnectivityNotice(buildingId)) === "server.offline") {
+        await this.notify(buildingId, [ONLINE_NOTIFICATION], new Date().toISOString());
+      }
+      this.offlineNotified.delete(buildingId);
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudo avisar de la reconexión", error: String(error) }));
+    }
+  }
+
+  /** Alarma: cierra por timeout las acciones vencidas y avisa de servidores offline ≥ 2 min. */
+  private async maintainAdmin(now: number): Promise<void> {
+    await this.admin.expireStale(this.env.WORLD_ID, now);
+    for (const building of this.world?.buildings ?? []) {
+      const info = building.connector;
+      if (info?.status !== "offline" || this.offlineNotified.has(building.id)) continue;
+      if (!shouldNotifyOffline(info.lastHeartbeatAt ?? null, now, null)) continue;
+      const last = await this.admin.lastConnectivityNotice(building.id);
+      if (last === "server.offline") {
+        this.offlineNotified.add(building.id);
+        continue;
+      }
+      if (shouldNotifyOffline(info.lastHeartbeatAt ?? null, now, last)) {
+        await this.notify(building.id, [OFFLINE_NOTIFICATION], new Date(now).toISOString());
+        this.offlineNotified.add(building.id);
+      }
+    }
+  }
+
+  /** RPC: entrega una acción ya registrada y auditada al connector. false = no se pudo (sin socket o sin --allow-actions). */
+  async dispatchAction(buildingId: string, actionId: string, action: ServerAction, args: ActionArgs | null): Promise<boolean> {
+    const world = await this.ensureLoaded();
+    const building = world?.buildings.find((b) => b.id === buildingId);
+    if (!building?.connector || building.connector.status !== "online") return false;
+    const socket = this.connectorSocket(buildingId);
+    if (!socket) return false;
+    if (!(await this.admin.getCapabilities(buildingId)).allowActions) return false;
+    this.sendToConnector(socket, { type: "action", actionId, action, args });
+    await this.admin.markRunning(actionId);
+    return true;
+  }
+
+  /** RPC: los ajustes cambiaron; si el connector está conectado se le envían ya (si no, al reconectar). */
+  async settingsChanged(buildingId: string, settings: ServerSettings): Promise<void> {
+    const socket = this.connectorSocket(buildingId);
+    if (socket) this.sendToConnector(socket, { type: "settings", autoUpdate: settings.autoUpdate, autoUpdateHour: settings.autoUpdateHour });
   }
 
   // --- Agentes de Hermes ---
@@ -1134,7 +1309,7 @@ export class WorldRoom extends DurableObject<Env> {
   /** Mensajes del connector para una sesión: solo a terminales del MISMO servidor. */
   private async relayToTerminal(
     connector: ConnectorAttachment,
-    message: Exclude<ConnectorInbound, { type: "hello" | "heartbeat" | "agents" }>,
+    message: Exclude<ConnectorInbound, { type: "hello" | "heartbeat" | "agents" | "state" | "action.result" }>,
   ): Promise<void> {
     if (message.sessionId === null) return;
     const ws = this.ctx.getWebSockets(terminalSessionTag(message.sessionId))[0];

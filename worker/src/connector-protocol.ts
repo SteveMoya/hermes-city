@@ -8,7 +8,9 @@
 // El Worker cierra con 4001 al revocar (el connector reintenta, recibe 401 y se detiene).
 //
 // Connector → Worker:
-//   hello       {version, hostname, os, arch, allowPty}
+//   hello       {version, hostname, os, arch, allowPty, allowActions?, packageManager?, clamav?}
+//   state       {kind: "updates"|"security"|"processes", data}  (Fase 5; forma en src/lib/admin-protocol.ts)
+//   action.result {actionId, status: ok|failed|rejected, summary}
 //   heartbeat   {metrics: {cpu, ram, disk, load, uptimeSec, measuredAt} | null, hermes?}   cada 15 s
 //   agents      {hermes}                                                  al cambiar (sondeo 4 s)
 //   exec.output {sessionId, b64} · exec.exit {sessionId, code, reason}
@@ -17,11 +19,25 @@
 // Worker → connector:
 //   exec {sessionId, command ∈ READONLY_COMMANDS} · pty.open {sessionId, cols, rows}
 //   pty.data {sessionId, b64} · pty.resize {sessionId, cols, rows} · session.close {sessionId}
+//   action {actionId, action, args} · settings {autoUpdate, autoUpdateHour}      (Fase 5)
 //
 // HermesSnapshot: {available, gatewayRunning, codeVersion, agents: HermesAgentReport[]}.
 // Módulo PURO: validación de todo lo que llega del connector (nunca se confía en su forma).
 import { AGENT_STATES, type AgentState } from "../../src/lib/types";
 import type { ReadonlyCommand } from "../../src/lib/protocol";
+import type {
+  ConnectorActionMessage,
+  HelloActionsFields,
+  InfectedFile,
+  PackageManager,
+  PendingUpdate,
+  ProcessInfo,
+  ProcessesState,
+  ScanResult,
+  SecurityState,
+  UpdatesState,
+  WorkerActionMessage,
+} from "../../src/lib/admin-protocol";
 import { redactKnownSecrets, redactSecrets, stripInvisible } from "./text-safety";
 import { validIsoTimestamp } from "./validation";
 
@@ -57,7 +73,7 @@ export interface HermesSnapshot {
 }
 
 export type ConnectorInbound =
-  | { type: "hello"; version: string; hostname: string; os: string; arch: string; allowPty: boolean }
+  | ({ type: "hello"; version: string; hostname: string; os: string; arch: string; allowPty: boolean } & HelloActionsFields)
   | { type: "heartbeat"; metrics: ConnectorMetrics | null; hermes: HermesSnapshot | null }
   | { type: "agents"; hermes: HermesSnapshot }
   | { type: "exec.output"; sessionId: string; b64: string }
@@ -65,9 +81,11 @@ export type ConnectorInbound =
   | { type: "pty.opened"; sessionId: string }
   | { type: "pty.data"; sessionId: string; b64: string }
   | { type: "pty.exit"; sessionId: string; code: number | null; reason: string }
-  | { type: "error"; sessionId: string | null; message: string };
+  | { type: "error"; sessionId: string | null; message: string }
+  | ConnectorActionMessage;
 
 export type ConnectorOutbound =
+  | WorkerActionMessage
   | { type: "exec"; sessionId: string; command: ReadonlyCommand }
   | { type: "pty.open"; sessionId: string; cols: number; rows: number }
   | { type: "pty.data"; sessionId: string; b64: string }
@@ -77,6 +95,14 @@ export type ConnectorOutbound =
 /** Mensajes del connector más largos que esto se descartan. */
 export const MAX_CONNECTOR_MESSAGE = 1024 * 1024;
 export const MAX_HERMES_AGENTS = 40;
+/** Límites del estado de administración (Fase 5): listas y cadenas se recortan, lo demás se rechaza. */
+export const MAX_PENDING_UPDATES = 500;
+export const MAX_INFECTED_FILES = 100;
+export const MAX_SCAN_PATHS = 20;
+export const MAX_PROCESSES = 100;
+export const MAX_COUNT = 1_000_000;
+const PACKAGE_MANAGERS: readonly PackageManager[] = ["apt", "dnf", "pacman"];
+export const ACTION_RESULT_STATUSES = ["ok", "failed", "rejected"] as const;
 
 type Obj = Record<string, unknown>;
 
@@ -183,6 +209,137 @@ export function parseHermesSnapshot(value: unknown, now: number): HermesSnapshot
   };
 }
 
+
+// --- Fase 5: estado de administración y resultado de acciones ---
+
+function packageManager(value: unknown): PackageManager | null {
+  return typeof value === "string" && (PACKAGE_MANAGERS as readonly string[]).includes(value) ? (value as PackageManager) : null;
+}
+
+function nonNegInt(value: unknown, max: number): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= max ? value : null;
+}
+
+/** Marca de tiempo ISO válida y no futura (si no, se rechaza todo el estado: nunca se inventa una hora). */
+function measuredAt(value: unknown, now: number): string | null {
+  return validIsoTimestamp(value, now) ? new Date(Date.parse(value)).toISOString() : null;
+}
+
+/** Texto de administración: sin controles, sin secretos (se redacta ANTES de cortar), cortado a `max`. */
+function adminText(value: unknown, max: number): string {
+  return publicText(value, max, redactSecrets);
+}
+
+function parseUpdatesState(data: Obj, now: number): UpdatesState | null {
+  const manager = packageManager(data["manager"]);
+  const count = nonNegInt(data["count"], MAX_COUNT);
+  const at = measuredAt(data["measuredAt"], now);
+  const securityRaw = data["securityCount"];
+  const securityCount = securityRaw === null || securityRaw === undefined ? null : nonNegInt(securityRaw, MAX_COUNT);
+  if (manager === null || count === null || at === null || typeof data["rebootRequired"] !== "boolean") return null;
+  if (securityRaw !== null && securityRaw !== undefined && securityCount === null) return null;
+  if (!Array.isArray(data["pending"])) return null;
+  const pending: PendingUpdate[] = [];
+  for (const raw of data["pending"]) {
+    if (!isObject(raw)) return null;
+    const name = adminText(raw["name"], 128);
+    const to = adminText(raw["to"], 64);
+    const fromRaw = raw["from"];
+    if (name === "" || to === "" || (fromRaw !== null && fromRaw !== undefined && typeof fromRaw !== "string")) return null;
+    if (pending.length < MAX_PENDING_UPDATES) pending.push({ name, from: typeof fromRaw === "string" && fromRaw !== "" ? adminText(fromRaw, 64) : null, to });
+  }
+  return { manager, pending, count, securityCount, rebootRequired: data["rebootRequired"], measuredAt: at };
+}
+
+function parseScanResult(value: unknown, now: number): ScanResult | null {
+  if (!isObject(value)) return null;
+  const startedAt = measuredAt(value["startedAt"], now);
+  const finishedAt = measuredAt(value["finishedAt"], now);
+  const scannedFiles = nonNegInt(value["scannedFiles"], 1e12);
+  if (startedAt === null || finishedAt === null || scannedFiles === null) return null;
+  if (!Array.isArray(value["infected"]) || !Array.isArray(value["paths"])) return null;
+  const infected: InfectedFile[] = [];
+  for (const raw of value["infected"]) {
+    if (!isObject(raw)) return null;
+    const path = adminText(raw["path"], 500);
+    const signature = adminText(raw["signature"], 128);
+    if (path === "" || signature === "") return null;
+    if (infected.length < MAX_INFECTED_FILES) infected.push({ path, signature });
+  }
+  const paths: string[] = [];
+  for (const raw of value["paths"]) {
+    if (typeof raw !== "string") return null;
+    const path = adminText(raw, 500);
+    if (path !== "" && paths.length < MAX_SCAN_PATHS) paths.push(path);
+  }
+  return { startedAt, finishedAt, scannedFiles, infected, paths };
+}
+
+function parseSecurityState(data: Obj, now: number): SecurityState | null {
+  const at = measuredAt(data["measuredAt"], now);
+  if (data["engine"] !== "clamav" || typeof data["available"] !== "boolean" || at === null) return null;
+  const raw = data["lastScan"];
+  let lastScan: ScanResult | null = null;
+  if (raw !== null && raw !== undefined) {
+    lastScan = parseScanResult(raw, now);
+    if (lastScan === null) return null;
+  }
+  return { engine: "clamav", available: data["available"], lastScan, measuredAt: at };
+}
+
+function parseProcess(raw: unknown): ProcessInfo | null {
+  if (!isObject(raw)) return null;
+  const pid = raw["pid"];
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0 || pid > 2 ** 32) return null;
+  const name = adminText(raw["name"], 64);
+  const memBytes = nonNegInt(raw["memBytes"], Number.MAX_SAFE_INTEGER);
+  const cpuRaw = raw["cpuPercent"];
+  const cpuPercent = cpuRaw === null || cpuRaw === undefined ? null : finite(cpuRaw, 0, 100_000);
+  if (name === "" || memBytes === null || (cpuRaw !== null && cpuRaw !== undefined && cpuPercent === null)) return null;
+  return { pid, name, user: adminText(raw["user"], 64), cpuPercent, memBytes, cmd: adminText(raw["cmd"], 200) };
+}
+
+function parseProcessesState(data: Obj, now: number): ProcessesState | null {
+  const at = measuredAt(data["measuredAt"], now);
+  if (at === null || !Array.isArray(data["processes"])) return null;
+  const processes: ProcessInfo[] = [];
+  for (const raw of data["processes"]) {
+    // Un proceso malformado se descarta (los procesos cambian de un instante a otro); el estado sigue.
+    const proc = parseProcess(raw);
+    if (proc !== null && processes.length < MAX_PROCESSES) processes.push(proc);
+  }
+  return { processes, measuredAt: at };
+}
+
+function parseState(data: Obj, now: number): ConnectorActionMessage | null {
+  const body = data["data"];
+  if (!isObject(body)) return null;
+  switch (data["kind"]) {
+    case "updates": {
+      const parsed = parseUpdatesState(body, now);
+      return parsed ? { type: "state", kind: "updates", data: parsed } : null;
+    }
+    case "security": {
+      const parsed = parseSecurityState(body, now);
+      return parsed ? { type: "state", kind: "security", data: parsed } : null;
+    }
+    case "processes": {
+      const parsed = parseProcessesState(body, now);
+      return parsed ? { type: "state", kind: "processes", data: parsed } : null;
+    }
+    default:
+      return null;
+  }
+}
+
+function parseActionResult(data: Obj): ConnectorActionMessage | null {
+  const actionId = data["actionId"];
+  const status = data["status"];
+  if (typeof actionId !== "string" || !SESSION_ID.test(actionId)) return null;
+  if (typeof status !== "string" || !(ACTION_RESULT_STATUSES as readonly string[]).includes(status)) return null;
+  return { type: "action.result", actionId, status: status as (typeof ACTION_RESULT_STATUSES)[number], summary: adminText(data["summary"], 300) };
+}
+
 /** Valida un mensaje del connector; null si no tiene forma conocida. */
 export function parseConnectorMessage(raw: string, now: number): ConnectorInbound | null {
   if (raw.length > MAX_CONNECTOR_MESSAGE) return null;
@@ -203,7 +360,15 @@ export function parseConnectorMessage(raw: string, now: number): ConnectorInboun
         os: cleanText(data["os"], 64),
         arch: cleanText(data["arch"], 32),
         allowPty: data["allowPty"] === true,
+        // Fase 5: un connector antiguo no declara nada → todo desactivado. Solo `true` estricto cuenta.
+        allowActions: data["allowActions"] === true,
+        packageManager: packageManager(data["packageManager"]),
+        clamav: data["clamav"] === true,
       };
+    case "state":
+      return parseState(data, now);
+    case "action.result":
+      return parseActionResult(data);
     case "heartbeat": {
       const hermes = data["hermes"] === undefined || data["hermes"] === null ? null : parseHermesSnapshot(data["hermes"], now);
       return { type: "heartbeat", metrics: parseMetrics(data["metrics"]), hermes };

@@ -1,5 +1,14 @@
 // Validación manual de cuerpos JSON (sin dependencias). Todo entra como `unknown` y se
 // estrecha campo a campo; los errores se devuelven en español para la API.
+import {
+  CONFIRMED_ACTIONS,
+  PROCESS_SIGNALS,
+  SERVER_ACTIONS,
+  type ActionArgs,
+  type ProcessSignal,
+  type ServerAction,
+  type ServerSettings,
+} from "../../src/lib/admin-protocol";
 import type { AgentStateEvent, ConnectorTokenRequest, MetricsEvent, TerminalToggleRequest } from "../../src/lib/protocol";
 import {
   AGENT_STATES,
@@ -440,4 +449,116 @@ export function parseAgentStateEvent(body: unknown, now: number): Result<Normali
   if (task.value !== undefined) event.task = task.value;
   if (tokens.value !== undefined) event.tokensToday = tokens.value;
   return ok(event);
+}
+
+// --- Fase 5: acciones de administración, ajustes y notificaciones ---
+
+/** Pid máximo que acepta Linux (PID_MAX_LIMIT en 64 bits: 4 194 304). */
+export const MAX_PID = 4_194_304;
+export const MAX_SCAN_PATHS_REQUEST = 20;
+const MAX_SCAN_PATH_LENGTH = 512;
+
+export type ActionRequest = { action: ServerAction; args: ActionArgs | null };
+export type ActionParse = { ok: true; value: ActionRequest } | { ok: false; status: 400 | 422; error: string };
+
+const deny = (status: 400 | 422, error: string): ActionParse => ({ ok: false, status, error });
+
+/** Ruta absoluta, sin NUL ni controles, sin segmentos `..` y de longitud acotada. */
+function validScanPath(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_SCAN_PATH_LENGTH) return false;
+  if (!value.startsWith("/") || /[\u0000-\u001f\u007f]/.test(value) || stripInvisible(value) !== value) return false;
+  return !value.split("/").includes("..");
+}
+
+/**
+ * POST /api/buildings/:id/actions {action, args?, confirm?}. 400 = forma del cuerpo o acción desconocida;
+ * 422 = argumentos inválidos o `confirm` distinto del nombre del servidor (comparación EXACTA, sin
+ * recortar ni normalizar) en las acciones de CONFIRMED_ACTIONS.
+ */
+export function parseActionRequest(body: unknown, buildingName: string): ActionParse {
+  if (!isObject(body)) return deny(400, "El cuerpo debe ser un objeto JSON");
+  const action = body["action"];
+  if (typeof action !== "string" || !(SERVER_ACTIONS as readonly string[]).includes(action)) {
+    return deny(400, `action debe ser una de: ${SERVER_ACTIONS.join(", ")}`);
+  }
+  const kind = action as ServerAction;
+  const rawArgs = body["args"];
+  const argsObject = rawArgs === undefined || rawArgs === null ? null : rawArgs;
+  if (argsObject !== null && !isObject(argsObject)) return deny(422, "args debe ser un objeto");
+  const keys = argsObject === null ? [] : Object.keys(argsObject);
+
+  let args: ActionArgs | null = null;
+  if (kind === "proc.signal") {
+    if (argsObject === null || keys.some((k) => k !== "pid" && k !== "signal")) return deny(422, "proc.signal exige args {pid, signal}");
+    const pid = argsObject["pid"];
+    const signal = argsObject["signal"];
+    if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1 || pid > MAX_PID) return deny(422, `pid debe ser un entero entre 2 y ${MAX_PID}`);
+    if (typeof signal !== "string" || !(PROCESS_SIGNALS as readonly string[]).includes(signal)) return deny(422, `signal debe ser una de: ${PROCESS_SIGNALS.join(", ")}`);
+    args = { pid, signal: signal as ProcessSignal };
+  } else if (kind === "av.scan") {
+    if (keys.some((k) => k !== "paths")) return deny(422, "av.scan solo admite args {paths}");
+    const paths = argsObject?.["paths"];
+    if (paths !== undefined) {
+      if (!Array.isArray(paths) || paths.length === 0 || paths.length > MAX_SCAN_PATHS_REQUEST) return deny(422, `paths debe ser una lista de 1 a ${MAX_SCAN_PATHS_REQUEST} rutas`);
+      if (!paths.every(validScanPath)) return deny(422, "Cada ruta debe ser absoluta, sin «..» ni caracteres de control");
+      args = { paths: [...paths] };
+    }
+  } else if (keys.length > 0) {
+    return deny(422, `${kind} no admite argumentos`);
+  }
+
+  if ((CONFIRMED_ACTIONS as readonly string[]).includes(kind)) {
+    const confirm = body["confirm"];
+    if (typeof confirm !== "string" || confirm !== buildingName) return deny(422, "Escribe el nombre del servidor para confirmar la acción");
+  }
+  return { ok: true, value: { action: kind, args } };
+}
+
+/** PUT /api/buildings/:id/settings {autoUpdate, autoUpdateHour}: ambos obligatorios y sin campos extra. */
+export function parseServerSettings(body: unknown): Result<ServerSettings> {
+  if (!isObject(body)) return fail("El cuerpo debe ser un objeto JSON");
+  const extra = Object.keys(body).find((k) => k !== "autoUpdate" && k !== "autoUpdateHour");
+  if (extra !== undefined) return fail(`Campo no admitido: ${extra}`);
+  const autoUpdate = body["autoUpdate"];
+  const hour = body["autoUpdateHour"];
+  if (typeof autoUpdate !== "boolean") return fail("autoUpdate es obligatorio y debe ser true o false");
+  if (typeof hour !== "number" || !Number.isInteger(hour) || hour < 0 || hour > 23) return fail("autoUpdateHour es obligatorio y debe ser un entero entre 0 y 23");
+  return ok({ autoUpdate, autoUpdateHour: hour });
+}
+
+export const NOTIFICATIONS_DEFAULT_LIMIT = 50;
+export const NOTIFICATIONS_MAX_LIMIT = 200;
+export const NOTIFICATIONS_MAX_IDS = 200;
+const NOTIFICATION_ID = /^[A-Za-z0-9-]{1,64}$/;
+
+/** GET /api/notifications?unread=1&limit=50. */
+export function parseNotificationsQuery(unread: string | undefined, limit: string | undefined): Result<{ unreadOnly: boolean; limit: number }> {
+  let n = NOTIFICATIONS_DEFAULT_LIMIT;
+  if (limit !== undefined && limit !== "") {
+    if (!/^\d{1,4}$/.test(limit) || Number(limit) < 1 || Number(limit) > NOTIFICATIONS_MAX_LIMIT) {
+      return fail(`limit debe ser un entero entre 1 y ${NOTIFICATIONS_MAX_LIMIT}`);
+    }
+    n = Number(limit);
+  }
+  return ok({ unreadOnly: unread === "1" || unread === "true", limit: n });
+}
+
+/** POST /api/notifications/read {ids?: string[], all?: boolean}: una de las dos. */
+export function parseNotificationsRead(body: unknown): Result<{ ids: string[]; all: boolean }> {
+  if (!isObject(body)) return fail("El cuerpo debe ser un objeto JSON");
+  const all = body["all"];
+  const ids = body["ids"];
+  if (all !== undefined && typeof all !== "boolean") return fail("all debe ser true o false");
+  if (ids !== undefined) {
+    if (!Array.isArray(ids) || ids.length > NOTIFICATIONS_MAX_IDS || !ids.every((i): i is string => typeof i === "string" && NOTIFICATION_ID.test(i))) {
+      return fail(`ids debe ser una lista de hasta ${NOTIFICATIONS_MAX_IDS} identificadores`);
+    }
+  }
+  if (all !== true && (ids === undefined || ids.length === 0)) return fail("Indica ids o all: true");
+  return ok({ ids: ids ?? [], all: all === true });
+}
+
+/** Id de acción o de notificación en una ruta (el de acción nace de crypto.randomUUID()). */
+export function isValidActionId(value: unknown): value is string {
+  return typeof value === "string" && NOTIFICATION_ID.test(value);
 }

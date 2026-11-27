@@ -1,0 +1,581 @@
+// T22-B/T24-B: el WorldRoom REAL (D1 sobre SQLite real) recibe los mensajes nuevos del connector
+// (hello ampliado, state, action.result), despacha acciones y ajustes, genera notificaciones y
+// mantiene la privacidad pública. Patrón de worker-public-sockets.test.ts.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ServerAction } from "../../src/lib/admin-protocol";
+import type { Env } from "../../worker/src/env";
+import { projectPublicWorld } from "../../worker/src/public-world";
+import { D1WorldRepository } from "../../worker/src/db";
+import { ADMIN, createTestD1, openSqlite, type SqliteDb } from "./auth-d1.test";
+
+class WsResponse extends Response {
+  private readonly forcedStatus: number;
+  constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: WebSocket | null }) {
+    const status = init?.status ?? 200;
+    super(status === 101 ? null : body, status === 101 ? { ...init, status: 200 } : init);
+    this.forcedStatus = status;
+    Object.defineProperty(this, "webSocket", { value: init?.webSocket ?? null });
+  }
+  override get status(): number {
+    return this.forcedStatus;
+  }
+}
+vi.stubGlobal("Response", WsResponse);
+
+interface FakeSocket {
+  sent: string[];
+  closed: { code: number; reason: string } | null;
+  attachment: unknown;
+  tags: string[];
+  readyState: number;
+  send(data: string): void;
+  close(code: number, reason: string): void;
+  serializeAttachment(value: unknown): void;
+  deserializeAttachment(): unknown;
+}
+
+function fakeSocket(): FakeSocket {
+  const socket: FakeSocket = {
+    sent: [],
+    closed: null,
+    attachment: null,
+    tags: [],
+    readyState: 1,
+    send: (data) => {
+      if (socket.closed) throw new Error("cerrado");
+      socket.sent.push(data);
+    },
+    close: (code, reason) => {
+      socket.closed = { code, reason };
+      socket.readyState = 3;
+    },
+    serializeAttachment: (value) => {
+      socket.attachment = structuredClone(value);
+    },
+    deserializeAttachment: () => structuredClone(socket.attachment),
+  };
+  return socket;
+}
+
+class FakePair {
+  0 = fakeSocket();
+  1 = fakeSocket();
+}
+vi.stubGlobal("WebSocketPair", FakePair);
+
+interface Room {
+  fetch(request: Request): Promise<Response>;
+  webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void>;
+  webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void>;
+  alarm(): Promise<void>;
+  dispatchAction(buildingId: string, actionId: string, action: ServerAction, args: unknown): Promise<boolean>;
+  settingsChanged(buildingId: string, settings: { autoUpdate: boolean; autoUpdateHour: number }): Promise<void>;
+  getPublicWorld(): Promise<unknown>;
+  getSnapshot(): Promise<unknown>;
+}
+
+interface Rig {
+  room: Room;
+  sockets: FakeSocket[];
+  sql: SqliteDb;
+  env: Env;
+  d1: ReturnType<typeof createTestD1>;
+}
+
+async function rig(): Promise<Rig> {
+  const d1 = createTestD1();
+  const storage = openSqlite();
+  const sockets: FakeSocket[] = [];
+  let alarm: number | null = null;
+  const ctx = {
+    storage: {
+      sql: {
+        exec: (sqlText: string, ...params: unknown[]) => {
+          const statement = storage.prepare(sqlText);
+          if (/^\s*SELECT/i.test(sqlText)) return { toArray: () => statement.all(...params) };
+          statement.run(...params);
+          return { toArray: () => [] };
+        },
+      },
+      getAlarm: async () => alarm,
+      setAlarm: async (at: number) => {
+        alarm = at;
+      },
+    },
+    blockConcurrencyWhile: async (fn: () => Promise<void>) => fn(),
+    acceptWebSocket: (ws: FakeSocket, tags: string[] = []) => {
+      ws.tags = tags;
+      sockets.push(ws);
+    },
+    getWebSockets: (tag?: string) => sockets.filter((s) => s.readyState === 1 && (tag === undefined || s.tags.includes(tag))),
+  };
+  const env = { DB: d1.db, WORLD_ID: "demo", ACCESS_TEAM_DOMAIN: "", ACCESS_AUD: "", ...ADMIN } as unknown as Env;
+  const { WorldRoom } = await import("../../worker/src/world-do");
+  const room = new (WorldRoom as unknown as new (c: unknown, e: Env) => Room)(ctx, env);
+  return { room, sockets, sql: d1.sql, env, d1 };
+}
+
+const BUILDING = "dokploy-01";
+const OTHER = "hermes-local";
+const UPGRADE = { Upgrade: "websocket", Connection: "Upgrade" };
+const T0 = "2026-11-27T12:00:00.000Z";
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(new Date(T0));
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const all = (r: Rig, text: string, ...params: Array<string | number>) => r.sql.prepare(text).all(...params);
+
+function addConnector(r: Rig, building = BUILDING, id = `c-${building}`): string {
+  r.sql.prepare("INSERT INTO connectors (id, building_id, token_hash, status, created_at) VALUES (?, ?, 'h', 'pending', '2026-11-27T10:00:00.000Z')").run(id, building);
+  return id;
+}
+
+async function connect(r: Rig, building = BUILDING, id = `c-${building}`): Promise<FakeSocket> {
+  const res = await r.room.fetch(new Request("https://agents.test/ws/connector", { headers: { ...UPGRADE, "X-AC-Route": "connector", "X-AC-Connector-Id": id, "X-AC-Building-Id": building } }));
+  expect(res.status).toBe(101);
+  const ws = r.sockets[r.sockets.length - 1] as FakeSocket;
+  return ws;
+}
+
+const send = (r: Rig, ws: FakeSocket, message: unknown): Promise<void> => r.room.webSocketMessage(ws as unknown as WebSocket, JSON.stringify(message));
+const sentTypes = (ws: FakeSocket): Array<Record<string, unknown>> => ws.sent.map((m) => JSON.parse(m) as Record<string, unknown>);
+const hello = (extra: Record<string, unknown> = {}) => ({ type: "hello", version: "1.0.0", hostname: "vps-demo.example", os: "linux", arch: "amd64", allowPty: false, allowActions: true, packageManager: "apt", clamav: true, ...extra });
+const now = (): string => new Date().toISOString();
+
+function updatesState(count: number, extra: Record<string, unknown> = {}) {
+  const pending = Array.from({ length: Math.min(count, 3) }, (_v, i) => ({ name: `pkg-${i}`, from: "1", to: "2" }));
+  return { type: "state", kind: "updates", data: { manager: "apt", pending, count, securityCount: count > 0 ? 1 : 0, rebootRequired: false, measuredAt: now(), ...extra } };
+}
+
+function securityState(infected: Array<{ path: string; signature: string }>, finishedAt = now()) {
+  return {
+    type: "state",
+    kind: "security",
+    data: { engine: "clamav", available: true, lastScan: { startedAt: finishedAt, finishedAt, scannedFiles: 100, infected, paths: ["/tmp"] }, measuredAt: finishedAt },
+  };
+}
+
+const notifications = (r: Rig, building = BUILDING) => all(r, "SELECT kind, severity, title, body FROM notifications WHERE building_id = ? ORDER BY rowid", building) as Array<{ kind: string; severity: string; title: string; body: string }>;
+const kinds = (r: Rig, building = BUILDING): string[] => notifications(r, building).map((n) => n.kind);
+
+describe("hello con capacidades", () => {
+  it("guarda las capacidades en D1 y envía los ajustes al connector (por defecto, desactivados)", async () => {
+    const r = await rig();
+    addConnector(r);
+    const ws = await connect(r);
+    await send(r, ws, hello({ packageManager: "dnf", clamav: false }));
+    expect(all(r, "SELECT allow_actions, package_manager, clamav FROM server_capabilities WHERE building_id = ?", BUILDING)).toEqual([{ allow_actions: 1, package_manager: "dnf", clamav: 0 }]);
+    expect(sentTypes(ws).filter((m) => m["type"] === "settings")).toEqual([{ type: "settings", autoUpdate: false, autoUpdateHour: 4 }]);
+  });
+
+  it("envía los ajustes guardados al reconectar y refleja que se perdió allowActions", async () => {
+    const r = await rig();
+    addConnector(r);
+    r.sql.prepare("INSERT INTO server_settings (building_id, auto_update, auto_update_hour) VALUES (?, 1, 2)").run(BUILDING);
+    const ws = await connect(r);
+    await send(r, ws, hello());
+    expect(sentTypes(ws).filter((m) => m["type"] === "settings")).toEqual([{ type: "settings", autoUpdate: true, autoUpdateHour: 2 }]);
+    await send(r, ws, hello({ allowActions: false }));
+    expect(all(r, "SELECT allow_actions FROM server_capabilities")).toEqual([{ allow_actions: 0 }]);
+  });
+});
+
+describe("despacho Worker → connector", () => {
+  async function ready(): Promise<{ r: Rig; ws: FakeSocket }> {
+    const r = await rig();
+    addConnector(r);
+    const ws = await connect(r);
+    await send(r, ws, hello());
+    ws.sent.length = 0;
+    return { r, ws };
+  }
+  const insertAction = (r: Rig, id: string, action = "updates.check", building = BUILDING): void => {
+    r.sql.prepare("INSERT INTO server_actions (id, building_id, action, status, requested_at) VALUES (?, ?, ?, 'pending', ?)").run(id, building, action, now());
+  };
+
+  it("action llega al connector conectado con allowActions, y la acción pasa a running", async () => {
+    const { r, ws } = await ready();
+    insertAction(r, "act-1");
+    expect(await r.room.dispatchAction(BUILDING, "act-1", "updates.check", null)).toBe(true);
+    expect(sentTypes(ws)).toEqual([{ type: "action", actionId: "act-1", action: "updates.check", args: null }]);
+    expect(all(r, "SELECT status FROM server_actions WHERE id = 'act-1'")).toEqual([{ status: "running" }]);
+  });
+
+  it("lleva los args tal cual", async () => {
+    const { r, ws } = await ready();
+    insertAction(r, "act-2", "proc.signal");
+    await r.room.dispatchAction(BUILDING, "act-2", "proc.signal", { pid: 77, signal: "HUP" });
+    expect(sentTypes(ws)[0]).toMatchObject({ type: "action", args: { pid: 77, signal: "HUP" } });
+  });
+
+  it("sin allowActions en las capacidades NO se envía (devuelve false)", async () => {
+    const { r, ws } = await ready();
+    r.sql.prepare("UPDATE server_capabilities SET allow_actions = 0").run();
+    insertAction(r, "act-3");
+    expect(await r.room.dispatchAction(BUILDING, "act-3", "updates.check", null)).toBe(false);
+    expect(ws.sent).toEqual([]);
+    expect(all(r, "SELECT status FROM server_actions WHERE id = 'act-3'")).toEqual([{ status: "pending" }]);
+  });
+
+  it("sin connector conectado devuelve false y no envía a otro servidor", async () => {
+    const { r, ws } = await ready();
+    addConnector(r, OTHER);
+    insertAction(r, "act-4", "updates.check", OTHER);
+    expect(await r.room.dispatchAction(OTHER, "act-4", "updates.check", null)).toBe(false);
+    expect(ws.sent).toEqual([]);
+  });
+
+  it("settingsChanged envía settings solo al connector de ese servidor", async () => {
+    const { r, ws } = await ready();
+    const otherId = addConnector(r, OTHER);
+    const wsOther = await connect(r, OTHER, otherId);
+    await r.room.settingsChanged(BUILDING, { autoUpdate: true, autoUpdateHour: 6 });
+    expect(sentTypes(ws)).toEqual([{ type: "settings", autoUpdate: true, autoUpdateHour: 6 }]);
+    expect(wsOther.sent).toEqual([]);
+  });
+});
+
+describe("state del connector", () => {
+  async function ready(): Promise<{ r: Rig; ws: FakeSocket }> {
+    const r = await rig();
+    addConnector(r);
+    const ws = await connect(r);
+    await send(r, ws, hello());
+    return { r, ws };
+  }
+
+  it("guarda el último estado por tipo (upsert) con su measuredAt", async () => {
+    const { r, ws } = await ready();
+    await send(r, ws, updatesState(2));
+    vi.setSystemTime(new Date("2026-11-27T12:05:00.000Z"));
+    await send(r, ws, updatesState(2));
+    const rows = all(r, "SELECT kind, measured_at, data FROM server_state WHERE building_id = ?", BUILDING) as Array<{ kind: string; measured_at: string; data: string }>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.measured_at).toBe("2026-11-27T12:05:00.000Z");
+    expect(JSON.parse(rows[0]?.data ?? "{}")).toMatchObject({ manager: "apt", count: 2 });
+  });
+
+  it("un state malformado se ignora sin tocar nada", async () => {
+    const { r, ws } = await ready();
+    await send(r, ws, { type: "state", kind: "updates", data: { manager: "yum" } });
+    await send(r, ws, { type: "state", kind: "processes", data: { processes: "x" } });
+    expect(all(r, "SELECT * FROM server_state")).toEqual([]);
+    expect(notifications(r)).toEqual([]);
+  });
+
+  it("state de un servidor no escribe en otro (el edificio sale del socket, no del mensaje)", async () => {
+    const { r, ws } = await ready();
+    await send(r, ws, { ...updatesState(1), buildingId: OTHER });
+    expect(all(r, "SELECT building_id FROM server_state")).toEqual([{ building_id: BUILDING }]);
+  });
+
+  describe("updates.available", () => {
+    it("notifica con count>0; no duplica si no cambia; notifica si aumenta; no si baja", async () => {
+      const { r, ws } = await ready();
+      await send(r, ws, updatesState(0));
+      expect(kinds(r)).toEqual([]);
+      await send(r, ws, updatesState(3));
+      expect(kinds(r)).toEqual(["updates.available"]);
+      expect(notifications(r)[0]).toMatchObject({ severity: "info" });
+      expect(notifications(r)[0]?.body).toContain("3");
+      await send(r, ws, updatesState(3));
+      expect(kinds(r)).toEqual(["updates.available"]);
+      await send(r, ws, updatesState(5));
+      expect(kinds(r)).toEqual(["updates.available", "updates.available"]);
+      await send(r, ws, updatesState(4));
+      expect(kinds(r)).toEqual(["updates.available", "updates.available"]);
+    });
+
+    it("tras llegar a 0 y volver a subir se notifica de nuevo (si el aviso previo ya se leyó)", async () => {
+      const { r, ws } = await ready();
+      await send(r, ws, updatesState(2));
+      await send(r, ws, updatesState(0));
+      // Con el aviso anterior aún sin leer, el idéntico no se repite; leído, vuelve a avisar.
+      await send(r, ws, updatesState(2));
+      expect(kinds(r).filter((k) => k === "updates.available")).toHaveLength(1);
+      await send(r, ws, updatesState(0));
+      r.sql.prepare("UPDATE notifications SET read_at = ?").run(T0);
+      await send(r, ws, updatesState(2));
+      expect(kinds(r).filter((k) => k === "updates.available")).toHaveLength(2);
+    });
+
+    it("de 2 a 0 sin acción registrada (actualización automática) → updates.applied una vez", async () => {
+      const { r, ws } = await ready();
+      await send(r, ws, updatesState(2));
+      await send(r, ws, updatesState(0));
+      await send(r, ws, updatesState(0));
+      expect(kinds(r)).toEqual(["updates.available", "updates.applied"]);
+    });
+  });
+
+  it("rebootRequired pasa a true → server.reboot_required (una vez, warn)", async () => {
+    const { r, ws } = await ready();
+    await send(r, ws, updatesState(0, { rebootRequired: false }));
+    await send(r, ws, updatesState(0, { rebootRequired: true }));
+    await send(r, ws, updatesState(0, { rebootRequired: true }));
+    expect(notifications(r)).toEqual([expect.objectContaining({ kind: "server.reboot_required", severity: "warn" })]);
+    // Mientras la anterior siga sin leer no se duplica; leída, un nuevo reinicio pendiente sí avisa.
+    r.sql.prepare("UPDATE notifications SET read_at = ?").run(T0);
+    await send(r, ws, updatesState(0, { rebootRequired: false }));
+    await send(r, ws, updatesState(0, { rebootRequired: true }));
+    expect(kinds(r)).toEqual(["server.reboot_required", "server.reboot_required"]);
+  });
+
+  describe("security.infected", () => {
+    it("un escaneo nuevo con infectados → critical, con recuento y firmas; el mismo escaneo no se repite", async () => {
+      const { r, ws } = await ready();
+      await send(r, ws, securityState([{ path: "/tmp/eicar", signature: "Eicar-Test-Signature" }]));
+      const list = notifications(r);
+      expect(list).toHaveLength(1);
+      expect(list[0]).toMatchObject({ kind: "security.infected", severity: "critical" });
+      expect(`${list[0]?.title} ${list[0]?.body}`).toContain("Eicar-Test-Signature");
+      await send(r, ws, securityState([{ path: "/tmp/eicar", signature: "Eicar-Test-Signature" }], T0));
+      expect(kinds(r)).toEqual(["security.infected"]);
+      vi.setSystemTime(new Date("2026-11-27T13:00:00.000Z"));
+      r.sql.prepare("UPDATE notifications SET read_at = ?").run(T0);
+      await send(r, ws, securityState([{ path: "/tmp/eicar", signature: "Eicar-Test-Signature" }]));
+      expect(kinds(r)).toEqual(["security.infected", "security.infected"]);
+    });
+
+    it("un escaneo limpio no notifica", async () => {
+      const { r, ws } = await ready();
+      await send(r, ws, securityState([]));
+      expect(kinds(r)).toEqual([]);
+    });
+  });
+});
+
+describe("action.result", () => {
+  async function ready(action: ServerAction = "updates.check"): Promise<{ r: Rig; ws: FakeSocket }> {
+    const r = await rig();
+    addConnector(r);
+    const ws = await connect(r);
+    await send(r, ws, hello());
+    r.sql.prepare("INSERT INTO server_actions (id, building_id, action, status, requested_at) VALUES ('act-1', ?, ?, 'running', ?)").run(BUILDING, action, now());
+    return { r, ws };
+  }
+  const result = (status: string, summary = "hecho", actionId = "act-1") => ({ type: "action.result", actionId, status, summary });
+  const action = (r: Rig) => all(r, "SELECT status, summary, finished_at FROM server_actions WHERE id = 'act-1'")[0] as { status: string; summary: string | null; finished_at: string | null };
+
+  it("ok: cierra la acción con resumen y hora, y audita action.result", async () => {
+    const { r, ws } = await ready();
+    await send(r, ws, result("ok", "2 paquetes pendientes"));
+    expect(action(r)).toEqual({ status: "ok", summary: "2 paquetes pendientes", finished_at: T0 });
+    expect(all(r, "SELECT actor, kind FROM audit_log WHERE kind = 'action.result'")).toEqual([{ actor: `connector:c-${BUILDING}`, kind: "action.result" }]);
+    expect(kinds(r)).toEqual([]);
+  });
+
+  it("updates.apply ok → updates.applied (info)", async () => {
+    const { r, ws } = await ready("updates.apply");
+    await send(r, ws, result("ok", "5 paquetes actualizados"));
+    expect(notifications(r)).toEqual([expect.objectContaining({ kind: "updates.applied", severity: "info" })]);
+  });
+
+  it("av.scan failed → security.scan_failed (y no action.failed duplicada)", async () => {
+    const { r, ws } = await ready("av.scan");
+    await send(r, ws, result("failed", "clamscan no está instalado"));
+    expect(kinds(r)).toEqual(["security.scan_failed"]);
+  });
+
+  it.each([["failed"], ["rejected"]])("%s en otra acción → action.failed (warn)", async (status) => {
+    const { r, ws } = await ready("reboot");
+    await send(r, ws, result(status, "no permitido"));
+    expect(action(r).status).toBe(status);
+    expect(notifications(r)).toEqual([expect.objectContaining({ kind: "action.failed", severity: "warn" })]);
+  });
+
+  it("un resultado repetido o tardío no reabre ni cambia una acción ya cerrada", async () => {
+    const { r, ws } = await ready();
+    await send(r, ws, result("ok", "primero"));
+    await send(r, ws, result("failed", "segundo"));
+    expect(action(r)).toMatchObject({ status: "ok", summary: "primero" });
+    expect(kinds(r)).toEqual([]);
+    r.sql.prepare("UPDATE server_actions SET status = 'timeout'").run();
+    await send(r, ws, result("ok", "tarde"));
+    expect(action(r).status).toBe("timeout");
+  });
+
+  it("un connector no puede cerrar la acción de OTRO servidor", async () => {
+    const { r, ws } = await ready();
+    r.sql.prepare("INSERT INTO server_actions (id, building_id, action, status, requested_at) VALUES ('act-ajena', ?, 'reboot', 'running', ?)").run(OTHER, now());
+    await send(r, ws, result("ok", "ajena", "act-ajena"));
+    expect(all(r, "SELECT status FROM server_actions WHERE id = 'act-ajena'")).toEqual([{ status: "running" }]);
+  });
+
+  it("id desconocido o resultado malformado: se ignora", async () => {
+    const { r, ws } = await ready();
+    await send(r, ws, result("ok", "x", "no-existe"));
+    await send(r, ws, result("timeout"));
+    expect(action(r).status).toBe("running");
+    expect(all(r, "SELECT id FROM audit_log WHERE kind = 'action.result'")).toEqual([]);
+  });
+
+  it("el resumen no deja pasar secretos", async () => {
+    const { r, ws } = await ready();
+    await send(r, ws, result("failed", "token sk-abcdefghijklmnopqrstuvwxyz0123 inválido"));
+    expect(action(r).summary).not.toContain("sk-abcdefghij");
+  });
+
+  it("si la auditoría del resultado falla, el resultado se guarda igual", async () => {
+    const { r, ws } = await ready();
+    // El DO usa el D1 del entorno con el que se construyó: se hace fallar solo la inserción de auditoría.
+    const original = r.d1.db.prepare.bind(r.d1.db);
+    const spy = vi.spyOn(r.d1.db, "prepare").mockImplementation((text: string) => {
+      if (/INSERT INTO audit_log/.test(text)) throw new Error("D1 caído");
+      return original(text);
+    });
+    await send(r, ws, result("ok", "listo"));
+    spy.mockRestore();
+    expect(action(r).status).toBe("ok");
+  });
+});
+
+describe("timeout por alarma", () => {
+  it("la alarma marca timeout las acciones vencidas y notifica action.failed", async () => {
+    const r = await rig();
+    addConnector(r);
+    const ws = await connect(r);
+    await send(r, ws, hello());
+    r.sql.prepare("INSERT INTO server_actions (id, building_id, action, status, requested_at) VALUES ('lenta', ?, 'proc.list', 'running', ?)").run(BUILDING, now());
+    vi.setSystemTime(new Date(Date.parse(T0) + 14_000));
+    await send(r, ws, { type: "heartbeat", metrics: null });
+    await r.room.alarm();
+    expect(all(r, "SELECT status FROM server_actions WHERE id = 'lenta'")).toEqual([{ status: "running" }]);
+    vi.setSystemTime(new Date(Date.parse(T0) + 16_000));
+    await send(r, ws, { type: "heartbeat", metrics: null });
+    await r.room.alarm();
+    expect(all(r, "SELECT status FROM server_actions WHERE id = 'lenta'")).toEqual([{ status: "timeout" }]);
+    expect(kinds(r)).toEqual(["action.failed"]);
+    await r.room.alarm();
+    expect(kinds(r)).toEqual(["action.failed"]);
+  });
+});
+
+describe("server.offline / server.online con histéresis", () => {
+  it("offline solo tras ≥ 2 min sin latido; online solo si se había avisado offline", async () => {
+    const r = await rig();
+    addConnector(r);
+    const ws = await connect(r);
+    await send(r, ws, hello());
+    await send(r, ws, { type: "heartbeat", metrics: null });
+    // 50 s sin latido: el DO lo marca offline (como siempre), pero aún no hay notificación.
+    vi.setSystemTime(new Date(Date.parse(T0) + 50_000));
+    await r.room.alarm();
+    expect(all(r, "SELECT status FROM connectors")).toEqual([{ status: "offline" }]);
+    expect(kinds(r)).toEqual([]);
+    // Un parpadeo: vuelve antes de 2 min → ni offline ni online.
+    vi.setSystemTime(new Date(Date.parse(T0) + 60_000));
+    const ws2 = await connect(r);
+    await send(r, ws2, hello());
+    expect(kinds(r)).toEqual([]);
+    // Cae de verdad.
+    await r.room.webSocketClose(ws2 as unknown as WebSocket, 1006, "");
+    vi.setSystemTime(new Date(Date.parse(T0) + 60_000 + 119_000));
+    await r.room.alarm();
+    expect(kinds(r)).toEqual([]);
+    vi.setSystemTime(new Date(Date.parse(T0) + 60_000 + 121_000));
+    await r.room.alarm();
+    expect(notifications(r)).toEqual([expect.objectContaining({ kind: "server.offline", severity: "warn" })]);
+    // Más alarmas no duplican.
+    vi.setSystemTime(new Date(Date.parse(T0) + 60_000 + 400_000));
+    await r.room.alarm();
+    expect(kinds(r)).toEqual(["server.offline"]);
+    // Vuelve.
+    const ws3 = await connect(r);
+    await send(r, ws3, hello());
+    expect(kinds(r)).toEqual(["server.offline", "server.online"]);
+    await send(r, ws3, { type: "heartbeat", metrics: null });
+    expect(kinds(r)).toEqual(["server.offline", "server.online"]);
+  });
+});
+
+describe("deduplicación y retención", () => {
+  it("una notificación idéntica no leída no se duplica; leída, sí puede volver", async () => {
+    const r = await rig();
+    const { insertNotification } = await import("../../worker/src/admin-db").then((m) => ({ insertNotification: (n: Parameters<InstanceType<typeof m.D1AdminRepository>["insertNotification"]>[0]) => new m.D1AdminRepository(r.d1.db).insertNotification(n) }));
+    const draft = { buildingId: BUILDING, kind: "action.failed" as const, severity: "warn" as const, title: "t", body: "b", at: T0 };
+    expect(await insertNotification(draft)).toBe(true);
+    expect(await insertNotification(draft)).toBe(false);
+    r.sql.prepare("UPDATE notifications SET read_at = ?").run(T0);
+    expect(await insertNotification(draft)).toBe(true);
+    expect(all(r, "SELECT id FROM notifications")).toHaveLength(2);
+  });
+
+  it("máximo 500 por servidor: se borran primero las leídas más antiguas, luego las más antiguas", async () => {
+    const r = await rig();
+    const { D1AdminRepository } = await import("../../worker/src/admin-db");
+    const repo = new D1AdminRepository(r.d1.db);
+    const ins = r.sql.prepare("INSERT INTO notifications (id, building_id, kind, severity, title, body, created_at, read_at) VALUES (?, ?, 'action.failed', 'warn', 't', ?, ?, ?)");
+    for (let i = 0; i < 500; i++) ins.run(`n${String(i).padStart(4, "0")}`, BUILDING, `b${i}`, new Date(Date.parse(T0) - 10_000_000 + i * 1000).toISOString(), i < 100 ? T0 : null);
+    ins.run("otro-servidor", OTHER, "x", T0, null);
+    await repo.insertNotification({ buildingId: BUILDING, kind: "action.failed", severity: "warn", title: "nueva", body: "nueva", at: T0 });
+    const ids = (all(r, "SELECT id FROM notifications WHERE building_id = ?", BUILDING) as Array<{ id: string }>).map((x) => x.id);
+    expect(ids).toHaveLength(500);
+    expect(ids).not.toContain("n0000"); // la leída más antigua se fue
+    expect(ids).toContain("n0100"); // las no leídas siguen
+    expect(all(r, "SELECT id FROM notifications WHERE building_id = ?", OTHER)).toHaveLength(1);
+    // Todo sin leer: se aplica el tope duro y cae la más antigua.
+    r.sql.prepare("UPDATE notifications SET read_at = NULL").run();
+    await repo.insertNotification({ buildingId: BUILDING, kind: "action.failed", severity: "warn", title: "otra", body: "otra", at: T0 });
+    const after = all(r, "SELECT id FROM notifications WHERE building_id = ?", BUILDING) as Array<{ id: string }>;
+    expect(after).toHaveLength(500);
+    expect(after.map((x) => x.id)).not.toContain("n0001");
+  });
+});
+
+describe("privacidad: nada de esto llega a la vista pública", () => {
+  const MARKERS = ["MARCA-PAQUETE", "MARCA-PROCESO", "MARCA-FIRMA", "MARCA-RESUMEN", "MARCA-NOTIF"];
+
+  async function seeded(): Promise<Rig> {
+    const r = await rig();
+    addConnector(r);
+    const ws = await connect(r);
+    await send(r, ws, hello());
+    await send(r, ws, updatesState(2, { pending: [{ name: "MARCA-PAQUETE", from: "1", to: "2" }] }));
+    await send(r, ws, { type: "state", kind: "processes", data: { processes: [{ pid: 99, name: "MARCA-PROCESO", user: "u", cpuPercent: 1, memBytes: 1, cmd: "MARCA-PROCESO" }], measuredAt: now() } });
+    await send(r, ws, securityState([{ path: "/tmp/x", signature: "MARCA-FIRMA" }]));
+    r.sql.prepare("INSERT INTO server_actions (id, building_id, action, status, requested_at, summary) VALUES ('a', ?, 'reboot', 'ok', ?, 'MARCA-RESUMEN')").run(BUILDING, now());
+    r.sql.prepare("INSERT INTO notifications (id, building_id, kind, severity, title, body, created_at) VALUES ('n', ?, 'server.offline', 'warn', 'MARCA-NOTIF', 'MARCA-NOTIF', ?)").run(BUILDING, now());
+    return r;
+  }
+  const FORBIDDEN_KEYS = ["updates", "processes", "security", "notifications", "allowActions", "packageManager", "clamav", "autoUpdate", "signature", "pending", "rebootRequired", "server_state", "action"];
+
+  it("la proyección pública del mundo no contiene ni las marcas ni los nombres de campo nuevos", async () => {
+    const r = await seeded();
+    const world = await new D1WorldRepository(r.d1.db).getWorld("demo");
+    if (!world) throw new Error("sin mundo");
+    const projected = JSON.stringify(await projectPublicWorld({ ...world, alerts: [] }, "secreto-de-prueba"));
+    for (const marker of MARKERS) expect(projected, marker).not.toContain(marker);
+    for (const key of FORBIDDEN_KEYS) expect(projected, key).not.toContain(`"${key}"`);
+  });
+
+  it("el WorldRoom real: ni el socket público ni getPublicWorld exponen nada de esto, y no recibe mensajes nuevos", async () => {
+    const r = await seeded();
+    const pub = await r.room.fetch(new Request("https://agents.test/ws/public", { headers: { ...UPGRADE, "X-AC-Route": "public", "X-AC-Ip": "a".repeat(24) } }));
+    expect(pub.status).toBe(101);
+    const wsPub = r.sockets[r.sockets.length - 1] as FakeSocket;
+    const ws = r.sockets[0] as FakeSocket;
+    await send(r, ws, updatesState(9, { pending: [{ name: "MARCA-PAQUETE", from: "1", to: "2" }] }));
+    await r.room.settingsChanged(BUILDING, { autoUpdate: true, autoUpdateHour: 1 });
+    const text = JSON.stringify(await r.room.getPublicWorld()) + wsPub.sent.join("");
+    for (const marker of MARKERS) expect(text, marker).not.toContain(marker);
+    for (const key of FORBIDDEN_KEYS) expect(text, key).not.toContain(`"${key}"`);
+    expect(wsPub.sent.map((m) => (JSON.parse(m) as { type: string }).type).every((t) => t === "public.snapshot")).toBe(true);
+  });
+
+  it("el REST público no sirve las rutas de administración", async () => {
+    const { createHarness } = await import("./auth-d1.test");
+    const h = await createHarness();
+    for (const path of ["/api/notifications", `/api/buildings/${BUILDING}/admin`, "/api/public/notifications", `/api/public/world/admin`]) {
+      const res = await h.request(`https://agents.test${path}`);
+      expect([401, 404], path).toContain(res.status);
+    }
+    const pub = await h.request("https://agents.test/api/public/world");
+    expect(JSON.stringify(await pub.json())).not.toContain("MARCA");
+  });
+});

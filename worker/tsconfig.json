@@ -24,6 +24,7 @@
     "src/**/*.ts",
     "../src/lib/types.ts",
     "../src/lib/protocol.ts",
+    "../src/lib/admin-protocol.ts",
     "../tests/unit/rules.test.ts",
     "../tests/unit/validation.test.ts",
     "../tests/unit/jwt.test.ts",
@@ -44,6 +45,9 @@
     "../tests/unit/auth-buildings.test.ts",
     "../tests/unit/auth-hardening.test.ts",
     "../tests/unit/worker-public-world.test.ts",
-    "../tests/unit/worker-public-sockets.test.ts"
+    "../tests/unit/worker-public-sockets.test.ts",
+    "../tests/unit/admin-wire.test.ts",
+    "../tests/unit/admin-rest.test.ts",
+    "../tests/unit/admin-do.test.ts"
   ]
 }
