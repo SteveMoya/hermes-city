@@ -8,6 +8,12 @@ export const CAMERA_ELEVATION = Math.atan2(11.5 - 3.2, Math.hypot(17, 17));
 /** Acimut inicial: la cámara mira desde +x/+z (fachadas abiertas de los pisos). */
 export const DEFAULT_AZIMUTH = Math.PI / 4;
 const BASE_DISTANCE = Math.hypot(17, 11.5 - 3.2, 17);
+/**
+ * Holgura extra de la cámara a lo largo de su eje. La proyección es ortográfica, así que alejarla
+ * no cambia lo que se ve: solo evita que el plano cercano corte el entorno (manzanas, parque…)
+ * que se extiende por detrás de la posición de la cámara al alejar el zoom o desplazar la vista.
+ */
+const NEAR_PLANE_CLEARANCE = 140;
 export const ZOOM_MIN = 0.72;
 const ZOOM_MAX_BASE = 1.9;
 /** El piso enfocado ocupa ~60 % de la zona útil. */
@@ -196,8 +202,10 @@ export class CameraRig {
   setBounds(points: readonly THREE.Vector3[], labels: readonly LabelBounds[], cityRadius: number): void {
     this.points = points;
     this.labels = labels;
-    this.distance = Math.max(BASE_DISTANCE, cityRadius + 8);
-    this.camera.far = this.distance + cityRadius + 60;
+    this.distance = Math.max(BASE_DISTANCE, cityRadius + 8) + NEAR_PLANE_CLEARANCE;
+    // El plano lejano cubre la ciudad y el entorno al otro lado del centro (con margen).
+    this.camera.near = 1;
+    this.camera.far = this.distance + cityRadius + NEAR_PLANE_CLEARANCE + 60;
     this.refit();
   }
 
