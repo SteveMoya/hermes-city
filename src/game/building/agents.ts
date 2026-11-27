@@ -7,10 +7,12 @@
 // a su puesto lo suelta y el núcleo sigue animando su estado. Sin reservas de memoria por frame:
 // rutas, vectores y hojas de sprites se reutilizan.
 import * as THREE from "three";
-import type { AgentState } from "../../lib/types";
+import type { AgentState, FloorKind } from "../../lib/types";
 import type { ActorFacing, AgentActor } from "../actors";
+import type { ActivitySpot } from "../interiors/spots";
 import { CABIN_H, type BuildingLayout, type FacingEdge } from "../layout";
-import { PALETTES, createCharacterTexture, plainLook, type CharacterAction, type CharacterTexture } from "../sprites";
+import { PALETTES, createCharacterTexture, hashString, plainLook, seededRandom, type CharacterAction, type CharacterTexture } from "../sprites";
+import { BAR_SPOT_KINDS, SpotBook, activityAction, chatAction, matchPairs, type SocialCandidate } from "./activities";
 import { AgentBrain, LOBBY_LEVEL, type BrainOptions, type Place, type Step, type Whereabouts } from "./behavior";
 import { ElevatorController, type ElevatorListener } from "./elevator";
 import type { CabinDoors, FrontDesk } from "./lobby";
@@ -44,6 +46,18 @@ const CABIN_SLOTS: readonly Point2[] = [
 const CABIN_FLOOR = 0.05;
 /** Charla de recepción cuando alguien sale del ascensor en el vestíbulo. */
 const LOBBY_GREET_TALK = 2.4;
+/** Cada cuánto cambia de acción un agente en un sitio de actividad (s). */
+const ACTIVITY_TURN = 3.2;
+/** Cada cuánto se buscan parejas para charlar en un edificio (s). */
+const SOCIAL_CHECK = 0.6;
+/** Duración de una charla y descanso antes de la siguiente (s). */
+const CHAT_SECONDS: readonly [number, number] = [5, 8];
+const CHAT_COOLDOWN = 9;
+/** Sitios donde se puede charlar con el de al lado (los demás están ocupados jugando o bailando). */
+const CHATTY_SPOTS: readonly string[] = ["stool", "table", "bartender", "coffee", "sofa", "lounge", "meeting_seat"];
+/** Sitios en los que el agente está sentado (la charla es `sit_chat`). */
+const SEATED_SPOTS: readonly string[] = ["sofa", "lounge", "meeting_seat", "beanbag", "desk"];
+const tmpCandidates: SocialCandidate[] = [];
 
 type Phase =
   | "desk" // en su puesto: lo anima el núcleo
@@ -64,6 +78,7 @@ type Reservation = "spot" | "desk" | "bench";
 const routeOut: Point2[] = Array.from({ length: MAX_ROUTE_POINTS }, () => ({ x: 0, z: 0 }));
 const routeFrom: RouteEnd = { x: 0, z: 0 };
 const routeTo: RouteEnd = { x: 0, z: 0 };
+const routeVia: RouteEnd = { x: 0, z: 0 };
 const tmpPoint: Point2 = { x: 0, z: 0 };
 const tmpTarget = new THREE.Vector3();
 
@@ -94,8 +109,12 @@ export class BuildingLife implements ElevatorListener {
   readonly spotUse: (string | null)[][];
   readonly deskUse: (string | null)[];
   readonly benchUse: (string | null)[];
+  /** Sitios de actividad de los interiores (T11): reservas y parejas. */
+  readonly book: SpotBook;
   cabinHidden = false;
   now = 0;
+  /** Próxima búsqueda de parejas para charlar. */
+  nextSocial = 0;
 
   constructor(
     readonly layout: BuildingLayout,
@@ -103,6 +122,7 @@ export class BuildingLife implements ElevatorListener {
     readonly doors: CabinDoors,
     readonly venues: readonly number[],
     private readonly lookup: (agentId: string) => Mover | undefined,
+    floors: readonly { readonly level: number; readonly kind: FloorKind }[] = [],
   ) {
     const stops: number[] = [];
     for (let level = 0; level < layout.levelCount; level++) stops.push(layout.elevator.stopY(level));
@@ -110,6 +130,38 @@ export class BuildingLife implements ElevatorListener {
     this.spotUse = stops.map(() => new Array<string | null>(VISITOR_SPOTS.front.length).fill(null));
     this.deskUse = desk.spots.map(() => null);
     this.benchUse = BENCH_SEATS.map(() => null);
+    this.book = new SpotBook(floors);
+  }
+
+  mover(agentId: string): Mover | undefined {
+    return this.lookup(agentId);
+  }
+
+  /**
+   * Charlas espontáneas: quien está en un sitio "charlable" (barra, mesa, sofá, fuente…) o de
+   * visita sin sitio, sin pareja y con tiempo por delante, se empareja con el más cercano.
+   */
+  matchChats(now: number): void {
+    if (now < this.nextSocial) return;
+    this.nextSocial = now + SOCIAL_CHECK;
+    tmpCandidates.length = 0;
+    const o = this.layout.origin;
+    for (let i = 0; i < this.movers.length; i++) {
+      const m = this.movers[i];
+      if (!m?.chatReady(now)) continue;
+      const p = m.actor.position;
+      tmpCandidates.push({ id: m.id, level: m.level, x: p.x - o.x, z: p.z - o.z });
+    }
+    if (tmpCandidates.length < 2) return;
+    for (const [a, b] of matchPairs(tmpCandidates)) {
+      const ma = this.lookup(a);
+      const mb = this.lookup(b);
+      if (!ma || !mb) continue;
+      const seconds = CHAT_SECONDS[0] + ((hashString(`${a}|${b}|${Math.floor(now)}`) % 1000) / 1000) * (CHAT_SECONDS[1] - CHAT_SECONDS[0]);
+      const end = now + Math.min(seconds, ma.lingerLeft, mb.lingerLeft);
+      ma.startChat(mb, 0, now, end);
+      mb.startChat(ma, 1, now, end);
+    }
   }
 
   board(id: string, _level: number, slot: number): void {
@@ -167,6 +219,18 @@ export class Mover {
   /** Última dirección de avance (unitaria) para la separación en fila. */
   moveX = 0;
   moveZ = 0;
+  /** Sitio de actividad reservado (T11) o null. */
+  private spot: ActivitySpot | null = null;
+  /** Turno de acción dentro del sitio y tiempo hasta el siguiente. */
+  private turn = 0;
+  private turnTimer = 0;
+  /** Charla en curso: pareja, papel (0 empieza hablando), inicio y fin. */
+  private chatWith: Mover | null = null;
+  private chatRole: 0 | 1 = 0;
+  private chatStart = 0;
+  private chatEnd = 0;
+  private chatCooldown = 0;
+  private readonly random: () => number;
 
   constructor(
     readonly actor: AgentActor,
@@ -175,6 +239,33 @@ export class Mover {
     private readonly sheets: SheetCache,
   ) {
     this.level = brain.options.homeLevel;
+    this.random = seededRandom(hashString(`activity:${actor.agentId}`));
+  }
+
+  /** Segundos de estancia que le quedan (0 si no está en un rato de estancia). */
+  get lingerLeft(): number {
+    return this.phase === "linger" ? Math.max(0, this.timer) : 0;
+  }
+
+  /** Libre para empezar una charla: de estancia, sin pareja, en un sitio charlable o de visita. */
+  chatReady(now: number): boolean {
+    if (this.phase !== "linger" || this.chatWith !== null || now < this.chatCooldown || this.timer < 3.5) return false;
+    if (this.brain.state === "error" || this.brain.state === "offline") return false;
+    return this.spot === null ? this.level !== LOBBY_LEVEL : CHATTY_SPOTS.includes(this.spot.kind);
+  }
+
+  startChat(partner: Mover, role: 0 | 1, now: number, end: number): void {
+    this.chatWith = partner;
+    this.chatRole = role;
+    this.chatStart = now;
+    this.chatEnd = end;
+  }
+
+  private endChat(now: number): void {
+    const partner = this.chatWith;
+    this.chatWith = null;
+    this.chatCooldown = now + CHAT_COOLDOWN;
+    if (partner && partner.chatWith === this) partner.endChat(now);
   }
 
   get id(): string {
@@ -227,7 +318,10 @@ export class Mover {
         this.phase = "linger";
         this.timer = step.seconds;
         this.setFacing("right");
-        this.useSheet(step.action);
+        this.turn = Math.floor(this.random() * 4);
+        this.turnTimer = ACTIVITY_TURN;
+        if (this.spot) this.playActivity(view);
+        else this.useSheet(step.action);
         if (this.resKind === "desk") this.life.desk.greet(now, step.seconds);
         break;
       case "pace":
@@ -266,7 +360,22 @@ export class Mover {
         break;
       case "linger":
         this.timer -= dt;
-        if (this.timer <= 0) this.complete(now, view);
+        if (this.timer <= 0) {
+          if (this.chatWith) this.endChat(now);
+          this.complete(now, view);
+          break;
+        }
+        if (this.chatWith) {
+          this.runChat(now, view);
+        } else if (this.spot) {
+          this.turnTimer -= dt;
+          if (this.turnTimer <= 0) {
+            this.turnTimer = ACTIVITY_TURN;
+            this.turn++;
+          }
+          // Se reevalúa cada frame (sin reservar memoria): llega o se va la pareja, empieza el brindis.
+          this.playActivity(view);
+        }
         break;
       case "pace":
         if (this.advance(dt, this.paceFast ? WALK_SPEED : PACE_SPEED, view)) {
@@ -303,15 +412,54 @@ export class Mover {
   /** El plan cambió (estado en vivo): deja lo que hacía sin teletransportarse. */
   interrupt(): void {
     if (this.phase === "wait") this.life.elevator.cancel(this.id);
+    if (this.chatWith) this.endChat(this.life.now);
     if (this.phase !== "board" && this.phase !== "ride" && this.phase !== "desk") this.phase = "stand";
     this.releaseReservation();
     this.started = false;
+  }
+
+  /* ---------------- Actividades (T11) ---------------- */
+
+  /** Acción y orientación en el sitio de actividad (pareja, brindis, rival de ping-pong…). */
+  private playActivity(view: ViewState): void {
+    const s = this.spot;
+    if (!s) return;
+    const book = this.life.book;
+    const partnerId = book.partnerOf(this.id);
+    const partner = partnerId === null ? undefined : this.life.mover(partnerId);
+    const partnerPresent = partner !== undefined && partner.phase === "linger" && partner.level === this.level;
+    const barCount = book.kindAt(this.level) === "bar" ? book.countAt(this.level, BAR_SPOT_KINDS) : 0;
+    this.useSheet(activityAction(s, { state: this.brain.state, partnerPresent, barCount }, this.turn));
+    if (partnerPresent && partner) this.faceToward(partner.actor.position, view);
+    else if (s.facing === "front") this.setFacing("right");
+    else this.face(s.facing === "right" ? 1 : -1, 0, view);
+  }
+
+  /** Charla de pareja: turnos de hablar/reír (sentados, sit_chat) y choque de manos al final. */
+  private runChat(now: number, view: ViewState): void {
+    const partner = this.chatWith;
+    if (!partner || now >= this.chatEnd || partner.phase !== "linger") {
+      this.endChat(now);
+      if (this.spot) this.playActivity(view);
+      return;
+    }
+    const seated = this.spot !== null && SEATED_SPOTS.includes(this.spot.kind);
+    this.useSheet(chatAction(this.chatRole, now - this.chatStart, this.chatEnd - now, seated, this.brain.state));
+    this.faceToward(partner.actor.position, view);
+  }
+
+  private faceToward(target: THREE.Vector3, view: ViewState): void {
+    const pos = this.actor.position;
+    this.face(target.x - pos.x, target.z - pos.z, view);
   }
 
   /* ---------------- Caminar ---------------- */
 
   private beginWalk(level: number, place: Place, view: ViewState): void {
     this.takeControl();
+    // Si sale de un sitio con punto de paso (detrás de un escritorio), sale por él.
+    const leaveVia = this.spot?.via ?? null;
+    const leaveLevel = this.level;
     this.level = level;
     this.releaseReservation();
     this.followHome = place === "home";
@@ -319,13 +467,40 @@ export class Mover {
     const o = this.life.layout.origin;
     this.resolvePlace(level, place, view, routeTo);
     const pos = this.actor.position;
+    this.pathLen = 0;
+    this.pathIdx = 0;
     routeFrom.x = pos.x - o.x;
     routeFrom.z = pos.z - o.z;
     routeFrom.door = false;
-    const n = routeOnLevel(routeFrom, routeTo, level === LOBBY_LEVEL ? LOBBY_AISLE_Z : CORRIDOR_Z, routeOut);
-    this.setPath(routeOut, n, level);
+    if (leaveVia && leaveLevel === level) {
+      this.pushLocal(leaveVia.x, leaveVia.z, level);
+      routeFrom.x = leaveVia.x;
+      routeFrom.z = leaveVia.z;
+    }
+    // Y si llega a uno, entra por su punto de paso.
+    const via = this.spot?.via;
+    if (via) {
+      routeVia.x = via.x;
+      routeVia.z = via.z;
+      routeVia.door = false;
+    }
+    const n = routeOnLevel(routeFrom, via ? routeVia : routeTo, level === LOBBY_LEVEL ? LOBBY_AISLE_Z : CORRIDOR_Z, routeOut);
+    for (let i = 0; i < n; i++) {
+      const p = routeOut[i];
+      if (p) this.pushLocal(p.x, p.z, level);
+    }
+    if (via) this.pushLocal(routeTo.x, routeTo.z, level);
     this.phase = "walk";
     this.useSheet("walk");
+  }
+
+  /** Añade un punto local (x, z) a la ruta en mundo, a la altura del nivel. */
+  private pushLocal(x: number, z: number, level: number): void {
+    const v = this.path[this.pathLen];
+    if (!v) return;
+    const o = this.life.layout.origin;
+    v.set(o.x + x, this.life.levelY(level), o.z + z);
+    this.pathLen++;
   }
 
   /** Coordenadas locales del sitio (y reserva el que corresponda). */
@@ -350,8 +525,24 @@ export class Mover {
         out.door = true;
         return;
       }
+      case "activity": {
+        // Sitio de su propio piso (T11); si no hay ninguno libre que encaje, se queda en su puesto.
+        const s = this.life.book.reserve(this.id, level, "home", this.brain.state, view.edge, this.random);
+        this.spot = s;
+        out.x = s ? s.x : this.actor.homeSlot.x - o.x;
+        out.z = s ? s.z : this.actor.homeSlot.z - o.z;
+        return;
+      }
       case "spot":
         if (level !== LOBBY_LEVEL) {
+          // Sitio de actividad del piso de ocio (taburete, pista, ping-pong…) o, si no, de visita.
+          const s = this.life.book.reserve(this.id, level, "visit", this.brain.state, view.edge, this.random);
+          if (s) {
+            this.spot = s;
+            out.x = s.x;
+            out.z = s.z;
+            return;
+          }
           const spots = VISITOR_SPOTS[view.edge];
           const i = this.reserve("spot", level, this.life.spotUse[level] ?? []);
           const p = spots[i] ?? spots[0];
@@ -390,6 +581,10 @@ export class Mover {
   }
 
   private releaseReservation(): void {
+    if (this.spot) {
+      this.life.book.release(this.id);
+      this.spot = null;
+    }
     if (this.resKind === null) return;
     const use =
       this.resKind === "spot" ? this.life.spotUse[this.resLevel] : this.resKind === "desk" ? this.life.deskUse : this.life.benchUse;
@@ -605,6 +800,7 @@ export class Mover {
 
   /** Devuelve el actor al núcleo (en su puesto, animando su estado). */
   release(): void {
+    if (this.chatWith) this.endChat(this.life.now);
     this.releaseReservation();
     this.phase = "desk";
     this.started = false;
@@ -648,8 +844,14 @@ export class BuildingLifeSystem {
   private readonly view: ViewState = { cos: 1, sin: 0, edge: "front" };
   private readonly lookup = (agentId: string): Mover | undefined => this.byAgent.get(agentId);
 
-  addBuilding(layout: BuildingLayout, desk: FrontDesk, doors: CabinDoors, venues: readonly number[]): BuildingLife {
-    const life = new BuildingLife(layout, desk, doors, venues, this.lookup);
+  addBuilding(
+    layout: BuildingLayout,
+    desk: FrontDesk,
+    doors: CabinDoors,
+    venues: readonly number[],
+    floors: readonly { readonly level: number; readonly kind: FloorKind }[] = [],
+  ): BuildingLife {
+    const life = new BuildingLife(layout, desk, doors, venues, this.lookup, floors);
     this.lives.push(life);
     return life;
   }
@@ -695,6 +897,7 @@ export class BuildingLifeSystem {
       life.desk.update(now);
     }
     for (let i = 0; i < this.movers.length; i++) this.movers[i]?.tick(dt, now, this.view);
+    for (let i = 0; i < this.lives.length; i++) this.lives[i]?.matchChats(now);
   }
 
   /**
@@ -740,6 +943,7 @@ export class BuildingLifeSystem {
       for (let i = 0; i < life.deskUse.length; i++) life.deskUse[i] = null;
       for (let i = 0; i < life.benchUse.length; i++) life.benchUse[i] = null;
       for (const row of life.spotUse) row.fill(null);
+      life.book.clear();
     }
   }
 

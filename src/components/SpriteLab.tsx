@@ -285,6 +285,20 @@ const STAFF_LOOKS: LookSample[] = [
 
 const SIDE_ACTIONS = CHARACTER_ACTION_NAMES.filter((action) => CHARACTER_ACTIONS[action].facing === "side");
 
+/** Actividades especiales de cada piso (T11): qué puede hacer un agente según dónde esté. */
+const FLOOR_ACTIVITIES: { id: string; name: string; actions: CharacterAction[] }[] = [
+  { id: "disco", name: "Discoteca", actions: ["dance_a", "dance_b", "dance_c", "dj", "celebrate"] },
+  { id: "bar", name: "Bar", actions: ["drink", "cheers", "coffee", "talk", "laugh"] },
+  { id: "recreation", name: "Recreación", actions: ["sit_relax", "nap", "read", "yoga", "stretch", "play_pingpong", "play_arcade"] },
+  { id: "management", name: "Management", actions: ["present", "sit_chat", "phone", "point"] },
+  { id: "marketing", name: "Marketing", actions: ["phone", "talk", "type_standing", "present"] },
+  { id: "workspace", name: "Workspace", actions: ["sit_type", "type_standing", "coffee", "think_pace"] },
+  { id: "infra", name: "Infraestructura", actions: ["inspect", "type_standing", "carry", "point"] },
+];
+
+/** Acciones de pareja: se muestran enfrentadas (la de la derecha con la hoja espejada). */
+const PAIR_ACTIONS: CharacterAction[] = ["high_five", "play_pingpong", "cheers", "sit_chat", "talk", "laugh"];
+
 const PEDESTRIANS = Array.from({ length: 24 }, (_, i) => ({ seed: i, look: randomPedestrianLook(i) }));
 
 function actionCaption(action: CharacterAction): string {
@@ -415,6 +429,48 @@ export default function SpriteLab() {
               </figure>
             )),
           )}
+        </div>
+      </section>
+
+      <section id="actividades" aria-labelledby="actividades-titulo">
+        <h2 id="actividades-titulo" style={styles.h2}>
+          Actividades por piso (S11)
+        </h2>
+        <p style={styles.note}>
+          Lo que hace un agente según el piso en el que está: bailar en la discoteca, brindar en el bar, relajarse en recreación,
+          presentar en dirección… Un agente en error nunca baila ni celebra; offline solo duerme en el vestíbulo.
+        </p>
+        {FLOOR_ACTIVITIES.map((group) => (
+          <section key={group.id} id={`actividades-${group.id}`} aria-labelledby={`actividades-${group.id}-titulo`} style={styles.palette}>
+            <h3 id={`actividades-${group.id}-titulo`} style={styles.th}>
+              {group.name}
+            </h3>
+            <div style={styles.row}>
+              {group.actions.map((action) => (
+                <figure key={action} style={{ margin: 0 }}>
+                  <ActionPreview look={ACTION_LOOKS[2]?.look ?? RECEPTIONIST_LOOK} action={action} scale={SCALE} animate={animate} name={group.name} />
+                  <figcaption style={styles.caption}>{actionCaption(action)}</figcaption>
+                </figure>
+              ))}
+            </div>
+          </section>
+        ))}
+      </section>
+
+      <section id="parejas" aria-labelledby="parejas-titulo">
+        <h2 id="parejas-titulo" style={styles.h2}>
+          Parejas: cara a cara (la de la derecha, espejada)
+        </h2>
+        <div style={styles.row}>
+          {PAIR_ACTIONS.map((action) => (
+            <figure key={action} style={{ margin: 0 }}>
+              <div style={styles.frames}>
+                <ActionPreview look={ACTION_LOOKS[1]?.look ?? RECEPTIONIST_LOOK} action={action} scale={SCALE} animate={animate} name="Agente A" />
+                <ActionPreview look={ACTION_LOOKS[4]?.look ?? SECURITY_LOOK} action={action} flip scale={SCALE} animate={animate} name="Agente B" />
+              </div>
+              <figcaption style={styles.caption}>{CHARACTER_ACTIONS[action].label}</figcaption>
+            </figure>
+          ))}
         </div>
       </section>
 

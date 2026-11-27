@@ -10,6 +10,7 @@ import {
   MIN_SKIN_SHIRT_DISTANCE,
   NPC_PALETTE_NAMES,
   PALETTES,
+  PARTY_ACTIONS,
   PEDESTRIAN_ACTIONS,
   RECEPTIONIST_ACTIONS,
   RECEPTIONIST_LOOK,
@@ -262,6 +263,60 @@ describe("composición de píxeles", () => {
     const look = randomPedestrianLook(11);
     expect(composeCharacterPixels(look, "walk", 7)).toEqual(composeCharacterPixels(look, "walk", 1));
     expect(composeCharacterPixels(look, "walk", -1)).toEqual(composeCharacterPixels(look, "walk", 5));
+  });
+
+  it("actividades de los pisos (T11): existen, con etiqueta en español y distintas entre sí", () => {
+    const activities: CharacterAction[] = [
+      "dance_a",
+      "dance_b",
+      "dance_c",
+      "dj",
+      "cheers",
+      "drink",
+      "sit_relax",
+      "sit_chat",
+      "nap",
+      "read",
+      "stretch",
+      "yoga",
+      "laugh",
+      "high_five",
+      "play_pingpong",
+      "play_arcade",
+      "present",
+      "phone",
+      "type_standing",
+      "inspect",
+    ];
+    for (const action of activities) {
+      expect(CHARACTER_ACTION_NAMES).toContain(action);
+      expect(CHARACTER_ACTIONS[action].label).toMatch(/[a-záéíóúñ]/i);
+    }
+    // Tres bailes de verdad distintos (ningún frame coincide entre variantes).
+    const look = plainLook(PALETTES.violet);
+    const dances = (["dance_a", "dance_b", "dance_c"] as const).map((a) => new Set(frames(look, a).map(key)));
+    for (let i = 0; i < dances.length; i++) {
+      for (let j = i + 1; j < dances.length; j++) {
+        for (const k of dances[i] ?? []) expect(dances[j]?.has(k)).toBe(false);
+      }
+    }
+    // Las acciones de pareja se dibujan de perfil para poder mirarse (flip).
+    for (const action of ["high_five", "play_pingpong", "type_standing"] as const) expect(CHARACTER_ACTIONS[action].facing).toBe("side");
+  });
+
+  it("estado → acciones: en error u offline nunca se baila ni se celebra", () => {
+    for (const action of PARTY_ACTIONS) {
+      expect(STATE_ACTIONS.error).not.toContain(action);
+      expect(STATE_ACTIONS.offline).not.toContain(action);
+    }
+    expect(STATE_ACTIONS.idle).toEqual(expect.arrayContaining(["dance_a", "dance_b", "dance_c", "sit_relax", "nap", "play_pingpong"]));
+    expect(STATE_ACTIONS.working).toEqual(expect.arrayContaining(["type_standing", "present", "phone", "inspect"]));
+  });
+
+  it("yoga se hace sobre una esterilla y la siesta lleva Zz", () => {
+    const look = plainLook(PALETTES.teal);
+    for (const cells of frames(look, "yoga")) expect(row(cells, 23).filter((c) => c !== null).length).toBeGreaterThanOrEqual(12);
+    for (const cells of frames(look, "nap")) expect(cells.slice(0, 7 * W).some((c) => c === "#94A3B8")).toBe(true);
   });
 
   it("mirrorPixels espeja cada fila y es involutivo", () => {

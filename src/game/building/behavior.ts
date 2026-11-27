@@ -26,7 +26,8 @@ export type Place =
   | "door" // delante de la puerta del ascensor (o su turno en la cola)
   | "spot" // un sitio libre para visitantes en un piso de ocio
   | "desk" // delante del mostrador de recepción (vestíbulo)
-  | "bench"; // junto al banco del vestíbulo (agentes offline)
+  | "bench" // junto al banco del vestíbulo (agentes offline)
+  | "activity"; // un sitio de actividad de su propio piso (escritorio, rack, sofá, cabina de DJ…)
 
 export type Step =
   | { readonly kind: "walk"; readonly level: number; readonly place: Place }
@@ -131,6 +132,31 @@ export function planTrip(state: "working" | "idle", homeLevel: number, venues: r
   ];
 }
 
+/** Actividades en el propio piso (T11): cada cuánto y cuánto duran, por estado. */
+export const HOME_ACTIVITY_INTERVAL: Readonly<Record<"working" | "idle", readonly [number, number]>> = {
+  working: [8, 20],
+  idle: [6, 14],
+};
+export const HOME_ACTIVITY_STAY: Readonly<Record<"working" | "idle", readonly [number, number]>> = {
+  working: [10, 18],
+  idle: [9, 16],
+};
+/** La primera actividad en casa llega pronto: el piso se ve vivo al cargar. */
+export const FIRST_HOME_ACTIVITY: readonly [number, number] = [1.5, 6];
+
+/**
+ * Actividad en el propio piso: ir a un sitio de actividad (escritorio, rack, cámara, sofá, cabina
+ * de DJ…), quedarse un rato y volver al puesto. La vista elige y reserva el sitio; si no hay
+ * ninguno libre que encaje con el estado, se queda en su puesto con `fallback`.
+ */
+export function planHomeActivity(state: "working" | "idle", homeLevel: number, random: () => number): Step[] {
+  return [
+    { kind: "walk", level: homeLevel, place: "activity" },
+    { kind: "linger", action: state === "working" ? "working" : "idle", seconds: range(random, HOME_ACTIVITY_STAY[state]) },
+    { kind: "walk", level: homeLevel, place: "home" },
+  ];
+}
+
 export interface BrainOptions {
   /** Nivel del piso del agente (1..n). */
   readonly homeLevel: number;
@@ -138,6 +164,8 @@ export interface BrainOptions {
   readonly venues: readonly number[];
   /** Primer agente disponible del edificio: su primera escapada llega en 3–8 s. */
   readonly firstSoon: boolean;
+  /** Hace actividades en su propio piso entre escapadas (T11). Sin esto, solo escapadas. */
+  readonly homeActivity?: boolean;
 }
 
 /**
@@ -150,7 +178,13 @@ export class AgentBrain {
   cursor = 0;
   /** Momento (s de escena) de la próxima escapada; Infinity = ninguna. */
   nextTripAt = Number.POSITIVE_INFINITY;
+  /** Momento de la próxima actividad en su piso (T11); Infinity = ninguna. */
+  nextHomeAt = Number.POSITIVE_INFINITY;
+  /** Qué plan se está ejecutando (al terminar se reprograma lo que toque). */
+  planKind: "trip" | "home" | "other" = "other";
   private readonly random: () => number;
+  /** Azar aparte para las actividades en casa: no altera la secuencia de las escapadas. */
+  private readonly homeRandom: () => number;
 
   constructor(
     readonly agentId: string,
@@ -159,6 +193,7 @@ export class AgentBrain {
     now: number,
   ) {
     this.random = seededRandom(hashString(`building-life:${agentId}`));
+    this.homeRandom = seededRandom(hashString(`building-home:${agentId}`));
     this.state = state;
     this.enter(state, now, { level: options.homeLevel, riding: false }, true);
   }
@@ -168,10 +203,18 @@ export class AgentBrain {
     return this.plan[this.cursor] ?? null;
   }
 
-  /** Por frame: si toca, empieza una escapada. Devuelve true si hay plan nuevo. */
+  /** Por frame: si toca, empieza una escapada o una actividad en casa. Devuelve true si hay plan nuevo. */
   update(now: number): boolean {
-    if (this.plan.length > 0 || !canTravel(this.state) || now < this.nextTripAt) return false;
-    this.plan = planTrip(this.state, this.options.homeLevel, this.options.venues, this.random);
+    if (this.plan.length > 0 || !canTravel(this.state)) return false;
+    if (now >= this.nextTripAt) {
+      this.plan = planTrip(this.state, this.options.homeLevel, this.options.venues, this.random);
+      this.planKind = "trip";
+    } else if (now >= this.nextHomeAt) {
+      this.plan = planHomeActivity(this.state, this.options.homeLevel, this.homeRandom);
+      this.planKind = "home";
+    } else {
+      return false;
+    }
     this.cursor = 0;
     return true;
   }
@@ -180,9 +223,26 @@ export class AgentBrain {
   completeStep(now: number): void {
     this.cursor++;
     if (this.cursor < this.plan.length) return;
+    const finished = this.planKind;
     this.plan = [];
     this.cursor = 0;
-    this.nextTripAt = canTravel(this.state) ? now + range(this.random, TRIP_INTERVAL[this.state]) : Number.POSITIVE_INFINITY;
+    this.planKind = "other";
+    if (!canTravel(this.state)) {
+      this.nextTripAt = Number.POSITIVE_INFINITY;
+      this.nextHomeAt = Number.POSITIVE_INFINITY;
+      return;
+    }
+    // Tras una actividad en casa, la escapada sigue en su hora; tras una escapada, se reprograma.
+    if (finished !== "home") this.nextTripAt = now + range(this.random, TRIP_INTERVAL[this.state]);
+    this.scheduleHome(now, false);
+  }
+
+  private scheduleHome(now: number, initial: boolean): void {
+    if (this.options.homeActivity !== true || !canTravel(this.state)) {
+      this.nextHomeAt = Number.POSITIVE_INFINITY;
+      return;
+    }
+    this.nextHomeAt = now + range(this.homeRandom, initial ? FIRST_HOME_ACTIVITY : HOME_ACTIVITY_INTERVAL[this.state]);
   }
 
   /**
@@ -207,13 +267,16 @@ export class AgentBrain {
     const home = this.options.homeLevel;
     const backHome = atDesk ? [] : routeTo(where, home, "home");
     this.cursor = 0;
+    this.planKind = "other";
     this.nextTripAt = Number.POSITIVE_INFINITY;
+    this.nextHomeAt = Number.POSITIVE_INFINITY;
     switch (state) {
       case "working":
       case "idle": {
         this.plan = backHome;
         const delay = initial ? (this.options.firstSoon ? FIRST_TRIP_SOON : FIRST_TRIP_LATER) : TRIP_INTERVAL[state];
         this.nextTripAt = now + range(this.random, delay);
+        this.scheduleHome(now, initial);
         break;
       }
       case "thinking":

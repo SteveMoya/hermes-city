@@ -169,6 +169,27 @@ export const CHARACTER_ACTION_NAMES = [
   "coffee",
   "sit_type",
   "elevator",
+  // Actividades de los pisos (T11, S11): fiesta, bar, descanso, reuniones y trabajo.
+  "dance_a",
+  "dance_b",
+  "dance_c",
+  "dj",
+  "cheers",
+  "drink",
+  "sit_relax",
+  "sit_chat",
+  "nap",
+  "read",
+  "stretch",
+  "yoga",
+  "laugh",
+  "high_five",
+  "play_pingpong",
+  "play_arcade",
+  "present",
+  "phone",
+  "type_standing",
+  "inspect",
 ] as const;
 export type CharacterAction = (typeof CHARACTER_ACTION_NAMES)[number];
 
@@ -203,18 +224,79 @@ export const CHARACTER_ACTIONS: Readonly<Record<CharacterAction, CharacterAction
   coffee: { frames: 4, fps: 3, loop: true, facing: "front", label: "Tomar café" },
   sit_type: { frames: 4, fps: 8, loop: true, facing: "front", label: "Sentado tecleando" },
   elevator: { frames: 2, fps: 1, loop: true, facing: "front", label: "En el ascensor" },
+  dance_a: { frames: 4, fps: 6, loop: true, facing: "front", label: "Bailar (brazos arriba)" },
+  dance_b: { frames: 4, fps: 5, loop: true, facing: "front", label: "Bailar (disco)" },
+  dance_c: { frames: 4, fps: 8, loop: true, facing: "front", label: "Bailar (saltitos)" },
+  dj: { frames: 4, fps: 8, loop: true, facing: "front", label: "Pinchar música" },
+  cheers: { frames: 4, fps: 4, loop: true, facing: "front", label: "Brindar" },
+  drink: { frames: 4, fps: 3, loop: true, facing: "front", label: "Beber algo" },
+  sit_relax: { frames: 2, fps: 1, loop: true, facing: "front", label: "Relajarse sentado" },
+  sit_chat: { frames: 4, fps: 5, loop: true, facing: "front", label: "Charlar sentado" },
+  nap: { frames: 2, fps: 1, loop: true, facing: "front", label: "Echar una siesta" },
+  read: { frames: 4, fps: 2, loop: true, facing: "front", label: "Leer" },
+  stretch: { frames: 4, fps: 3, loop: true, facing: "front", label: "Estirarse" },
+  yoga: { frames: 4, fps: 1, loop: true, facing: "front", label: "Yoga" },
+  laugh: { frames: 4, fps: 8, loop: true, facing: "front", label: "Reírse" },
+  high_five: { frames: 4, fps: 6, loop: true, facing: "side", label: "Chocar los cinco" },
+  play_pingpong: { frames: 4, fps: 8, loop: true, facing: "side", label: "Jugar al ping-pong" },
+  play_arcade: { frames: 4, fps: 8, loop: true, facing: "front", label: "Jugar a la recreativa" },
+  present: { frames: 4, fps: 4, loop: true, facing: "front", label: "Presentar" },
+  phone: { frames: 4, fps: 4, loop: true, facing: "front", label: "Hablar por teléfono" },
+  type_standing: { frames: 4, fps: 8, loop: true, facing: "side", label: "Teclear de pie" },
+  inspect: { frames: 4, fps: 3, loop: true, facing: "front", label: "Revisar equipos" },
 };
+
+/** Acciones de fiesta: nunca para un agente en error u offline. */
+export const PARTY_ACTIONS: readonly CharacterAction[] = ["celebrate", "dance_a", "dance_b", "dance_c", "dj", "cheers", "high_five", "laugh"];
 
 /**
  * Acciones coherentes con cada estado del agente. La primera es la acción por defecto
  * (la animación de estado de siempre); el resto son alternativas para dar vida a la escena
- * sin mentir sobre el estado (un agente en error nunca celebra).
+ * sin mentir sobre el estado (un agente en error nunca celebra ni baila).
  */
 export const STATE_ACTIONS: Readonly<Record<AgentState, NonEmpty<CharacterAction>>> = {
-  working: ["working", "sit_type", "talk", "carry", "point"],
-  thinking: ["thinking", "think_pace", "coffee"],
-  idle: ["idle", "coffee", "wave", "talk", "shrug", "walk"],
-  error: ["error", "shrug"],
+  working: [
+    "working",
+    "sit_type",
+    "talk",
+    "carry",
+    "point",
+    "type_standing",
+    "present",
+    "phone",
+    "inspect",
+    "coffee",
+    "drink",
+    "sit_chat",
+    "laugh",
+    "high_five",
+  ],
+  thinking: ["thinking", "think_pace", "coffee", "read"],
+  idle: [
+    "idle",
+    "coffee",
+    "wave",
+    "talk",
+    "shrug",
+    "walk",
+    "dance_a",
+    "dance_b",
+    "dance_c",
+    "dj",
+    "cheers",
+    "drink",
+    "sit_relax",
+    "sit_chat",
+    "nap",
+    "read",
+    "stretch",
+    "yoga",
+    "laugh",
+    "high_five",
+    "play_pingpong",
+    "play_arcade",
+  ],
+  error: ["error", "shrug", "phone"],
   offline: ["offline"],
 };
 
@@ -447,6 +529,25 @@ const PROP_MUG = "#F8FAFC";
 const PROP_LAPTOP = "#94A3B8";
 const PROP_CHAIR = "#334155";
 const PROP_BOX = "#B7814A";
+// Accesorios y efectos de las actividades de los pisos (T11). Cada acción usa como mucho dos.
+const FX_NOTE = "#FDE047";
+const FX_SPARK = "#F8FAFC";
+const FX_SCREEN_A = "#22D3EE";
+const FX_SCREEN_B = "#F472B6";
+const PROP_DRINK = "#F59E0B";
+const PROP_FOAM = "#F8FAFC";
+const PROP_DECK = "#334155";
+const PROP_VINYL = "#22D3EE";
+const PROP_POINTER = "#E2E8F0";
+const PROP_PHONE = "#1F2937";
+const PROP_MAT = "#14B8A6";
+const PROP_BOOK = "#B45309";
+const PROP_PAGE = "#F8FAFC";
+const PROP_PADDLE = "#DC2626";
+const PROP_BALL = "#F8FAFC";
+const PROP_KEYS = "#94A3B8";
+const PROP_TABLET = "#1E293B";
+const FX_SCAN = "#34D399";
 
 /** `body` recibe contorno; `fx` (efectos) no. */
 interface PixelGrid {
@@ -510,7 +611,7 @@ interface Paint {
   readonly p: Readonly<SpritePalette>;
 }
 
-type Eyes = "open" | "closed" | "right" | "up";
+type Eyes = "open" | "closed" | "right" | "up" | "down";
 
 interface Face {
   eyes: Eyes;
@@ -632,6 +733,11 @@ function frontHead(c: Paint, y0: number, j: number, face: Face): void {
     case "up":
       dot(b, 6, 6 + yy, p.hair);
       dot(b, 9, 6 + yy, p.hair);
+      break;
+    case "down":
+      // Mirando hacia abajo (leer, una tableta).
+      dot(b, 6, 8 + yy, p.hair);
+      dot(b, 9, 8 + yy, p.hair);
       break;
     case "open":
       rect(b, 6, 7 + yy, 1, 1, p.hair);
@@ -896,6 +1002,142 @@ const CONFETTI: readonly (readonly [number, number])[] = [
   [12, 3],
 ];
 
+/* ----- Piezas de las actividades de los pisos (T11) ----- */
+
+/** Nota musical de 4 px (plica + cabeza) con la plica en (x, y..y+2). */
+function note(fx: PixelCell[], x: number, y: number): void {
+  rect(fx, x, y, 1, 3, FX_NOTE);
+  dot(fx, x - 1, y + 2, FX_NOTE);
+}
+
+/**
+ * Cuerpo sentado de frente SIN silla (el asiento lo pone la escena: sofá, puf, taburete). Mismas
+ * piernas en escorzo que `sit_type`; `drop` hunde la cabeza (siesta).
+ */
+function seatedBody(c: Paint, face: Face, drop = 0): void {
+  const b = c.g.body;
+  const { p, look } = c;
+  const seat = 3;
+  frontHairBack(c, seat + drop);
+  frontTorso(c, 0, seat);
+  frontHead(c, drop, seat, face);
+  const shin = look.bottom === "pants" ? p.pants : p.skin;
+  rect(b, 4, 18, 8, 2, p.pants);
+  rect(b, 4, 20, 2, 1, shin);
+  rect(b, 10, 20, 2, 1, shin);
+  rect(b, 3, 21, 3, 2, p.shoe);
+  rect(b, 10, 21, 3, 2, p.shoe);
+}
+
+/** Vaso con espuma: 2×2 de bebida con la espuma encima, esquina superior izquierda en (x, y). */
+function glass(b: PixelCell[], x: number, y: number): void {
+  rect(b, x, y, 2, 1, PROP_FOAM);
+  rect(b, x, y + 1, 2, 2, PROP_DRINK);
+}
+
+/** Brazo derecho (lado x 12) que sube un vaso: 0 = pecho, 1 = hombro, 2 = alto. */
+function raiseGlass(c: Paint, height: 0 | 1 | 2): void {
+  const b = c.g.body;
+  const { p } = c;
+  if (height === 0) {
+    rect(b, 12, 12, 1, 3, p.shirt);
+    dot(b, 13, 14, p.skin);
+    glass(b, 13, 11);
+  } else if (height === 1) {
+    rect(b, 12, 11, 1, 2, p.shirt);
+    dot(b, 13, 10, p.shirt);
+    dot(b, 13, 9, p.skin);
+    glass(b, 13, 6);
+  } else {
+    rect(b, 12, 8, 1, 4, p.shirt);
+    dot(b, 12, 7, p.skin);
+    glass(b, 12, 4);
+  }
+}
+
+/**
+ * Piernas de pie para las posturas de yoga. `pose`: firme, árbol (pie derecho en la rodilla
+ * izquierda) o guerrero (piernas abiertas). Siempre con un pie centrado en el suelo.
+ */
+function yogaLegs(c: Paint, pose: "stand" | "tree" | "warrior"): void {
+  const b = c.g.body;
+  const { p, look } = c;
+  const thigh = p.pants;
+  const shin = look.bottom === "pants" ? p.pants : p.skin;
+  if (pose === "stand") {
+    frontLegs(c, 0);
+    return;
+  }
+  if (pose === "tree") {
+    if (look.bottom === "skirt") rect(b, 5, 17, 7, 2, thigh);
+    rect(b, 6, 17, 3, 2, thigh);
+    rect(b, 6, 19, 3, 2, shin);
+    rect(b, 5, 21, 4, 2, p.shoe);
+    // Pierna doblada: muslo hacia fuera, rodilla y pie apoyado en la otra rodilla.
+    rect(b, 9, 17, 2, 1, thigh);
+    rect(b, 11, 18, 1, 2, thigh);
+    rect(b, 9, 19, 2, 1, shin);
+    return;
+  }
+  if (look.bottom === "skirt") rect(b, 4, 17, 8, 2, thigh);
+  rect(b, 5, 17, 2, 2, thigh);
+  rect(b, 9, 17, 2, 2, thigh);
+  rect(b, 4, 19, 2, 2, shin);
+  rect(b, 10, 19, 2, 2, shin);
+  rect(b, 2, 21, 4, 2, p.shoe);
+  rect(b, 10, 21, 4, 2, p.shoe);
+}
+
+/** Cuerpo de espaldas (jugando a la recreativa): nuca, pelo y prendas vistas por detrás. */
+function backBody(c: Paint, y0: number): void {
+  const b = c.g.body;
+  const { p, look } = c;
+  frontLegs(c, 0);
+  const top = 11 + y0;
+  rect(b, 4, top, 8, 6 - y0, p.shirt);
+  if (look.top === "stripes") {
+    rect(b, 4, top + 2, 8, 1, p.accent);
+    rect(b, 4, top + 4, 8, 1, p.accent);
+  }
+  rect(b, 5, 16, 6, 1, p.pants); // cinturón
+  rect(b, 7, 10 + y0, 2, 1, p.skin); // nuca
+  const hair = effectiveHair(look);
+  // Cabeza vista por detrás: casi todo pelo (salvo calvo) y las orejas a los lados.
+  rect(b, 5, 4 + y0, 6, 6, hair === "bald" ? p.skin : p.hair);
+  dot(b, 4, 7 + y0, p.skin);
+  dot(b, 11, 7 + y0, p.skin);
+  switch (hair) {
+    case "short":
+      rect(b, 5, 3 + y0, 6, 1, p.hair);
+      rect(b, 6, 9 + y0, 4, 1, p.skin);
+      break;
+    case "long":
+      rect(b, 5, 3 + y0, 6, 1, p.hair);
+      rect(b, 4, 8 + y0, 8, 4, p.hair);
+      break;
+    case "bun":
+      rect(b, 5, 3 + y0, 6, 1, p.hair);
+      rect(b, 7, 1 + y0, 2, 2, p.hair);
+      break;
+    case "bald":
+      rect(b, 5, 7 + y0, 6, 2, p.hair);
+      break;
+    case "afro":
+      rect(b, 4, 2 + y0, 8, 7, p.hair);
+      break;
+  }
+  if (look.headwear === "cap") rect(b, 5, 2 + y0, 6, 3, p.shirt);
+  else if (look.headwear === "beanie") {
+    dot(b, 7, 1 + y0, p.accent);
+    rect(b, 5, 2 + y0, 6, 2, p.accent);
+    rect(b, 5, 4 + y0, 6, 1, p.shirt);
+  }
+  if (look.headset) rect(b, 5, 2 + y0, 6, 1, p.accent);
+}
+
+/** Paso quieto de pie en vista lateral (pierna lejana un poco atrás, sin brazo lejano). */
+const STAND_SIDE: WalkStep = { near: "under", far: "push", arm: "down", farArm: null, y0: 0 };
+
 type Composer = (c: Paint, f: number) => void;
 
 const COMPOSERS: Readonly<Record<CharacterAction, Composer>> = {
@@ -1151,6 +1393,424 @@ const COMPOSERS: Readonly<Record<CharacterAction, Composer>> = {
     rect(b, 3, 12, 1, 3, p.shirt);
     rect(b, 12, 12, 1, 3, p.shirt);
     rect(b, 7, 15, 2, 1, p.skin);
+  },
+
+  /* ----- Fiesta (discoteca) ----- */
+  dance_a: (c, f) => {
+    // Brazos arriba alternos con flexión de rodillas entre medias; notas que suben.
+    const bend = f % 2 === 1 ? 1 : 0;
+    frontBody(c, bend, 0, { eyes: bend === 1 ? "closed" : "open", mouthOpen: bend === 0 });
+    const b = c.g.body;
+    const { p } = c;
+    if (f === 0 || f === 2) {
+      const up = f === 0 ? 3 : 12;
+      const down = f === 0 ? 12 : 3;
+      rect(b, up, 8, 1, 4, p.shirt);
+      dot(b, up, 7, p.skin);
+      armHang(c, down === 3 ? "left" : "right", 0);
+    } else {
+      // Codos fuera, manos a la altura del pecho.
+      dot(b, 3, 12, p.shirt);
+      dot(b, 2, 13, p.shirt);
+      dot(b, 2, 12, p.skin);
+      dot(b, 12, 12, p.shirt);
+      dot(b, 13, 13, p.shirt);
+      dot(b, 13, 12, p.skin);
+    }
+    note(c.g.fx, f < 2 ? 14 : 2, f % 2 === 0 ? 1 : 0);
+  },
+  dance_b: (c, f) => {
+    // Paso disco: brazo en diagonal señalando arriba, la otra mano en la cadera.
+    const right = f < 2;
+    const bend = f % 2 === 1 ? 1 : 0;
+    frontBody(c, bend, 0, { eyes: right ? "right" : "up", mouthOpen: bend === 0 });
+    const b = c.g.body;
+    const { p } = c;
+    const s = right ? 1 : -1;
+    const sx = right ? 12 : 3; // hombro del brazo que señala
+    if (bend === 0) {
+      dot(b, sx, 11, p.shirt);
+      dot(b, sx + s, 10, p.shirt);
+      dot(b, sx + 2 * s, 9, p.shirt);
+      dot(b, sx + 3 * s, 8, p.skin);
+    } else {
+      rect(b, sx, 12, 1, 2, p.shirt);
+      dot(b, sx + s, 11, p.shirt);
+      dot(b, sx + s, 10, p.skin);
+    }
+    // Mano en la cadera (codo hacia fuera).
+    const hx = right ? 3 : 12;
+    dot(b, hx, 12, p.shirt);
+    dot(b, hx - s, 13, p.shirt);
+    dot(b, hx, 14, p.skin);
+    if (bend === 0) note(c.g.fx, right ? 3 : 13, 1);
+  },
+  dance_c: (c, f) => {
+    // Saltitos sin despegar: brazos que bombean arriba y abajo, cuerpo que rebota.
+    const pose = f % 4;
+    const y0 = pose === 1 || pose === 3 ? 1 : 0;
+    frontBody(c, y0, 0, { eyes: "open", mouthOpen: pose === 2 });
+    const b = c.g.body;
+    const { p } = c;
+    if (pose === 0 || pose === 2) {
+      // Brazos en V (más abiertos en el 2).
+      const o = pose === 2 ? 1 : 0;
+      dot(b, 3, 11, p.shirt);
+      dot(b, 3 - o, 10, p.shirt);
+      dot(b, 2 - o, 9, p.skin);
+      dot(b, 12, 11, p.shirt);
+      dot(b, 12 + o, 10, p.shirt);
+      dot(b, 13 + o, 9, p.skin);
+    } else {
+      // Puños al pecho.
+      rect(b, 3, 12 + y0, 1, 2, p.shirt);
+      dot(b, 4, 13 + y0, p.skin);
+      rect(b, 12, 12 + y0, 1, 2, p.shirt);
+      dot(b, 11, 13 + y0, p.skin);
+    }
+    note(c.g.fx, pose < 2 ? 13 : 3, pose % 2 === 0 ? 0 : 2);
+  },
+  dj: (c, f) => {
+    // Detrás de los platos: cascos, una mano rasca el vinilo y la otra marca el ritmo.
+    const bob = f % 2;
+    frontBody(c, bob, 0, { eyes: f === 2 ? "closed" : "open", mouthOpen: false });
+    const b = c.g.body;
+    const { p } = c;
+    // Cascos: diadema de acento y auriculares oscuros.
+    rect(b, 5, 2 + bob, 6, 1, p.accent);
+    rect(b, 4, 5 + bob, 1, 3, p.shoe);
+    rect(b, 11, 5 + bob, 1, 3, p.shoe);
+    // Mesa de mezclas a la altura de la cintura con dos vinilos.
+    rect(b, 2, 15, 12, 3, PROP_DECK);
+    rect(b, 3, 15, 3, 1, PROP_VINYL);
+    rect(b, 10, 15, 3, 1, PROP_VINYL);
+    rect(b, 3, 12, 1, 3, p.shirt);
+    dot(b, f === 1 || f === 2 ? 5 : 4, 14, p.skin);
+    if (f % 2 === 0) {
+      rect(b, 12, 8, 1, 4, p.shirt);
+      dot(b, 12, 7, p.skin);
+    } else {
+      rect(b, 12, 12, 1, 2, p.shirt);
+      dot(b, 11, 14, p.skin);
+    }
+  },
+
+  /* ----- Bar ----- */
+  cheers: (c, f) => {
+    // Brindis: el vaso sube, choca arriba (destello) y vuelve.
+    const height = ([0, 1, 2, 1] as const)[f % 4] ?? 0;
+    frontBody(c, 0, 0, { eyes: f === 3 ? "closed" : "open", mouthOpen: f >= 2 });
+    armHang(c, "left", 0);
+    raiseGlass(c, height);
+    if (f === 2) {
+      dot(c.g.fx, 14, 2, FX_SPARK);
+      dot(c.g.fx, 15, 4, FX_SPARK);
+      dot(c.g.fx, 11, 2, FX_SPARK);
+    }
+  },
+  drink: (c, f) => {
+    // Sorbo de un vaso (como el café, pero con bebida fría y espuma).
+    const sip = f === 2;
+    frontBody(c, 0, 0, { eyes: sip || f === 3 ? "closed" : "open", mouthOpen: false });
+    armHang(c, "left", 0);
+    const b = c.g.body;
+    const { p } = c;
+    if (sip) {
+      rect(b, 12, 11, 1, 2, p.shirt);
+      dot(b, 12, 10, p.skin);
+      glass(b, 10, 7);
+    } else if (f === 1 || f === 3) {
+      rect(b, 12, 11, 1, 3, p.shirt);
+      dot(b, 13, 11, p.skin);
+      glass(b, 13, f === 1 ? 8 : 9);
+    } else {
+      raiseGlass(c, 0);
+    }
+  },
+
+  /* ----- Descanso (sofá, puf, hamaca) ----- */
+  sit_relax: (c, f) => {
+    // Recostado con las manos detrás de la cabeza; parpadeo lento y respiración (codos).
+    seatedBody(c, { eyes: f === 1 ? "closed" : "open", mouthOpen: false });
+    const b = c.g.body;
+    const { p } = c;
+    const breath = f === 1 ? 1 : 0;
+    rect(b, 3, 10 + breath, 1, 4 - breath, p.shirt);
+    dot(b, 4, 9 + breath, p.shirt);
+    rect(b, 12, 10 + breath, 1, 4 - breath, p.shirt);
+    dot(b, 11, 9 + breath, p.shirt);
+  },
+  sit_chat: (c, f) => {
+    // Sentado charlando: mira a su pareja, gesticula y el bocadillo aparece y desaparece.
+    seatedBody(c, { eyes: f === 3 ? "open" : "right", mouthOpen: f % 2 === 0 });
+    const b = c.g.body;
+    const { p } = c;
+    rect(b, 3, 15, 1, 2, p.shirt);
+    dot(b, 4, 17, p.skin);
+    const hy = [13, 12, 14, 13][f % 4] ?? 13;
+    rect(b, 12, 15, 1, 2, p.shirt);
+    rect(b, 13, hy, 1, 16 - hy, p.shirt);
+    dot(b, 13, hy - 1, p.skin);
+    if (f % 2 === 0) {
+      const fx = c.g.fx;
+      rect(fx, 10, 2, 6, 3, FX_SPEECH);
+      dot(fx, 11, 5, FX_SPEECH);
+      dot(fx, 11 + (f === 0 ? 1 : 2), 3, p.shoe);
+      dot(fx, 14, 3, p.shoe);
+    }
+  },
+  nap: (c, f) => {
+    // Siesta sentado: cabeza caída, brazos sobre las piernas y Zz que suben.
+    seatedBody(c, { eyes: "closed", mouthOpen: f === 1 }, 1);
+    const b = c.g.body;
+    const { p } = c;
+    rect(b, 3, 15, 1, 3, p.shirt);
+    dot(b, 4, 18, p.skin);
+    rect(b, 12, 15, 1, 3, p.shirt);
+    dot(b, 11, 18, p.skin);
+    const fx = c.g.fx;
+    const top = f === 0 ? 4 : 1;
+    rect(fx, 12, top, 3, 1, FX_SLEEP);
+    dot(fx, 13, top + 1, FX_SLEEP);
+    rect(fx, 12, top + 2, 3, 1, FX_SLEEP);
+    if (f === 1) {
+      rect(fx, 10, 5, 2, 1, FX_SLEEP);
+      rect(fx, 10, 6, 2, 1, FX_SLEEP);
+    }
+  },
+  read: (c, f) => {
+    // Libro abierto a la altura del pecho; pasa una página y levanta la vista.
+    frontBody(c, 0, 0, { eyes: f === 3 ? "open" : "down", mouthOpen: false });
+    const b = c.g.body;
+    const { p } = c;
+    rect(b, 3, 12, 1, 2, p.shirt);
+    rect(b, 12, 12, 1, 2, p.shirt);
+    rect(b, 5, 12, 6, 1, PROP_PAGE);
+    rect(b, 5, 13, 6, 3, PROP_BOOK);
+    dot(b, 4, 14, p.skin);
+    dot(b, 11, 14, p.skin);
+    if (f === 1) dot(b, 9, 11, PROP_PAGE);
+    if (f === 2) dot(b, 7, 11, PROP_PAGE);
+  },
+  stretch: (c, f) => {
+    // Estiramiento: brazos arriba y balanceo a un lado y al otro.
+    frontBody(c, 0, 0, { eyes: f % 2 === 1 ? "closed" : "open", mouthOpen: f === 1 });
+    const b = c.g.body;
+    const { p } = c;
+    if (f % 2 === 0) {
+      rect(b, 4, 4, 1, 7, p.shirt);
+      rect(b, 11, 4, 1, 7, p.shirt);
+      dot(b, 5, 3, p.skin);
+      dot(b, 10, 3, p.skin);
+      if (f === 2) dot(c.g.fx, 8, 0, FX_SPARK);
+    } else {
+      // Inclinación: un brazo por encima de la cabeza hacia el otro lado.
+      const s = f === 1 ? -1 : 1;
+      const near = s < 0 ? 12 : 3;
+      rect(b, near, 6, 1, 6, p.shirt);
+      dot(b, near - s, 5, p.shirt);
+      dot(b, near - 2 * s, 4, p.skin);
+      armHang(c, s < 0 ? "left" : "right", 0);
+    }
+  },
+  yoga: (c, f) => {
+    // Esterilla bajo los pies: saludo, árbol, guerrero y árbol con los ojos cerrados.
+    const pose = (["stand", "tree", "warrior", "tree"] as const)[f % 4] ?? "stand";
+    yogaLegs(c, pose);
+    frontHairBack(c, 0);
+    frontTorso(c, 0, 0);
+    frontHead(c, 0, 0, { eyes: f === 0 || f === 3 ? "closed" : "open", mouthOpen: false });
+    const b = c.g.body;
+    const { p } = c;
+    if (f === 0) {
+      // Manos juntas delante del pecho.
+      rect(b, 3, 12, 1, 2, p.shirt);
+      rect(b, 12, 12, 1, 2, p.shirt);
+      rect(b, 7, 12, 2, 2, p.skin);
+    } else if (f === 2) {
+      rect(b, 0, 12, 4, 1, p.shirt);
+      rect(b, 12, 12, 4, 1, p.shirt);
+      dot(b, 0, 12, p.skin);
+      dot(b, 15, 12, p.skin);
+    } else {
+      // Brazos estirados sobre la cabeza, manos juntas.
+      rect(b, 4, 3, 1, 8, p.shirt);
+      rect(b, 11, 3, 1, 8, p.shirt);
+      rect(b, 5, 1, 2, 2, p.skin);
+      rect(b, 9, 1, 2, 2, p.skin);
+      if (f === 3) rect(b, 7, 1, 2, 1, p.skin);
+    }
+    rect(c.g.fx, 1, 23, 14, 1, PROP_MAT);
+  },
+  laugh: (c, f) => {
+    // Carcajada: ojos cerrados, boca abierta, mano en la barriga y sacudida.
+    const y0 = f % 2;
+    frontBody(c, y0, 0, { eyes: "closed", mouthOpen: true });
+    const b = c.g.body;
+    const { p } = c;
+    rect(b, 12, 12 + y0, 1, 2, p.shirt);
+    dot(b, 11, 14, p.skin);
+    if (f < 2) armHang(c, "left", y0);
+    else {
+      rect(b, 3, 11 + y0, 1, 2, p.shirt);
+      dot(b, 4, 10 + y0, p.skin);
+    }
+    const fx = c.g.fx;
+    const side = f % 2 === 0 ? 13 : 1;
+    rect(fx, side, 3, 2, 1, FX_SPEECH);
+    rect(fx, side + 1, 1, 1, 1, FX_SPEECH);
+  },
+  high_five: (c, f) => {
+    // De perfil hacia la pareja: el brazo sube y choca (destello) a la altura de la cabeza.
+    const b = c.g.body;
+    const { p } = c;
+    sideBody(c, STAND_SIDE, { eyes: "open", mouthOpen: f >= 2 }, false);
+    if (f === 0) sideArm(c, "down", 0, false);
+    else if (f === 1) {
+      dot(b, 9, 12, p.shirt);
+      dot(b, 10, 11, p.shirt);
+      dot(b, 11, 10, p.shirt);
+      dot(b, 12, 9, p.skin);
+    } else {
+      dot(b, 9, 11, p.shirt);
+      dot(b, 10, 10, p.shirt);
+      dot(b, 10, 9, p.shirt);
+      dot(b, 11, 8, p.shirt);
+      rect(b, 12, f === 2 ? 6 : 7, 1, 2, p.skin);
+    }
+    if (f === 2) {
+      dot(c.g.fx, 14, 4, FX_CONFETTI);
+      dot(c.g.fx, 15, 6, FX_CONFETTI);
+      dot(c.g.fx, 13, 3, FX_CONFETTI);
+      dot(c.g.fx, 15, 3, FX_CONFETTI);
+    } else if (f === 3) {
+      dot(c.g.fx, 14, 5, FX_CONFETTI);
+    }
+  },
+
+  /* ----- Recreación ----- */
+  play_pingpong: (c, f) => {
+    // De perfil, piernas abiertas y rodillas flexionadas; la pala va de atrás a delante.
+    const b = c.g.body;
+    const { p } = c;
+    const y0 = 1;
+    sideLeg(c, "back", false);
+    sideLeg(c, "front", false);
+    if (c.look.bottom === "skirt") rect(b, 5, 17, 6, 2, p.pants);
+    sideHairBack(c, y0);
+    sideTorso(c, y0);
+    sideHead(c, y0, { eyes: "open", mouthOpen: f === 2 });
+    const fx = c.g.fx;
+    switch (f % 4) {
+      case 0:
+        sideArm(c, "back", y0, false);
+        rect(b, 2, 15, 2, 2, PROP_PADDLE);
+        dot(fx, 13, 9, PROP_BALL);
+        break;
+      case 1:
+        sideArm(c, "down", y0, false);
+        rect(b, 7, 18, 2, 2, PROP_PADDLE);
+        dot(fx, 14, 12, PROP_BALL);
+        break;
+      case 2:
+        sideArm(c, "front", y0, false);
+        rect(b, 13, 14, 2, 2, PROP_PADDLE);
+        dot(fx, 15, 13, PROP_BALL);
+        break;
+      default:
+        dot(b, 9, 12, p.shirt);
+        dot(b, 10, 11, p.shirt);
+        dot(b, 11, 10, p.skin);
+        rect(b, 11, 8, 2, 2, PROP_PADDLE);
+        break;
+    }
+  },
+  play_arcade: (c, f) => {
+    // De espaldas frente a la máquina: los codos aporrean los botones y la pantalla destella.
+    const b = c.g.body;
+    const { p } = c;
+    backBody(c, 0);
+    const left = f % 2 === 0 ? 12 : 13;
+    const right = f % 2 === 0 ? 13 : 12;
+    rect(b, 3, 12, 1, 1, p.shirt);
+    dot(b, 3, left, p.shirt);
+    rect(b, 12, 12, 1, 1, p.shirt);
+    dot(b, 12, right, p.shirt);
+    const flash = f < 2 ? FX_SCREEN_A : FX_SCREEN_B;
+    const fx = c.g.fx;
+    if (f % 2 === 0) {
+      dot(fx, 2, 1, flash);
+      dot(fx, 13, 0, flash);
+      dot(fx, 14, 2, flash);
+    } else {
+      dot(fx, 1, 3, flash);
+      dot(fx, 3, 0, flash);
+      dot(fx, 13, 2, flash);
+    }
+  },
+
+  /* ----- Oficina (management, marketing, workspace, infra) ----- */
+  present: (c, f) => {
+    // Delante de la pantalla: brazo alzado con el puntero y la otra mano explicando.
+    frontBody(c, 0, 0, { eyes: "right", mouthOpen: f === 1 || f === 2 });
+    const b = c.g.body;
+    const { p } = c;
+    if (f === 3) {
+      rect(b, 12, 11, 1, 2, p.shirt);
+      dot(b, 13, 11, p.shirt);
+      dot(b, 14, 11, p.skin);
+      dot(b, 15, 10, PROP_POINTER);
+    } else {
+      dot(b, 12, 11, p.shirt);
+      dot(b, 13, 10, p.shirt);
+      dot(b, 14, 9, p.skin);
+      rect(b, 15, f === 1 ? 7 : 6, 1, 3, PROP_POINTER);
+    }
+    if (f === 2) {
+      rect(b, 3, 12, 1, 2, p.shirt);
+      dot(b, 2, 13, p.shirt);
+      dot(b, 2, 12, p.skin);
+    } else {
+      armHang(c, "left", 0);
+    }
+  },
+  phone: (c, f) => {
+    // Teléfono en la oreja (mano izquierda) y gesto con la otra mano.
+    frontBody(c, 0, 0, { eyes: f === 3 ? "up" : "open", mouthOpen: f % 2 === 0 });
+    const b = c.g.body;
+    const { p } = c;
+    rect(b, 3, 11, 1, 3, p.shirt);
+    dot(b, 4, 10, p.shirt);
+    dot(b, 4, 9, p.skin);
+    rect(b, 4, 6, 1, 3, PROP_PHONE);
+    const hy = [13, 12, 14, 13][f % 4] ?? 13;
+    rect(b, 12, 12, 1, 3, p.shirt);
+    rect(b, 13, hy, 1, 15 - hy, p.shirt);
+    dot(b, 13, hy - 1, p.skin);
+  },
+  type_standing: (c, f) => {
+    // De perfil ante un escritorio alto: antebrazo horizontal y dedos que teclean.
+    const b = c.g.body;
+    const { p } = c;
+    const y0 = f >= 2 ? 1 : 0;
+    sideBody(c, { ...STAND_SIDE, y0 }, { eyes: "open", mouthOpen: false }, false);
+    dot(b, 9, 12 + y0, p.shirt);
+    dot(b, 9, 13 + y0, p.shirt);
+    dot(b, 10, 14, p.shirt);
+    dot(b, f % 2 === 0 ? 11 : 12, 14, p.skin);
+    rect(b, 11, 15, 5, 1, PROP_KEYS);
+  },
+  inspect: (c, f) => {
+    // Revisión de equipos con una tableta: mira la pantalla y levanta la vista hacia el rack.
+    frontBody(c, 0, 0, { eyes: f === 2 ? "up" : f === 3 ? "right" : "down", mouthOpen: false });
+    const b = c.g.body;
+    const { p } = c;
+    rect(b, 3, 12, 1, 2, p.shirt);
+    rect(b, 12, 12, 1, 2, p.shirt);
+    rect(b, 5, 13, 6, 3, PROP_TABLET);
+    dot(b, 4, 14, p.skin);
+    dot(b, 11, 14, p.skin);
+    dot(c.g.fx, 6 + (f % 4), 14, FX_SCAN);
   },
 };
 

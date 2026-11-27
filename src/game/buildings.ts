@@ -2,10 +2,11 @@
 // cabina, azotea con baliza de estado y rótulo. Las paredes tienen las cuatro caras y se
 // desvanecen según el ángulo de la cámara para que el interior se vea desde cualquier lado.
 import * as THREE from "three";
-import type { Building, Floor, FloorKind, Selection } from "../lib/types";
+import type { Building, Floor, Selection } from "../lib/types";
 import { DEPARTMENTS, SERVER_STATE_INFO } from "../lib/types";
 import type { LabelBounds } from "./camera";
 import { MaterialKit, MeshBatch, type SharedGeometries } from "./engine/resources";
+import { buildInterior, type DecorWall } from "./interiors/index";
 import {
   CABIN_D,
   CABIN_H,
@@ -67,6 +68,8 @@ export interface LevelView {
   group: THREE.Group;
   floorId: string | null;
   walls: WallEntry[];
+  /** Decoración colgada de las paredes (pantallas, pizarras, neones): se oculta con su pared. */
+  decor?: Readonly<Record<DecorWall, THREE.Group>>;
 }
 
 export interface Animated {
@@ -504,177 +507,28 @@ function buildFloorLevel(
   const target: Selection = { level: "floor", buildingId: building.id, floorId: floor.id };
   const batch = new MeshBatch(g.unitBox);
 
-  // Losa.
+  // Losa (el pavimento y el mobiliario de cada departamento los pone src/game/interiors).
   batch.box(FLOOR_W, SLAB_T, FLOOR_D, 0, SLAB_T / 2, 0, kit.std(mixHex(facade, "#0B1220", 0.25), 0.9));
-  // Pavimento interior ligeramente teñido con el color del departamento.
-  batch.add(
-    g.unitBox,
-    kit.std(mixHex("#1E293B", dept.color, 0.12), 1),
-    new THREE.Matrix4().makeScale(FLOOR_W - 0.2, 0.01, FLOOR_D - 0.2).setPosition(0, SLAB_T + 0.005, 0),
-    false,
-    true,
-  );
   levelFrame(batch, kit, building, FLOOR_H, dept.color);
-  addFurniture(batch, kit, g, group, floor.kind, dept.color, animated);
   // Todo lo estático del piso (losa, muebles, franjas) selecciona el piso.
   registerAll(ctx, batch.flush(group), target);
+  const interior = buildInterior({
+    kind: floor.kind,
+    kit,
+    geometries: g,
+    group,
+    deptColor: dept.color,
+    accentColor: building.skin.accentColor,
+    animated,
+  });
+  registerAll(ctx, interior.pickables, target);
 
   const walls = levelWalls(kit, g, building, wallH, bIndex * 11 + level);
   for (const wall of walls) {
     group.add(wall.mesh);
     ctx.register(wall.mesh, target);
   }
-  return { level, group, floorId: floor.id, walls };
-}
-
-/* ---------------- Mobiliario por tipo de piso ---------------- */
-
-function addFurniture(
-  batch: MeshBatch,
-  kit: MaterialKit,
-  g: SharedGeometries,
-  group: THREE.Group,
-  kind: FloorKind,
-  deptColor: string,
-  animated: Animated[],
-): void {
-  const y0 = SLAB_T;
-  switch (kind) {
-    case "infra": {
-      const rackMat = kit.std("#0F172A", 0.6, 0.3);
-      const ledColors = ["#34D399", "#38BDF8", "#34D399", "#FBBF24", "#34D399", "#38BDF8"];
-      for (let r = 0; r < 4; r++) {
-        const x = -1.45 + r * 0.82;
-        batch.box(0.6, 1.0, 0.55, x, y0 + 0.5, -1.0, rackMat);
-        for (let l = 0; l < 6; l++) {
-          const color = ledColors[(l + r) % ledColors.length] ?? "#34D399";
-          batch.box(0.06, 0.04, 0.02, x - 0.18 + (l % 2) * 0.1, y0 + 0.2 + Math.floor(l / 2) * 0.28, -0.72, kit.basic(color), false);
-        }
-        batch.box(0.44, 0.02, 0.02, x + 0.05, y0 + 0.86, -0.72, kit.basic(deptColor), false);
-      }
-      // Bandeja de cables.
-      batch.box(3.3, 0.05, 0.2, -0.2, y0 + 1.12, -1.05, kit.std("#334155", 0.7, 0.4), false);
-      break;
-    }
-    case "workspace":
-    case "marketing":
-    case "management": {
-      const deskMat = kit.std(kind === "management" ? "#7C4A2D" : "#CBD5E1", 0.75);
-      const legMat = kit.std("#334155", 0.6, 0.3);
-      const screen = kit.basic(mixHex(deptColor, "#E0F2FE", 0.45));
-      const desks = kind === "management" ? [0] : [-1.05, 1.05];
-      const width = kind === "management" ? 1.8 : 1.15;
-      for (const x of desks) {
-        batch.box(width, 0.06, 0.6, x, y0 + 0.55, -0.55, deskMat);
-        batch.box(0.05, 0.52, 0.5, x - width / 2 + 0.06, y0 + 0.26, -0.55, legMat);
-        batch.box(0.05, 0.52, 0.5, x + width / 2 - 0.06, y0 + 0.26, -0.55, legMat);
-        // Monitor.
-        batch.box(0.06, 0.16, 0.06, x, y0 + 0.66, -0.7, legMat);
-        batch.box(0.56, 0.34, 0.05, x, y0 + 0.9, -0.72, kit.std("#0F172A", 0.5));
-        batch.box(0.5, 0.28, 0.01, x, y0 + 0.9, -0.69, screen, false);
-        // Silla.
-        batch.box(0.4, 0.06, 0.4, x, y0 + 0.36, 0.0, kit.std("#1E293B"));
-        batch.box(0.4, 0.4, 0.06, x, y0 + 0.6, 0.18, kit.std("#1E293B"));
-      }
-      if (kind === "marketing") {
-        // Panel de campaña en la pared del fondo.
-        batch.box(0.9, 0.5, 0.02, 0, y0 + 0.95, -FLOOR_D / 2 + WALL_T + 0.02, kit.basic(mixHex(deptColor, "#FFFFFF", 0.2)), false);
-      }
-      if (kind === "management") addPlant(batch, kit, g, 1.45, -1.05, 1);
-      break;
-    }
-    case "bar": {
-      // Barra + estantería con botellas + taburetes.
-      batch.box(3.0, 0.62, 0.5, 0, y0 + 0.31, -0.3, kit.std("#7C4A2D", 0.7));
-      batch.box(3.1, 0.06, 0.58, 0, y0 + 0.65, -0.3, kit.std("#A16207", 0.4, 0.1));
-      batch.box(3.2, 0.06, 0.3, 0, y0 + 0.75, -1.25, kit.std("#4B5563"));
-      const bottleColors = ["#22C55E", "#F59E0B", "#38BDF8", "#EF4444", "#A78BFA", "#FDE68A"];
-      for (let i = 0; i < 9; i++) {
-        const mat = kit.std(bottleColors[i % bottleColors.length] ?? "#22C55E", 0.3, 0.1);
-        batch.piece(g.cylinder, mat, -1.4 + i * 0.35, y0 + 0.93, -1.25, 0.1, 0.3, 0.1);
-      }
-      for (const x of [-1.0, 0, 1.0]) {
-        batch.piece(g.cylinder, kit.std("#334155", 0.6, 0.3), x, y0 + 0.45, 0.25, 0.3, 0.06, 0.3, false);
-        batch.box(0.05, 0.42, 0.05, x, y0 + 0.21, 0.25, kit.std("#1F2937"));
-      }
-      break;
-    }
-    case "disco": {
-      // Pista de baile: 4 materiales que rotan sus colores.
-      const palette = ["#E879F9", "#38BDF8", "#FDE047", "#A78BFA"];
-      const tileMats = palette.map((c, i) =>
-        kit.custom(`disco:${i}`, () => new THREE.MeshBasicMaterial({ color: c, toneMapped: false })),
-      );
-      for (let ix = 0; ix < 5; ix++) {
-        for (let iz = 0; iz < 3; iz++) {
-          const m = tileMats[(ix + iz) % tileMats.length];
-          if (m) batch.box(0.6, 0.02, 0.6, -1.32 + ix * 0.66, y0 + 0.012, -1.0 + iz * 0.66, m, false);
-        }
-      }
-      // Bola de espejos colgada del techo (se anima: no va en el lote).
-      const ball = new THREE.Mesh(
-        g.ball,
-        kit.track(
-          new THREE.MeshStandardMaterial({
-            color: "#E5E7EB",
-            metalness: 0.6,
-            roughness: 0.25,
-            flatShading: true,
-            emissive: "#64748B",
-            emissiveIntensity: 0.4,
-          }),
-        ),
-      );
-      ball.scale.setScalar(0.42);
-      ball.position.set(0, FLOOR_H - 0.42, -0.4);
-      // Gira: no proyecta sombra (el mapa de sombras solo se recalcula cuando algo cambia).
-      ball.castShadow = false;
-      group.add(ball);
-      batch.box(0.02, 0.2, 0.02, 0, FLOOR_H - 0.1, -0.4, kit.std("#94A3B8"), false);
-      // Altavoces (dejan libre el paso hacia la puerta del ascensor).
-      batch.box(0.45, 0.8, 0.4, -1.55, y0 + 0.4, -1.1, kit.std("#111827", 0.5));
-      batch.box(0.45, 0.8, 0.4, 1.55, y0 + 0.4, -1.1, kit.std("#111827", 0.5));
-      let step = -1;
-      const paint = (s: number): void => {
-        const dim = kit.dim;
-        tileMats.forEach((m, i) => m.color.set(palette[(i + s) % palette.length] ?? "#E879F9").multiplyScalar(dim));
-      };
-      animated.push({
-        update: (t) => {
-          ball.rotation.y = t * 0.8;
-          const s = Math.floor(t * 2);
-          if (s !== step) {
-            step = s;
-            paint(s);
-          }
-        },
-        rest: () => {
-          ball.rotation.y = 0;
-          step = -1;
-          paint(0);
-        },
-      });
-      break;
-    }
-    case "recreation": {
-      batch.box(2.6, 0.02, 1.4, 0, y0 + 0.012, -0.6, kit.std("#166534", 1), false);
-      addPlant(batch, kit, g, -1.6, -1.0, 1.1);
-      addPlant(batch, kit, g, 1.45, -1.0, 0.9);
-      addPlant(batch, kit, g, -0.2, -1.15, 0.75);
-      // Banco.
-      batch.box(1.4, 0.07, 0.4, 0.6, y0 + 0.4, -0.45, kit.std("#92400E", 0.7));
-      batch.box(1.4, 0.3, 0.06, 0.6, y0 + 0.6, -0.65, kit.std("#92400E", 0.7));
-      batch.box(0.06, 0.38, 0.36, 0.0, y0 + 0.19, -0.45, kit.std("#1F2937"));
-      batch.box(0.06, 0.38, 0.36, 1.2, y0 + 0.19, -0.45, kit.std("#1F2937"));
-      break;
-    }
-  }
-}
-
-function addPlant(batch: MeshBatch, kit: MaterialKit, g: SharedGeometries, x: number, z: number, size: number): void {
-  batch.piece(g.cylinder, kit.std("#9A3412", 0.8), x, SLAB_T + 0.15 * size, z, 0.3 * size, 0.3 * size, 0.3 * size);
-  const leaves = kit.custom("leaves", () => new THREE.MeshStandardMaterial({ color: "#22C55E", flatShading: true, roughness: 0.8 }));
-  batch.piece(g.leaf, leaves, x, SLAB_T + 0.55 * size, z, 0.55 * size, 0.7 * size, 0.55 * size);
+  return { level, group, floorId: floor.id, walls, decor: interior.decor };
 }
 
 /* ---------------- Hueco del ascensor y cabina ---------------- */
@@ -860,6 +714,20 @@ export function applyWallFade(
     const lv = view.levels[l];
     if (!lv) continue;
     const factors = focusLevel !== null && lv.level === focusLevel ? focusFactor : sideFactor;
+    // La decoración colgada (pantallas, pizarras, neones) desaparece con su pared: no flota.
+    const decor = lv.decor;
+    if (decor) {
+      const back = factors.back >= 0.5;
+      const left = factors.left >= 0.5;
+      if (decor.back.visible !== back) {
+        decor.back.visible = back;
+        visibilityChanged = true;
+      }
+      if (decor.left.visible !== left) {
+        decor.left.visible = left;
+        visibilityChanged = true;
+      }
+    }
     for (let w = 0; w < lv.walls.length; w++) {
       const wall = lv.walls[w];
       if (!wall) continue;

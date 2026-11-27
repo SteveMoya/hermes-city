@@ -63,7 +63,7 @@ export function createBuildingLifeModule(): SceneModule {
       const floors = sortedFloors(building);
       const levels = floors.map((floor) => ({ level: bl.floorById.get(floor.id)?.level ?? 0, kind: floor.kind }));
       const venues = leisureLevels(levels);
-      const life = system.addBuilding(bl, desk, doors, venues);
+      const life = system.addBuilding(bl, desk, doors, venues, levels);
       // El primer agente que puede viajar sale pronto (3–8 s): el ascensor se ve en marcha al cargar.
       let firstSoon = true;
       for (const floor of floors) {
@@ -74,7 +74,8 @@ export function createBuildingLifeModule(): SceneModule {
           if (!actor) continue;
           const soon = firstSoon && canTravel(agent.state);
           if (soon) firstSoon = false;
-          system.addMover(actor, life, { homeLevel: fl.level, venues, firstSoon: soon }, agent.state, now);
+          // Actividades en su propio piso (escritorio, racks, cámara, cabina de DJ…) entre escapadas.
+          system.addMover(actor, life, { homeLevel: fl.level, venues, firstSoon: soon, homeActivity: true }, agent.state, now);
         }
       }
     }

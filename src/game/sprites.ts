@@ -331,6 +331,32 @@ export function createCharacterTexture(
   return entry;
 }
 
+/**
+ * Textura de canvas cacheada por clave (interiores: suelos, pantallas, rótulos de neón). Vive en
+ * la misma caché que el resto: se libera con clearTextureCache al destruir la escena.
+ */
+export function cachedCanvasTexture(
+  key: string,
+  draw: () => HTMLCanvasElement,
+  opts: { pixelated?: boolean; repeat?: readonly [number, number] } = {},
+): THREE.CanvasTexture {
+  return cached(`canvas:${key}`, () => {
+    const texture = new THREE.CanvasTexture(draw());
+    texture.colorSpace = THREE.SRGBColorSpace;
+    const pixelated = opts.pixelated !== false;
+    texture.magFilter = pixelated ? THREE.NearestFilter : THREE.LinearFilter;
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
+    texture.generateMipmaps = true;
+    texture.anisotropy = 4;
+    if (opts.repeat) {
+      texture.wrapS = THREE.RepeatWrapping;
+      texture.wrapT = THREE.RepeatWrapping;
+      texture.repeat.set(opts.repeat[0], opts.repeat[1]);
+    }
+    return texture;
+  });
+}
+
 export function createWindowTexture(opts: WindowTextureOptions): THREE.CanvasTexture {
   const key = `win:${opts.facadeColor}:${opts.accentColor}:${opts.timeOfDay}:${opts.seed}`;
   return cached(key, () => pixelTexture(createWindowCanvas(opts)));
