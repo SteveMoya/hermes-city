@@ -1,0 +1,41 @@
+# Hermes City (agents.city)
+
+> El IT Manager de tus servidores y agentes de Hermes, con forma de city builder 3D: cada edificio es un servidor, cada piso un departamento y cada agente es un sprite que trabaja, piensa o descansa según su estado real.
+
+- Sitio: https://agents.stevemoya.me/
+- Repositorio: https://github.com/SteveMoya/agents-city
+- Licencia: MIT (código abierto)
+- Idioma: español
+- Stack: Astro 7 + React 19 + Three.js en el frontend; Cloudflare Workers, Durable Objects y D1 en el backend; connector en Go.
+
+## Qué muestra
+
+- Una ciudad isométrica 3D navegable (zoom, giro, ciclo día/noche) que se puede leer de un vistazo.
+- Cada edificio es un servidor y su altura refleja los pisos (departamentos) que tiene.
+- Cada agente de Hermes es un sprite animado: trabaja, piensa, espera o descansa según su estado.
+- Alertas cuando un servidor se queda sin disco, sin memoria o un agente lleva demasiado tiempo en error.
+- Vista pública de solo lectura con proyección por lista blanca: ids opacos y estado en línea/sin conexión, sin nombres, hosts, métricas ni tareas.
+
+## Cómo funciona
+
+1. Un connector (binario Go) se instala en cada servidor y abre una conexión saliente hacia el Worker; no hay que abrir puertos ni guardar claves SSH en la nube.
+2. El connector envía métricas medidas cada 15 s y el estado en vivo de los agentes de Hermes (solo metadatos de ~/.hermes).
+3. El Worker guarda el mundo en D1 y lo difunde por WebSocket desde un Durable Object.
+4. Sin datos medidos no se inventan datos: un edificio sin connector aparece sin conexión.
+
+## Preguntas frecuentes
+
+### ¿Necesito abrir puertos en mis servidores?
+No. El connector inicia la conexión hacia Cloudflare; el servidor no expone nada a Internet.
+
+### ¿La vista pública expone mis servidores?
+No. El servidor envía una proyección por lista blanca: ids opacos, etiquetas «Servidor N», estado en línea/sin conexión y agentes animados. No hay nombres, hosts, métricas, tareas ni alertas.
+
+### ¿La terminal web ejecuta lo que diga un modelo?
+No. La terminal es de solo lectura por defecto, exige allowlist y auditoría cifrada antes de ejecutar, y la terminal completa exige habilitarla por edificio y confirmarla en cada sesión.
+
+## Enlaces
+
+- Código: https://github.com/SteveMoya/agents-city
+- Guía de despliegue: https://github.com/SteveMoya/agents-city/blob/main/docs/DEPLOY.md
+- Seguridad: https://github.com/SteveMoya/agents-city/blob/main/SECURITY.md

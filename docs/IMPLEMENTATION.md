@@ -369,7 +369,7 @@ Modelo de amenaza resumido:
 | Robo del token del connector | Token de un solo uso, hash en base, revocación inmediata |
 | Worker comprometido | No guarda claves SSH; solo el secreto de sesión |
 | Inyección de comandos desde la UI | Allowlist + confirmación + auditoría; el PTY ejecuta lo que el usuario escribe, nunca el LLM |
-| Exposición del panel | Cloudflare Access, `noindex`, rate limiting |
+| Exposición del panel | Cloudflare Access, sesión firmada (`ac_session` + `X-AC-Client`/`Origin`), rate limiting |
 | Fuga de secretos al repo | `.dev.vars` y `.env` en `.gitignore`; revisión en CI |
 
 Checklist antes de cada deploy:
@@ -525,3 +525,4 @@ docker compose up             # demo completo sin Cloudflare
 | 2026-11-26 | El connector nunca sigue redirecciones; solo acepta un nombre de modelo escalar; redacta secretos en títulos/tareas (connector y Worker) | El token de un uso y el Bearer no viajan a otro host; nada de `api_key` en el estado publicado |
 | 2026-11-26 | Se quitan controles bidi y de anchura cero en el borde del Worker | Sin suplantación visual de nombres o hosts |
 | 2026-11-26 | Pendiente: rate limit en rutas de máquina (A7) y fallos de auditoría de cierre/alta/revocación solo registrados (A8) | Fuera del alcance de la corrección; coste/DoS, no acceso |
+| 2026-11-27 | SEO/GEO: metadatos, Open Graph, JSON-LD y `<noscript>` con contenido en `src/pages/index.astro`; `robots.txt` y `sitemap.xml` generados en el build; `llms.txt`, favicon, icono de iOS y OG image 1200×630 en `public/`; enlace a GitHub en la vista pública; el `X-Robots-Tag: noindex` de `public/_headers` queda acotado a `/debug` | El panel sigue cerrado sin sesión y la proyección pública no cambia (lista blanca): solo se permite descubrir el producto y que los motores generativos lo entiendan |
