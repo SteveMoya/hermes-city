@@ -1,0 +1,5 @@
+# Panel privado: nunca indexable (PRD §8, IMPLEMENTATION §8).
+/*
+  X-Robots-Tag: noindex, nofollow
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
