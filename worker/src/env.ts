@@ -17,4 +17,12 @@ export interface Env {
    * Sin él, las rutas de terminal responden 503 (fallan cerradas).
    */
   AES_KEY?: string;
+  /** Administrador (Fase 4). Sin ADMIN_* válidos + SESSION_SECRET, el login responde 503 (la vista pública sigue). */
+  ADMIN_USERNAME?: string;
+  /** Contraseña en claro (≥ 8 caracteres). Si también hay ADMIN_PASSWORD_HASH, manda el hash. */
+  ADMIN_PASSWORD?: string;
+  /** `pbkdf2-sha256$<iteraciones>$<sal b64>$<hash b64>` (pnpm worker:hash-password). Recomendado. */
+  ADMIN_PASSWORD_HASH?: string;
+  /** ≥ 32 bytes en base64 o hex: firma la cookie de sesión y deriva los ids opacos y los hashes de IP. */
+  SESSION_SECRET?: string;
 }

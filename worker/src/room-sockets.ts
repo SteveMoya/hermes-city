@@ -11,6 +11,11 @@ import { isLineState, type LineState } from "./terminal";
 export const TAG_WORLD = "world";
 export const TAG_CONNECTOR = "connector";
 export const TAG_TERMINAL = "terminal";
+/** Navegadores anónimos de /ws/public: solo reciben public.snapshot y pong. NUNCA llevan TAG_WORLD. */
+export const TAG_PUBLIC = "public";
+export const publicIpTag = (ipHash: string): string => `public-ip:${ipHash}`;
+/** Sockets de administrador (mundo y terminal) ligados a una sesión de login. */
+export const sessionTag = (sid: string): string => `sess:${sid}`;
 export const connectorTag = (connectorId: string): string => `connector:${connectorId}`;
 export const connectorBuildingTag = (buildingId: string): string => `connector-b:${buildingId}`;
 export const terminalBuildingTag = (buildingId: string): string => `terminal-b:${buildingId}`;
@@ -31,6 +36,9 @@ export interface TerminalAttachment {
   sessionId: string;
   /** Email de Access (o "dev" con el bypass local): actor de la auditoría. */
   actor: string;
+  /** Sesión de login que abrió el socket y su caducidad (segundos Unix); ausentes con Access o el bypass local. */
+  sid?: string;
+  exp?: number;
   /** null = aún sin term.open (o ya cerrada). */
   mode: TerminalMode | null;
   /** readonly: lista para term.exec · pty: el connector confirmó pty.opened. */
@@ -43,6 +51,15 @@ export interface TerminalAttachment {
 
 export interface WorldAttachment {
   kind: "world";
+  sid?: string;
+  exp?: number;
+}
+
+/** Socket anónimo de la vista pública: solo el hash de la IP y su última actividad (ms). */
+export interface PublicAttachment {
+  kind: "public";
+  ipHash: string;
+  lastActivityAt: number;
 }
 
 /** Adjunto ilegible o de forma desconocida: el socket se cierra (nunca se trata como otro tipo). */
@@ -50,7 +67,7 @@ export interface InvalidAttachment {
   kind: "invalid";
 }
 
-export type SocketAttachment = ConnectorAttachment | TerminalAttachment | WorldAttachment | InvalidAttachment;
+export type SocketAttachment = ConnectorAttachment | TerminalAttachment | WorldAttachment | PublicAttachment | InvalidAttachment;
 
 /** Lo mínimo del DurableObjectState que usa la selección de sockets (se prueba con un doble). */
 export interface SocketHub {
@@ -61,6 +78,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** sid y exp van juntos o ausentes; cualquier otra forma invalida el adjunto. */
+function readSession(raw: Record<string, unknown>): { sid: string; exp: number } | Record<string, never> | "invalid" {
+  const sid = raw["sid"];
+  const exp = raw["exp"];
+  if (sid === undefined && exp === undefined) return {};
+  if (typeof sid === "string" && typeof exp === "number") return { sid, exp };
+  return "invalid";
+}
+
 /**
  * Lee el adjunto (lo escribe solo este objeto, pero se valida igual). Sin adjunto = world (los
  * sockets de mundo aceptados antes de T10 no tenían); cualquier forma desconocida = invalid.
@@ -69,7 +95,16 @@ export function attachmentOf(ws: WebSocket): SocketAttachment {
   const raw: unknown = ws.deserializeAttachment();
   if (raw === null || raw === undefined) return { kind: "world" };
   if (!isRecord(raw)) return { kind: "invalid" };
-  if (raw["kind"] === "world") return { kind: "world" };
+  if (raw["kind"] === "world") {
+    const session = readSession(raw);
+    return session === "invalid" ? { kind: "invalid" } : { kind: "world", ...session };
+  }
+  if (raw["kind"] === "public") {
+    const ipHash = raw["ipHash"];
+    const lastActivityAt = raw["lastActivityAt"];
+    if (typeof ipHash === "string" && typeof lastActivityAt === "number") return { kind: "public", ipHash, lastActivityAt };
+    return { kind: "invalid" };
+  }
   if (raw["kind"] === "connector") {
     const connectorId = raw["connectorId"];
     const buildingId = raw["buildingId"];
@@ -94,7 +129,9 @@ export function attachmentOf(ws: WebSocket): SocketAttachment {
       typeof lastActivityAt === "number" &&
       isLineState(line)
     ) {
-      return { kind: "terminal", buildingId, sessionId, actor, mode, ready, openedAt, lastActivityAt, line };
+      const session = readSession(raw);
+      if (session === "invalid") return { kind: "invalid" };
+      return { kind: "terminal", buildingId, sessionId, actor, ...session, mode, ready, openedAt, lastActivityAt, line };
     }
   }
   return { kind: "invalid" };
@@ -122,6 +159,6 @@ export function closeQuietly(ws: WebSocket, code: number, reason: string): void 
   }
 }
 
-export function jsonResponse(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8" } });
+export function jsonResponse(status: number, body: unknown, extraHeaders: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", ...extraHeaders } });
 }

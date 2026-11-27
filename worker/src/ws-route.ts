@@ -11,7 +11,10 @@ import {
   attachmentOf,
   connectorBuildingTag,
   connectorTag,
+  publicIpTag,
+  sessionTag,
   TAG_CONNECTOR,
+  TAG_PUBLIC,
   TAG_TERMINAL,
   TAG_WORLD,
   terminalBuildingTag,
@@ -19,7 +22,7 @@ import {
   type SocketHub,
 } from "./room-sockets";
 
-export const SOCKET_ROUTES = ["world", "terminal", "connector"] as const;
+export const SOCKET_ROUTES = ["world", "terminal", "connector", "public"] as const;
 export type SocketRouteKind = (typeof SOCKET_ROUTES)[number];
 
 /** Cabeceras internas Worker → DO. Solo las fija el Worker (las del cliente se borran). */
@@ -27,15 +30,27 @@ export const ROUTE_HEADER = "X-AC-Route";
 export const CONNECTOR_ID_HEADER = "X-AC-Connector-Id";
 export const BUILDING_ID_HEADER = "X-AC-Building-Id";
 export const ACTOR_HEADER = "X-AC-Actor";
+/** Fase 4: hash (hex) de la IP del visitante, solo para los topes del socket público. */
+export const IP_HEADER = "X-AC-Ip";
+/** Fase 4: sesión de login que abrió un socket de administrador (id y caducidad en segundos Unix). */
+export const SESSION_ID_HEADER = "X-AC-Session-Id";
+export const SESSION_EXP_HEADER = "X-AC-Session-Exp";
 
 const INTERNAL_PREFIX = "x-ac-";
 /** Credenciales del navegador o del connector: nunca viajan al Durable Object. */
-const CREDENTIAL_HEADERS: ReadonlySet<string> = new Set(["authorization", "cookie", "cf-access-jwt-assertion"]);
+/** La IP del visitante tampoco viaja en claro al DO: solo su HMAC (X-AC-Ip) para los topes. */
+const CREDENTIAL_HEADERS: ReadonlySet<string> = new Set(["authorization", "cookie", "cf-access-jwt-assertion", "cf-connecting-ip"]);
+
+export interface RouteSession {
+  sid: string;
+  exp: number;
+}
 
 export type SocketRoute =
-  | { kind: "world" }
-  | { kind: "terminal"; buildingId: string; actor: string }
-  | { kind: "connector"; connectorId: string; buildingId: string };
+  | { kind: "world"; session?: RouteSession }
+  | { kind: "terminal"; buildingId: string; actor: string; session?: RouteSession }
+  | { kind: "connector"; connectorId: string; buildingId: string }
+  | { kind: "public"; ipHash: string };
 
 export type RouteResolution = { ok: true; route: SocketRoute } | { ok: false; status: 400; error: string };
 
@@ -63,24 +78,50 @@ export function buildRoomRequest(raw: Request, kind: SocketRouteKind, internal: 
 
 const bad = (error: string): RouteResolution => ({ ok: false, status: 400, error });
 
+const SID_PATTERN = /^[0-9a-f]{32}$/;
+const IP_HASH_PATTERN = /^[0-9a-f]{16,64}$/;
+
+/** sid y exp van juntos o ausentes y con forma estricta; si no, la petición es inconsistente. */
+function readRouteSession(headers: Headers): { ok: true; session?: RouteSession } | { ok: false } {
+  const sid = headers.get(SESSION_ID_HEADER);
+  const exp = headers.get(SESSION_EXP_HEADER);
+  if (sid === null && exp === null) return { ok: true };
+  if (sid === null || exp === null || !SID_PATTERN.test(sid) || !/^\d{1,12}$/.test(exp)) return { ok: false };
+  return { ok: true, session: { sid, exp: Number(exp) } };
+}
+
 /** Despacho del DO: el tipo sale SOLO de X-AC-Route. Desconocido o incompleto → 400. */
 export function resolveSocketRoute(headers: Headers): RouteResolution {
   const kind = headers.get(ROUTE_HEADER);
   const connectorId = headers.get(CONNECTOR_ID_HEADER);
   const buildingId = headers.get(BUILDING_ID_HEADER);
   const actor = headers.get(ACTOR_HEADER);
+  const ip = headers.get(IP_HEADER);
+  const session = readRouteSession(headers);
+  // La IP solo la lleva el socket público, y este solo la lleva a ella.
+  if (kind !== "public" && ip !== null) return bad("Cabecera de IP en un socket que no es público");
   switch (kind) {
     case "connector":
       if (!connectorId || !buildingId) return bad("Petición de connector incompleta");
+      if (headers.has(SESSION_ID_HEADER) || headers.has(SESSION_EXP_HEADER)) return bad("Un connector no lleva sesión de login");
       return { ok: true, route: { kind: "connector", connectorId, buildingId } };
     case "terminal":
       // Una credencial de connector SOLO produce sockets de connector.
       if (connectorId !== null) return bad("Una sesión de terminal no lleva credencial de connector");
       if (!buildingId || !actor) return bad("Petición de terminal incompleta");
-      return { ok: true, route: { kind: "terminal", buildingId, actor } };
+      if (!session.ok) return bad("Sesión de login no válida");
+      return { ok: true, route: session.session ? { kind: "terminal", buildingId, actor, session: session.session } : { kind: "terminal", buildingId, actor } };
     case "world":
       if (connectorId !== null) return bad("Un socket de mundo no lleva credencial de connector");
-      return { ok: true, route: { kind: "world" } };
+      if (!session.ok) return bad("Sesión de login no válida");
+      return { ok: true, route: session.session ? { kind: "world", session: session.session } : { kind: "world" } };
+    case "public":
+      // Un socket público es anónimo: ninguna identidad, credencial ni sesión.
+      if (connectorId !== null || buildingId !== null || actor !== null || headers.has(SESSION_ID_HEADER) || headers.has(SESSION_EXP_HEADER)) {
+        return bad("Un socket público no lleva identidad");
+      }
+      if (ip === null || !IP_HASH_PATTERN.test(ip)) return bad("Petición pública sin hash de IP");
+      return { ok: true, route: { kind: "public", ipHash: ip } };
     default:
       return bad("Tipo de socket desconocido");
   }
@@ -92,9 +133,11 @@ export function socketTags(route: SocketRoute, sessionId: string): string[] {
     case "connector":
       return [TAG_CONNECTOR, connectorTag(route.connectorId), connectorBuildingTag(route.buildingId)];
     case "terminal":
-      return [TAG_TERMINAL, terminalBuildingTag(route.buildingId), terminalSessionTag(sessionId)];
+      return [TAG_TERMINAL, terminalBuildingTag(route.buildingId), terminalSessionTag(sessionId), ...(route.session ? [sessionTag(route.session.sid)] : [])];
     case "world":
-      return [TAG_WORLD];
+      return route.session ? [TAG_WORLD, sessionTag(route.session.sid)] : [TAG_WORLD];
+    case "public":
+      return [TAG_PUBLIC, publicIpTag(route.ipHash)];
   }
 }
 

@@ -3,11 +3,13 @@
 import type { AgentStateEvent, ConnectorTokenRequest, MetricsEvent, TerminalToggleRequest } from "../../src/lib/protocol";
 import {
   AGENT_STATES,
+  BUILDING_STYLES,
   FLOOR_KINDS,
   SERVER_STATES,
   SPRITE_PALETTES,
   type AgentState,
   type BuildingMetrics,
+  type BuildingStyle,
   type FloorKind,
   type ServerState,
   type SpritePaletteName,
@@ -114,7 +116,17 @@ export interface SkinInput {
   facadeColor?: string;
   accentColor?: string;
   timeOfDay?: TimeOfDay;
+  style?: BuildingStyle;
 }
+
+/** Piso inicial al crear un servidor: la posición sale del orden (0 = planta baja). */
+export interface FloorTemplate {
+  name: string;
+  kind: FloorKind;
+  capacity?: number;
+}
+
+export const MAX_INITIAL_FLOORS = 20;
 
 export interface BuildingInput {
   id?: string;
@@ -126,6 +138,8 @@ export interface BuildingInput {
   state?: ServerState;
   skin?: SkinInput;
   position?: { x: number; z: number };
+  /** Solo al crear. */
+  floors?: FloorTemplate[];
 }
 
 function skinField(obj: Obj): Field<SkinInput> {
@@ -144,7 +158,32 @@ function skinField(obj: Obj): Field<SkinInput> {
     if (tod !== "day" && tod !== "night") return { ok: false, error: "skin.timeOfDay debe ser day o night" };
     skin.timeOfDay = tod;
   }
+  const style = value["style"];
+  if (style !== undefined) {
+    if (!includes(BUILDING_STYLES, style)) return { ok: false, error: `skin.style debe ser uno de: ${BUILDING_STYLES.join(", ")}` };
+    skin.style = style;
+  }
   return { ok: true, value: skin };
+}
+
+function floorsField(obj: Obj): Field<FloorTemplate[]> {
+  const value = obj["floors"];
+  if (value === undefined) return { ok: true, value: undefined };
+  if (!Array.isArray(value)) return { ok: false, error: "floors debe ser una lista" };
+  if (value.length > MAX_INITIAL_FLOORS) return { ok: false, error: `floors admite como máximo ${MAX_INITIAL_FLOORS} pisos` };
+  const floors: FloorTemplate[] = [];
+  for (const [index, raw] of value.entries()) {
+    if (!isObject(raw)) return { ok: false, error: `floors[${index}] debe ser un objeto` };
+    const name = str(raw, "name", 64, { required: true });
+    if (!name.ok) return { ok: false, error: `floors[${index}].${name.error}` };
+    const kind = enumField(raw, "kind", FLOOR_KINDS, true);
+    if (!kind.ok) return { ok: false, error: `floors[${index}].${kind.error}` };
+    const capacity = num(raw, "capacity", 1, 50, { integer: true });
+    if (!capacity.ok) return { ok: false, error: `floors[${index}].${capacity.error}` };
+    if (name.value === undefined || kind.value === undefined) return { ok: false, error: `floors[${index}] incompleto` };
+    floors.push(capacity.value === undefined ? { name: name.value, kind: kind.value } : { name: name.value, kind: kind.value, capacity: capacity.value });
+  }
+  return { ok: true, value: floors };
 }
 
 function positionField(obj: Obj): Field<{ x: number; z: number }> {
@@ -169,6 +208,7 @@ function buildingFields(body: Obj, creating: boolean): Result<BuildingInput> {
     state: enumField(body, "state", SERVER_STATES),
     skin: skinField(body),
     position: positionField(body),
+    floors: creating ? floorsField(body) : { ok: true, value: undefined },
   });
 }
 
@@ -184,6 +224,7 @@ export function parseCreateBuilding(body: unknown): Result<BuildingInput & { nam
 export function parsePatchBuilding(body: unknown): Result<BuildingInput> {
   if (!isObject(body)) return fail("El cuerpo debe ser un objeto JSON");
   if ("id" in body) return fail("id no se puede modificar");
+  if ("floors" in body) return fail("floors solo se admite al crear (usa /api/floors para editar pisos)");
   const result = buildingFields(body, false);
   if (result.ok && Object.keys(result.value).length === 0) return fail("No hay campos que actualizar");
   return result;

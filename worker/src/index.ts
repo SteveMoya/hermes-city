@@ -4,12 +4,14 @@
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
-import type { ConnectorTokenResponse } from "../../src/lib/protocol";
-import { openAuditRecord, sealAuditRecord, type AuditInput } from "./audit";
-import { accessAuth, type AuthVariables } from "./auth";
+import { CLIENT_HEADER, type ConnectorTokenResponse } from "../../src/lib/protocol";
+import { openAuditRecord, type AuditInput } from "./audit";
+import { authorize, DEV_ORIGINS, originMatches, type AuthVariables } from "./auth";
+import { authRoutes } from "./auth-routes";
+import { writeAuditEntry } from "./audit-log";
 import { D1ConnectorRepository } from "./connector-db";
 import { authenticateConnector, installCommand, mintConnectorToken, registerConnector } from "./connectors";
-import { auditKeyErrorMessage, importAuditKey, randomToken } from "./crypto";
+import { auditKeyErrorMessage, importAuditKey, randomToken, sha256Hex } from "./crypto";
 import { D1WorldRepository, RepoError, type WorldRepository } from "./db";
 import type { Env } from "./env";
 import { resolveAuthMode } from "./jwt";
@@ -30,7 +32,17 @@ import {
   type Result,
 } from "./validation";
 import type { RoomResult } from "./world-do";
-import { ACTOR_HEADER, BUILDING_ID_HEADER, buildRoomRequest, CONNECTOR_ID_HEADER, type SocketRouteKind } from "./ws-route";
+import { ipHash } from "./derived";
+import {
+  ACTOR_HEADER,
+  BUILDING_ID_HEADER,
+  buildRoomRequest,
+  CONNECTOR_ID_HEADER,
+  IP_HEADER,
+  SESSION_EXP_HEADER,
+  SESSION_ID_HEADER,
+  type SocketRouteKind,
+} from "./ws-route";
 
 export { WorldRoom } from "./world-do";
 
@@ -38,9 +50,6 @@ type AppEnv = { Bindings: Env; Variables: AuthVariables };
 type Ctx = Context<AppEnv>;
 
 const app = new Hono<AppEnv>();
-
-/** Orígenes del frontend en desarrollo (astro dev / preview). CORS solo con DEV_AUTH_BYPASS. */
-const DEV_ORIGINS = new Set(["http://localhost:4321", "http://127.0.0.1:4321"]);
 
 function room(env: Env) {
   return env.WORLD_ROOM.get(env.WORLD_ROOM.idFromName(env.WORLD_ID));
@@ -74,14 +83,15 @@ app.use(
   cors({
     origin: (origin, c: Ctx) => (resolveAuthMode(c.env) === "dev-bypass" && DEV_ORIGINS.has(origin) ? origin : null),
     allowMethods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allowHeaders: ["Content-Type"],
+    allowHeaders: ["Content-Type", CLIENT_HEADER],
     maxAge: 600,
   }),
 );
 
 app.use("/api/*", bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: "Cuerpo demasiado grande (máx. 64 KB)" }, 413) }));
-app.use("/api/*", accessAuth());
-app.use("/ws/*", accessAuth());
+// Fase 4: UN solo punto de autorización sobre TODAS las rutas (lista blanca pública exacta; lo demás
+// exige administrador). Las rutas de sesión van montadas más abajo y son públicas por esa lista.
+app.use("*", authorize());
 
 // --- Utilidades ---
 
@@ -110,10 +120,8 @@ function actorOf(c: Ctx): string {
 }
 
 /** Escribe una entrada de auditoría; sin AES_KEY se registra el hecho pero no el detalle. */
-async function writeAudit(env: Env, input: AuditInput): Promise<void> {
-  const key = await importAuditKey(env.AES_KEY);
-  const record = await sealAuditRecord(key.ok ? key.key : null, input, crypto.randomUUID(), new Date().toISOString());
-  await connectorRepo(env).insertAudit(record);
+function writeAudit(env: Env, input: AuditInput): Promise<void> {
+  return writeAuditEntry(env, input);
 }
 
 /** Rutas de terminal y auditoría: sin AES_KEY válida responden 503 (fallan cerradas). */
@@ -125,11 +133,7 @@ async function requireAuditKey(c: Ctx): Promise<CryptoKey | Response> {
 /** Defensa contra secuestro de WebSocket entre sitios (mismo criterio en /ws/world y /ws/terminal). */
 function originAllowed(c: Ctx): boolean {
   // Los clientes sin navegador no envían Origin.
-  const origin = c.req.header("Origin");
-  if (origin === undefined) return true;
-  const sameOrigin = origin === new URL(c.req.url).origin;
-  const devOrigin = resolveAuthMode(c.env) === "dev-bypass" && DEV_ORIGINS.has(origin);
-  return sameOrigin || devOrigin;
+  return originMatches(c);
 }
 
 /**
@@ -163,8 +167,25 @@ async function mutate(c: Ctx, write: (r: WorldRepository) => Promise<void>, onSu
 
 // --- Rutas ---
 
+app.route("/api/auth", authRoutes);
+
 /** Comprobación de vida pública (sin datos): útil para el balanceador y el connector. */
 app.get("/api/health", (c) => c.json({ ok: true }));
+
+/**
+ * Vista pública (Fase 4): SOLO la proyección con lista blanca que construye el WorldRoom. Caché
+ * pública corta (5 s), ETag fuerte y 304. Nunca depende de la sesión: con o sin cookie sale lo mismo.
+ */
+app.get("/api/public/world", async (c) => {
+  const world = await room(c.env).getPublicWorld();
+  if (!world) return c.json({ error: "Mundo no disponible" }, 503);
+  const body = JSON.stringify(world);
+  const etag = `"${(await sha256Hex(body)).slice(0, 32)}"`;
+  const headers = { ETag: etag, "Cache-Control": "public, max-age=5" };
+  const candidates = (c.req.header("If-None-Match") ?? "").split(",").map((v) => v.trim());
+  if (candidates.includes(etag)) return new Response(null, { status: 304, headers });
+  return new Response(body, { status: 200, headers: { ...headers, "Content-Type": "application/json; charset=UTF-8" } });
+});
 
 app.get("/api/world", async (c) => {
   const snapshot = await room(c.env).getSnapshot();
@@ -196,9 +217,30 @@ app.patch("/api/buildings/:id", async (c) => {
   return mutate(c, (r) => r.updateBuilding(c.env.WORLD_ID, id, parsed.value), () => c.json({ id }));
 });
 
+/**
+ * Borrar un servidor (Fase 4): revoca sus connectors en D1 y corta sus sockets AL INSTANTE (antes del
+ * borrado), cascada de pisos/agentes/métricas/alertas/connectors, la auditoría se conserva y el
+ * WorldRoom recarga y difunde world.changed (también a la vista pública).
+ */
 app.delete("/api/buildings/:id", async (c) => {
   const id = c.req.param("id");
-  return mutate(c, (r) => r.deleteBuilding(c.env.WORLD_ID, id), () => c.body(null, 204));
+  const store = connectorRepo(c.env);
+  if (!(await store.buildingExists(c.env.WORLD_ID, id))) return c.json({ error: `No existe el servidor ${id}` }, 404);
+  const revokedIds = await store.revokeAllForBuilding(c.env.WORLD_ID, id, new Date().toISOString());
+  await room(c.env).buildingDeleting(id, revokedIds);
+  const response = await mutate(c, (r) => r.deleteBuilding(c.env.WORLD_ID, id), () => c.body(null, 204));
+  if (response.status === 204) {
+    // La auditoría nunca bloquea el borrado: sin AES_KEY se registra el hecho sin detalle.
+    try {
+      for (const connectorId of revokedIds) {
+        await writeAudit(c.env, { buildingId: id, sessionId: null, actor: actorOf(c), kind: "connector.revoke", mode: null, detail: `connector=${connectorId} (servidor eliminado)` });
+      }
+      await writeAudit(c.env, { buildingId: id, sessionId: null, actor: actorOf(c), kind: "building.delete", mode: null, detail: `servidor=${id}` });
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", msg: "api: no se pudo auditar el borrado del servidor", error: String(error) }));
+    }
+  }
+  return response;
 });
 
 // Pisos
@@ -382,14 +424,35 @@ app.get("/ws/connector", async (c) => {
   return forwardUpgrade(c, "connector", { [CONNECTOR_ID_HEADER]: auth.connectorId, [BUILDING_ID_HEADER]: auth.buildingId });
 });
 
-// WebSocket en vivo: autenticado por el middleware, servido por el WorldRoom.
+/** Cabeceras internas con la sesión de login (si la hay): el DO cierra el socket al caducar o al hacer logout. */
+function sessionHeaders(c: Ctx): Record<string, string> {
+  const sid = c.get("sid");
+  const exp = c.get("sessionExp");
+  return sid !== undefined && exp !== undefined ? { [SESSION_ID_HEADER]: sid, [SESSION_EXP_HEADER]: String(exp) } : {};
+}
+
+// WebSocket en vivo de ADMINISTRADOR: autenticado por el middleware, servido por el WorldRoom.
 app.get("/ws/world", async (c) => {
   if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") {
     return c.json({ error: "Se esperaba una conexión WebSocket" }, 426);
   }
   // El Origin del navegador debe ser el propio sitio (o el dev server en modo local).
   if (!originAllowed(c)) return c.json({ error: "Origen no permitido" }, 403);
-  return forwardUpgrade(c, "world");
+  return forwardUpgrade(c, "world", sessionHeaders(c));
+});
+
+/**
+ * WebSocket PÚBLICO (sin login): el Worker, no el cliente, fija el rol "public" en la petición
+ * canónica al DO. El DO solo le envía public.snapshot y pong. La IP viaja hasheada (HMAC) para
+ * los topes por IP; nunca la IP en claro.
+ */
+app.get("/ws/public", async (c) => {
+  if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") {
+    return c.json({ error: "Se esperaba una conexión WebSocket" }, 426);
+  }
+  if (!originAllowed(c)) return c.json({ error: "Origen no permitido" }, 403);
+  const hash = (await ipHash(c.env.SESSION_SECRET, c.req.header("CF-Connecting-IP") ?? "unknown")).slice(0, 24);
+  return forwardUpgrade(c, "public", { [IP_HEADER]: hash });
 });
 
 /** Terminal web (Access + Origin como /ws/world). Sin AES_KEY → 503: sin auditoría no hay terminal. */
@@ -402,7 +465,7 @@ app.get("/ws/terminal", async (c) => {
   if (key instanceof Response) return key;
   const buildingId = c.req.query("buildingId");
   if (!isValidId(buildingId)) return c.json({ error: "buildingId es obligatorio y debe ser un identificador" }, 400);
-  return forwardUpgrade(c, "terminal", { [BUILDING_ID_HEADER]: buildingId, [ACTOR_HEADER]: actorOf(c) });
+  return forwardUpgrade(c, "terminal", { [BUILDING_ID_HEADER]: buildingId, [ACTOR_HEADER]: actorOf(c), ...sessionHeaders(c) });
 });
 
 app.notFound((c) => c.json({ error: "Ruta no encontrada" }, 404));

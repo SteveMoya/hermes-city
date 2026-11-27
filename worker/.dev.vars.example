@@ -1,10 +1,23 @@
 # Copia este archivo a worker/.dev.vars (ignorado por git) para desarrollo local.
-# DEV_AUTH_BYPASS=true permite usar la API sin Cloudflare Access SOLO en local.
-# Nunca lo definas en producción: allí se configuran ACCESS_TEAM_DOMAIN y ACCESS_AUD.
+#
+# --- Acceso de administrador (Fase 4) ---
+# Opción A (local, rápida): DEV_AUTH_BYPASS=true permite usar la API sin login SOLO en local
+# (actor "dev"). Se APAGA sola en cuanto defines cualquier ADMIN_*. Nunca la definas en producción.
 DEV_AUTH_BYPASS=true
-
+#
+# Opción B (la real): usuario + contraseña + secreto de sesión. Comenta DEV_AUTH_BYPASS para probarla.
+# ADMIN_USERNAME=admin
+# Contraseña en claro (≥ 8 caracteres) O, mejor, su hash (pnpm worker:hash-password; si defines los
+# dos, manda el hash):
+# ADMIN_PASSWORD=
+# ADMIN_PASSWORD_HASH=pbkdf2-sha256$100000$<sal b64>$<hash b64>
+# SESSION_SECRET: ≥ 32 bytes aleatorios (base64 o hex). Genera el TUYO:  head -c 32 /dev/urandom | base64
+# SESSION_SECRET=
+# Producción: wrangler secret put ADMIN_USERNAME / ADMIN_PASSWORD_HASH / SESSION_SECRET --config worker/wrangler.toml
+# Sin ADMIN_* válidos + SESSION_SECRET el login responde 503 y solo funciona la vista pública.
+#
 # AES_KEY: 32 bytes aleatorios en base64 para cifrar (AES-GCM) el detalle de la auditoría de
-# la terminal. Genera la TUYA (nunca la copies de otro sitio ni la subas al repo):
+# la terminal y de las sesiones. Genera la TUYA (nunca la copies de otro sitio ni la subas al repo):
 #   head -c 32 /dev/urandom | base64
 # En producción va como secreto: wrangler secret put AES_KEY --config worker/wrangler.toml
 # Sin AES_KEY las rutas de terminal y auditoría responden 503 (fallan cerradas).

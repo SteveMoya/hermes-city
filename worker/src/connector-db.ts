@@ -114,6 +114,18 @@ export class D1ConnectorRepository implements ConnectorStore {
     return { buildingId: row.building_id, revokedAt: nowIso };
   }
 
+  /** Revoca TODOS los connectors activos de un servidor (antes de borrarlo); devuelve sus ids. */
+  async revokeAllForBuilding(worldId: string, buildingId: string, nowIso: string): Promise<string[]> {
+    const result = await this.db
+      .prepare(
+        `UPDATE connectors SET revoked_at = ?, status = 'revoked', terminal_enabled = 0
+          WHERE building_id = ? AND revoked_at IS NULL AND building_id IN (${BUILDING_IN_WORLD}) RETURNING id`,
+      )
+      .bind(nowIso, buildingId, worldId)
+      .all<{ id: string }>();
+    return result.results.map((r) => r.id);
+  }
+
   /** Cambia la terminal completa del connector activo del servidor; null si no hay ninguno. */
   async setTerminalEnabled(worldId: string, buildingId: string, enabled: boolean): Promise<string | null> {
     const row = await this.db

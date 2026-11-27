@@ -8,6 +8,7 @@ import type {
   AgentState,
   Building,
   BuildingMetrics,
+  BuildingStyle,
   ConnectorInfo,
   ConnectorStatus,
   Floor,
@@ -109,6 +110,7 @@ interface BuildingRow {
   facade_color: string;
   accent_color: string;
   time_of_day: TimeOfDay;
+  style: BuildingStyle | null;
   position_x: number;
   position_z: number;
 }
@@ -274,7 +276,7 @@ export function assembleWorld(
         region: b.region ?? "",
         os: b.os ?? "",
         state: b.state,
-        skin: { facadeColor: b.facade_color, accentColor: b.accent_color, timeOfDay: b.time_of_day },
+        skin: { facadeColor: b.facade_color, accentColor: b.accent_color, timeOfDay: b.time_of_day, ...(b.style ? { style: b.style } : {}) },
         position: { x: b.position_x, z: b.position_z },
         metrics: metricsByBuilding.get(b.id) ?? null,
         // Orden por posición explícita, no por orden de creación.
@@ -297,7 +299,7 @@ export class D1WorldRepository implements WorldRepository {
       this.db.prepare("SELECT id, name, owner_id FROM worlds WHERE id = ?").bind(worldId),
       this.db
         .prepare(
-          `SELECT id, name, host, provider, region, os, state, facade_color, accent_color, time_of_day,
+          `SELECT id, name, host, provider, region, os, state, facade_color, accent_color, time_of_day, style,
                   position_x, position_z
              FROM buildings WHERE world_id = ? ORDER BY created_at, rowid`,
         )
@@ -382,11 +384,11 @@ export class D1WorldRepository implements WorldRepository {
   async createBuilding(worldId: string, input: BuildingInput & { name: string }, id: string): Promise<void> {
     const exists = await this.db.prepare("SELECT 1 FROM buildings WHERE id = ?").bind(id).first();
     if (exists) throw new RepoError(409, `Ya existe un servidor con id ${id}`);
-    await this.db
+    const insert = this.db
       .prepare(
         `INSERT INTO buildings (id, world_id, name, host, provider, region, os, state, facade_color, accent_color,
-                                time_of_day, position_x, position_z, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                                time_of_day, style, position_x, position_z, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         id,
@@ -400,11 +402,18 @@ export class D1WorldRepository implements WorldRepository {
         input.skin?.facadeColor ?? "#35435F",
         input.skin?.accentColor ?? "#38BDF8",
         input.skin?.timeOfDay ?? "night",
+        input.skin?.style ?? null,
         input.position?.x ?? 0,
         input.position?.z ?? 0,
         new Date().toISOString(),
-      )
-      .run();
+      );
+    // El edificio y sus pisos iniciales se escriben en un único batch (atómico en D1).
+    const floors = (input.floors ?? []).map((floor, position) =>
+      this.db
+        .prepare("INSERT INTO floors (id, building_id, name, kind, position, capacity) VALUES (?, ?, ?, ?, ?, ?)")
+        .bind(crypto.randomUUID(), id, floor.name, floor.kind, position, floor.capacity ?? 3),
+    );
+    await this.db.batch([insert, ...floors]);
   }
 
   async updateBuilding(worldId: string, id: string, input: BuildingInput): Promise<void> {
@@ -424,6 +433,7 @@ export class D1WorldRepository implements WorldRepository {
     add("facade_color", input.skin?.facadeColor);
     add("accent_color", input.skin?.accentColor);
     add("time_of_day", input.skin?.timeOfDay);
+    add("style", input.skin?.style);
     add("position_x", input.position?.x);
     add("position_z", input.position?.z);
     if (sets.length === 0) return;

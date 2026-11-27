@@ -9,7 +9,12 @@
 import type { AuditEntry, TerminalMode } from "../../src/lib/protocol";
 import { openText, sealText } from "./crypto";
 
-export type AuditKind = AuditEntry["kind"];
+/** Eventos de sesión y borrado de servidores (migración 0005). Los de sesión usan building_id "_auth". */
+export const AUTH_AUDIT_KINDS = ["auth.login", "auth.fail", "auth.logout", "auth.lockout", "building.delete"] as const;
+export type ExtraAuditKind = (typeof AUTH_AUDIT_KINDS)[number];
+export type AuditKind = AuditEntry["kind"] | ExtraAuditKind;
+/** building_id de los eventos que no pertenecen a ningún servidor (login, logout, bloqueo). */
+export const AUTH_AUDIT_BUILDING = "_auth";
 
 export const AUDIT_KINDS: readonly AuditKind[] = [
   "terminal.open",
@@ -18,6 +23,7 @@ export const AUDIT_KINDS: readonly AuditKind[] = [
   "connector.register",
   "connector.revoke",
   "terminal.toggle",
+  ...AUTH_AUDIT_KINDS,
 ];
 
 /** Lo que el llamador quiere registrar (el detalle va en claro hasta sellarse). */
@@ -108,7 +114,8 @@ export async function openAuditRecord(key: CryptoKey, record: AuditRecord): Prom
     buildingId: record.buildingId,
     sessionId: record.sessionId,
     actor: record.actor,
-    kind: record.kind,
+    // /api/audit solo lista filas de servidores existentes: los tipos extra no llegan al contrato.
+    kind: record.kind as AuditEntry["kind"],
     mode: record.mode,
     detail,
     createdAt: record.createdAt,

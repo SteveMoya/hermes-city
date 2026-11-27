@@ -186,6 +186,10 @@ export interface AuthEnv {
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
   DEV_AUTH_BYPASS?: string;
+  ADMIN_USERNAME?: string;
+  ADMIN_PASSWORD?: string;
+  ADMIN_PASSWORD_HASH?: string;
+  SESSION_SECRET?: string;
 }
 
 export type AuthMode = "access" | "dev-bypass" | "deny" | "misconfigured";
@@ -196,7 +200,9 @@ export function resolveAuthMode(env: AuthEnv): AuthMode {
   if (team && aud) return "access";
   // Solo uno de los dos: configuración rota → se deniega siempre, aunque haya bypass.
   if (team || aud) return "misconfigured";
-  return env.DEV_AUTH_BYPASS === "true" ? "dev-bypass" : "deny";
+  // El bypass es SOLO para desarrollo local sin administrador: con cualquier ADMIN_* se apaga.
+  const adminConfigured = [env.ADMIN_USERNAME, env.ADMIN_PASSWORD, env.ADMIN_PASSWORD_HASH].some((v) => (v ?? "").trim() !== "");
+  return env.DEV_AUTH_BYPASS === "true" && !adminConfigured ? "dev-bypass" : "deny";
 }
 
 /** Extrae el token de Access: primero la cabecera, después la cookie. */

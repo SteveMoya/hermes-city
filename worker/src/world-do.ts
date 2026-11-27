@@ -17,12 +17,23 @@
 // - El tipo de cada socket lo fija el Worker con X-AC-Route (ws-route.ts): este objeto nunca
 //   lo deduce de la URL (T10, B1).
 import { DurableObject } from "cloudflare:workers";
-import { READONLY_COMMANDS, type Alert, type ServerMessage, type TerminalServerMessage, type WorldSnapshot } from "../../src/lib/protocol";
+import {
+  READONLY_COMMANDS,
+  type Alert,
+  type PongMessage,
+  type PublicServerMessage,
+  type PublicWorld,
+  type ServerMessage,
+  type TerminalServerMessage,
+  type WorldSnapshot,
+} from "../../src/lib/protocol";
 import type { Agent, Building, BuildingMetrics, ConnectorStatus, ServerState, World } from "../../src/lib/types";
 import { sealAuditRecord, type AuditInput } from "./audit";
 import { D1ConnectorRepository } from "./connector-db";
 import { metricsEventBody, parseConnectorMessage, type ConnectorInbound, type ConnectorOutbound, type HermesSnapshot } from "./connector-protocol";
 import { base64ToBytes, importAuditKey } from "./crypto";
+import { derivedSecret } from "./derived";
+import { projectPublicWorld } from "./public-world";
 import {
   D1WorldRepository,
   type AgentStateWrite,
@@ -39,7 +50,10 @@ import {
   connectorBuildingTag,
   connectorTag,
   jsonResponse,
+  publicIpTag,
   sendJson,
+  sessionTag,
+  TAG_PUBLIC,
   TAG_TERMINAL,
   TAG_WORLD,
   terminalAttachment,
@@ -47,6 +61,7 @@ import {
   terminalSessionTag,
   WS_OPEN,
   type ConnectorAttachment,
+  type PublicAttachment,
   type TerminalAttachment,
   type WorldAttachment,
 } from "./room-sockets";
@@ -72,6 +87,22 @@ export const CONNECTOR_HEARTBEAT_TIMEOUT_MS = 45_000;
 const FLUSH_CHUNK = 100;
 /** Mensajes del cliente más largos que esto se ignoran (solo se espera {"type":"ping"}). */
 const MAX_CLIENT_MESSAGE = 256;
+
+// --- Fase 4: sockets públicos ---
+/** Topes duros de la vista pública (un visitante no puede saturar el objeto). */
+export const PUBLIC_MAX_SOCKETS = 200;
+export const PUBLIC_MAX_PER_IP = 10;
+/** Un socket público sin actividad (ni ping) durante esto se cierra. */
+export const PUBLIC_IDLE_MS = 5 * 60_000;
+/** Como mucho un public.snapshot por segundo, y solo si la proyección cambió. */
+export const PUBLIC_PUSH_INTERVAL_MS = 1_000;
+/** El único mensaje válido del cliente público es {"type":"ping"}: cualquier otro, y más largo que esto, se ignora. */
+const MAX_PUBLIC_MESSAGE = 64;
+const PUBLIC_RETRY_AFTER = "30";
+/** Códigos de cierre propios (4xxx). */
+export const CLOSE_SESSION_EXPIRED = 4002;
+export const CLOSE_PUBLIC_IDLE = 4003;
+export const CLOSE_SESSION_ENDED = 4004;
 
 export type RoomResult = { ok: true; at: string } | { ok: false; status: 404 | 503; error: string };
 
@@ -137,6 +168,14 @@ export class WorldRoom extends DurableObject<Env> {
   private hermesDraining: Promise<void> | null = null;
   /** Cola por sesión de terminal: el orden de la entrada se respeta aunque haya awaits (auditoría). */
   private readonly terminalChains = new Map<string, Promise<void>>();
+  /** Proyección pública vigente (se invalida con cada cambio del mundo). */
+  private publicMemo: { world: PublicWorld; json: string } | null = null;
+  private publicSecret: Promise<string> | null = null;
+  /** JSON de la última proyección enviada a los sockets públicos (solo se reenvía si cambia). */
+  private publicLastJson: string | null = null;
+  private publicLastPushAt = 0;
+  private publicTimer: ReturnType<typeof setTimeout> | null = null;
+  private publicPushSeq = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -202,6 +241,7 @@ export class WorldRoom extends DurableObject<Env> {
     this.world = world;
     this.openAlerts = alerts;
     this.errorSince = errorSince;
+    this.publicMemo = null;
   }
 
   private async ensureLoaded(): Promise<World | null> {
@@ -229,7 +269,8 @@ export class WorldRoom extends DurableObject<Env> {
 
   private broadcast(message: ServerMessage): void {
     const data = JSON.stringify(message);
-    // Solo navegadores de /ws/world: los connectors y las terminales tienen su propio protocolo.
+    // Solo navegadores de administrador de /ws/world: los connectors y las terminales tienen su propio
+    // protocolo y los sockets públicos (TAG_PUBLIC) NUNCA reciben mensajes del protocolo de administrador.
     for (const ws of this.ctx.getWebSockets(TAG_WORLD)) {
       try {
         ws.send(data);
@@ -237,6 +278,156 @@ export class WorldRoom extends DurableObject<Env> {
         // Socket cerrándose: el runtime lo retirará; no es un error de la sala.
       }
     }
+    // Cualquier cambio del mundo puede alterar la vista pública: se re-proyecta (con tope de frecuencia).
+    this.markPublicDirty();
+  }
+
+  // --- Vista pública (Fase 4) ---
+
+  /** Proyección pública del mundo en memoria (lista blanca, ids opacos con un secreto derivado). */
+  private async publicProjection(): Promise<{ world: PublicWorld; json: string } | null> {
+    if (this.publicMemo) return this.publicMemo;
+    const world = this.world;
+    if (!world) return null;
+    this.publicSecret ??= derivedSecret(this.env.SESSION_SECRET, "public-projection-v1");
+    const projected = await projectPublicWorld(this.snapshot(world), await this.publicSecret);
+    const memo = { world: projected, json: JSON.stringify(projected) };
+    // Si el mundo cambió mientras se proyectaba, no se guarda una proyección vieja.
+    if (this.world === world) this.publicMemo = memo;
+    return memo;
+  }
+
+  /** RPC: GET /api/public/world. */
+  async getPublicWorld(): Promise<PublicWorld | null> {
+    await this.ensureLoaded();
+    return (await this.publicProjection())?.world ?? null;
+  }
+
+  private markPublicDirty(): void {
+    this.publicMemo = null;
+    if (this.ctx.getWebSockets(TAG_PUBLIC).length === 0) return;
+    const wait = this.publicLastPushAt + PUBLIC_PUSH_INTERVAL_MS - Date.now();
+    if (wait <= 0) {
+      void this.pushPublic();
+    } else if (this.publicTimer === null) {
+      this.publicTimer = setTimeout(() => {
+        this.publicTimer = null;
+        void this.pushPublic();
+      }, wait);
+    }
+  }
+
+  /** Envía public.snapshot a los sockets públicos SOLO si la proyección serializada cambió. */
+  private async pushPublic(): Promise<void> {
+    const sockets = this.ctx.getWebSockets(TAG_PUBLIC);
+    if (sockets.length === 0) return;
+    this.publicLastPushAt = Date.now();
+    const seq = ++this.publicPushSeq;
+    try {
+      const projection = await this.publicProjection();
+      if (!projection || seq !== this.publicPushSeq || projection.json === this.publicLastJson) return;
+      this.publicLastJson = projection.json;
+      const data = `{"type":"public.snapshot","world":${projection.json}}`;
+      for (const ws of this.ctx.getWebSockets(TAG_PUBLIC)) {
+        try {
+          ws.send(data);
+        } catch {
+          // Socket cerrándose.
+        }
+      }
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudo difundir la vista pública", error: String(error) }));
+    }
+  }
+
+  private async acceptPublic(route: Extract<SocketRoute, { kind: "public" }>): Promise<Response> {
+    const sockets = this.ctx.getWebSockets(TAG_PUBLIC);
+    if (sockets.length >= PUBLIC_MAX_SOCKETS) {
+      return jsonResponse(503, { error: "Demasiados visitantes. Inténtalo en un momento." }, { "Retry-After": PUBLIC_RETRY_AFTER });
+    }
+    if (this.ctx.getWebSockets(publicIpTag(route.ipHash)).length >= PUBLIC_MAX_PER_IP) {
+      return jsonResponse(429, { error: "Demasiadas conexiones desde tu red." }, { "Retry-After": PUBLIC_RETRY_AFTER });
+    }
+    const projection = await this.publicProjection();
+    if (!projection) return jsonResponse(503, { error: "Mundo no disponible" });
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
+    this.ctx.acceptWebSocket(server, socketTags(route, ""));
+    const attachment: PublicAttachment = { kind: "public", ipHash: route.ipHash, lastActivityAt: Date.now() };
+    server.serializeAttachment(attachment);
+    this.publicLastJson = projection.json;
+    server.send(`{"type":"public.snapshot","world":${projection.json}}`);
+    await this.ensureAlarmBy(Date.now() + PUBLIC_IDLE_MS + 1_000);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** Mensajes de un socket público: solo {"type":"ping"} → pong; el resto se ignora. */
+  private onPublicMessage(ws: WebSocket, att: PublicAttachment, message: string | ArrayBuffer): void {
+    if (typeof message !== "string" || message.length > MAX_PUBLIC_MESSAGE) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(message);
+    } catch {
+      return;
+    }
+    if (typeof parsed !== "object" || parsed === null || (parsed as { type?: unknown }).type !== "ping") return;
+    att.lastActivityAt = Date.now();
+    ws.serializeAttachment(att);
+    const pong: PongMessage = { type: "pong", at: new Date().toISOString() };
+    const reply: PublicServerMessage = pong;
+    ws.send(JSON.stringify(reply));
+  }
+
+  // --- Sesiones de administrador (Fase 4) ---
+
+  /** Logout: cierra YA los sockets de administrador (mundo y terminal) de ESA sesión de login. */
+  async closeSessionSockets(sid: string): Promise<void> {
+    for (const ws of this.ctx.getWebSockets(sessionTag(sid))) {
+      const att = attachmentOf(ws);
+      if (att.kind === "terminal") {
+        await this.closeTerminal(ws, att, "sesión cerrada", null, { notifyConnector: true, sendExit: true });
+      } else {
+        closeQuietly(ws, CLOSE_SESSION_ENDED, "sesión cerrada");
+      }
+    }
+  }
+
+  /** ¿La sesión de este socket de administrador ya caducó? (segundos Unix; sin exp = sin caducidad) */
+  private sessionExpired(att: { exp?: number }, nowMs: number): boolean {
+    return att.exp !== undefined && att.exp * 1000 <= nowMs;
+  }
+
+  /** Alarma: cierra sesiones caducadas y sockets públicos inactivos; devuelve el próximo plazo. */
+  private async maintainSockets(now: number): Promise<number | null> {
+    let next: number | null = null;
+    const soon = (at: number): void => {
+      if (next === null || at < next) next = at;
+    };
+    for (const ws of this.ctx.getWebSockets(TAG_WORLD)) {
+      const att = attachmentOf(ws);
+      if (att.kind !== "world" || att.exp === undefined) continue;
+      if (this.sessionExpired(att, now)) closeQuietly(ws, CLOSE_SESSION_EXPIRED, "sesión caducada");
+      else soon(att.exp * 1000);
+    }
+    for (const ws of this.ctx.getWebSockets(TAG_TERMINAL)) {
+      const att = terminalAttachment(ws);
+      if (!att || att.exp === undefined) continue;
+      if (this.sessionExpired(att, now)) await this.closeTerminal(ws, att, "sesión caducada", null, { notifyConnector: true, sendExit: true });
+      else soon(att.exp * 1000);
+    }
+    for (const ws of this.ctx.getWebSockets(TAG_PUBLIC)) {
+      const att = attachmentOf(ws);
+      if (att.kind !== "public") continue;
+      if (now - att.lastActivityAt >= PUBLIC_IDLE_MS) closeQuietly(ws, CLOSE_PUBLIC_IDLE, "inactividad");
+      else soon(att.lastActivityAt + PUBLIC_IDLE_MS + 1_000);
+    }
+    return next;
+  }
+
+  /** RPC: antes de borrar un edificio. Corta AL INSTANTE los sockets de sus connectors y sus terminales. */
+  async buildingDeleting(buildingId: string, connectorIds: readonly string[]): Promise<void> {
+    for (const id of connectorIds) this.closeConnectorSockets(id, 4001, "revocado");
+    await this.closeBuildingTerminals(buildingId, "servidor eliminado", false);
   }
 
   // --- Reglas ---
@@ -322,10 +513,18 @@ export class WorldRoom extends DurableObject<Env> {
         console.error(JSON.stringify({ level: "error", msg: "world-room: fallo al revisar connectors/terminales", error: String(error) }));
       }
     }
+    let socketDeadline: number | null = null;
+    try {
+      socketDeadline = await this.maintainSockets(now);
+      await this.pushPublic();
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", msg: "world-room: fallo al mantener sockets", error: String(error) }));
+    }
     const hasPending = flushFailed || this.readPending(1).length > 0;
     let next = hasPending ? Math.min(now + FLUSH_INTERVAL_MS, this.nextRulesAt) : this.nextRulesAt;
     const deadline = this.nextConnectorDeadline();
     if (deadline !== null) next = Math.min(next, deadline);
+    if (socketDeadline !== null) next = Math.min(next, socketDeadline);
     await this.ctx.storage.setAlarm(Math.max(next, now + 1_000));
   }
 
@@ -485,12 +684,14 @@ export class WorldRoom extends DurableObject<Env> {
     const route = resolved.route;
     if (route.kind === "connector") return this.acceptConnector(route);
     if (route.kind === "terminal") return this.acceptTerminal(route);
+    if (route.kind === "public") return this.acceptPublic(route);
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
     this.ctx.acceptWebSocket(server, socketTags(route, ""));
-    const attachment: WorldAttachment = { kind: "world" };
+    const attachment: WorldAttachment = route.session ? { kind: "world", sid: route.session.sid, exp: route.session.exp } : { kind: "world" };
     server.serializeAttachment(attachment);
+    if (route.session) await this.ensureAlarmBy(route.session.exp * 1000 + 500);
     const message: ServerMessage = { type: "snapshot", world: this.snapshot(world) };
     server.send(JSON.stringify(message));
     return new Response(null, { status: 101, webSocket: client });
@@ -499,6 +700,13 @@ export class WorldRoom extends DurableObject<Env> {
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const att = attachmentOf(ws);
     if (att.kind === "connector") return this.onConnectorMessage(ws, att, message);
+    if (att.kind === "public") return this.onPublicMessage(ws, att, message);
+    // Sesión de administrador caducada: el socket se cierra antes de procesar nada (sin esperar a la alarma).
+    if ((att.kind === "world" || att.kind === "terminal") && this.sessionExpired(att, Date.now())) {
+      if (att.kind === "terminal") await this.closeTerminal(ws, att, "sesión caducada", null, { notifyConnector: true, sendExit: true });
+      else closeQuietly(ws, CLOSE_SESSION_EXPIRED, "sesión caducada");
+      return;
+    }
     if (att.kind === "terminal") return this.onTerminalMessage(ws, att.sessionId, message);
     if (att.kind === "invalid") {
       // Adjunto desconocido: nunca se trata como otro tipo de socket.
@@ -537,7 +745,7 @@ export class WorldRoom extends DurableObject<Env> {
         if (att.mode !== null) await this.closeTerminal(ws, att, "conexión del navegador cerrada", null, { notifyConnector: true, sendExit: false });
         return;
       }
-      if (att.kind === "invalid") return;
+      if (att.kind === "invalid" || att.kind === "public") return;
     } catch (error) {
       console.error(JSON.stringify({ level: "error", msg: "world-room: fallo al cerrar un socket", error: String(error) }));
       return;
@@ -768,6 +976,7 @@ export class WorldRoom extends DurableObject<Env> {
       buildingId,
       sessionId,
       actor,
+      ...(route.session ? { sid: route.session.sid, exp: route.session.exp } : {}),
       mode: null,
       ready: false,
       openedAt: now,
@@ -775,6 +984,7 @@ export class WorldRoom extends DurableObject<Env> {
       line: newLineState(),
     };
     server.serializeAttachment(attachment);
+    if (route.session) await this.ensureAlarmBy(route.session.exp * 1000 + 500);
     return new Response(null, { status: 101, webSocket: client });
   }
 
