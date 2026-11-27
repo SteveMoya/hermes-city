@@ -293,7 +293,7 @@ func cmdRun(args []string, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	c := newConnector(cfg, runOptions{hermesHome: resolveHermesHome(*hermesHome), allowPty: *allowPty, allowActions: *allowActions || cfg.AllowActions}, logger)
+	c := newConnector(cfg, runOptions{hermesHome: resolveHermesHome(*hermesHome), allowPty: *allowPty, allowActions: resolveAllowActions(flagWasSet(fs, "allow-actions"), *allowActions, cfg.AllowActions)}, logger)
 	defer c.Close()
 	logger.Info("connector arrancando", "version", version, "connector", cfg.ConnectorID, "hermesHome", c.opts.hermesHome, "allowPty", *allowPty, "allowActions", c.opts.allowActions)
 	err = c.Run(ctx)
@@ -320,4 +320,25 @@ func truncateRunes(s string, n int) string {
 		return string(r[:n])
 	}
 	return string(r[:n-1]) + "…"
+}
+
+// flagWasSet indica si el flag se pasó explícitamente en la línea de comandos (aunque sea con su valor por defecto).
+func flagWasSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
+		}
+	})
+	return set
+}
+
+// resolveAllowActions decide si las acciones de administración están habilitadas. Un flag explícito manda
+// (también --allow-actions=false, que permite a una reinstalación REVOCAR el permiso guardado en
+// connector.json); sin flag manda la configuración registrada.
+func resolveAllowActions(flagSet, flagValue, stored bool) bool {
+	if flagSet {
+		return flagValue
+	}
+	return stored
 }

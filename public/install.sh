@@ -169,7 +169,7 @@ if [ "$ALLOW_ACTIONS" -eq 1 ]; then
   chmod 0440 "$SUDOERS.new"
   if ! visudo -cf "$SUDOERS.new" >/dev/null 2>&1; then
     rm -f "$SUDOERS.new" "$SUDOERS"
-    die "visudo rechazó la regla de sudoers: abortado, no se dejó nada"
+    die "visudo rechazó la regla de sudoers: abortado (el binario y el helper ya instalados no están en uso; usa --uninstall para quitarlos)"
   fi
   mv -f "$SUDOERS.new" "$SUDOERS"
 else
@@ -198,7 +198,8 @@ fi
 EXEC="$BIN run --config $CONFIG"
 if [ "$RUN_USER" = "root" ]; then EXEC="$EXEC --allow-root"; fi
 if [ "$ALLOW_PTY" -eq 1 ]; then EXEC="$EXEC --allow-pty"; fi
-if [ "$ALLOW_ACTIONS" -eq 1 ]; then EXEC="$EXEC --allow-actions"; fi
+# Siempre explícito: una reinstalación sin --allow-actions debe revocar el permiso guardado en connector.json.
+if [ "$ALLOW_ACTIONS" -eq 1 ]; then EXEC="$EXEC --allow-actions=true"; else EXEC="$EXEC --allow-actions=false"; fi
 {
   printf '%s\n' "[Unit]"
   printf '%s\n' "Description=Agents City connector"
@@ -210,10 +211,14 @@ if [ "$ALLOW_ACTIONS" -eq 1 ]; then EXEC="$EXEC --allow-actions"; fi
   printf '%s\n' "Restart=always"
   printf '%s\n' "RestartSec=5"
   if [ "$ALLOW_ACTIONS" -eq 0 ]; then printf '%s\n' "NoNewPrivileges=yes"; fi
-  printf '%s\n' "ProtectSystem=strict"
   printf '%s\n' "ProtectHome=read-only"
-  printf '%s\n' "PrivateTmp=yes"
-  printf '%s\n' "ReadWritePaths=/var/lib/agents-city"
+  if [ "$ALLOW_ACTIONS" -eq 0 ]; then
+    # Con acciones, el helper root hereda este espacio de nombres vía sudo: ProtectSystem/PrivateTmp
+    # dejarían /usr, /etc y /var en solo lectura (apt y pacman fallarían) y /tmp vacío para el antivirus.
+    printf '%s\n' "ProtectSystem=strict"
+    printf '%s\n' "PrivateTmp=yes"
+    printf '%s\n' "ReadWritePaths=/var/lib/agents-city"
+  fi
   printf '\n%s\n' "[Install]"
   printf '%s\n' "WantedBy=multi-user.target"
 } > "$UNIT"

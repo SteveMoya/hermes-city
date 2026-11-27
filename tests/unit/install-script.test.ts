@@ -149,7 +149,9 @@ describe("public/install.sh", () => {
       expect(unit).toContain(line);
     }
     expect(unit).not.toContain("--allow-pty");
-    expect(unit).not.toContain("--allow-actions");
+    // Explícito: así una reinstalación sin --allow-actions anula el permiso guardado en connector.json.
+    expect(unit).toContain("--allow-actions=false");
+    expect(unit).not.toContain("--allow-actions=true");
   });
 
   it("--allow-pty --allow-actions: helper root:root 0755, sudoers 0440 mínimo, sin NoNewPrivileges", () => {
@@ -167,8 +169,12 @@ describe("public/install.sh", () => {
     expect(r.calls).toContain("visudo -cf");
     const unit = readFileSync(join(root, "etc/systemd/system/agents-city-connector.service"), "utf8");
     expect(unit).not.toContain("NoNewPrivileges");
+    // El helper corre con sudo dentro del mismo espacio de nombres: ProtectSystem/PrivateTmp/ReadWritePaths
+    // dejarían /usr, /etc y /var en solo lectura (apt/pacman fallarían) y /tmp vacío para el antivirus.
+    for (const forbidden of ["ProtectSystem", "PrivateTmp", "ReadWritePaths"]) expect(unit).not.toContain(forbidden);
+    expect(unit).toContain("ProtectHome=read-only");
     expect(unit).toContain("--allow-pty");
-    expect(unit).toContain("--allow-actions");
+    expect(unit).toContain("--allow-actions=true");
     expect(r.calls.split("\n").find((l) => l.startsWith("runuser"))).toContain("--allow-actions");
   });
 

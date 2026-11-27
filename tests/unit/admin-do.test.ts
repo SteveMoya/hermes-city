@@ -362,6 +362,23 @@ describe("action.result", () => {
   const result = (status: string, summary = "hecho", actionId = "act-1") => ({ type: "action.result", actionId, status, summary });
   const action = (r: Rig) => all(r, "SELECT status, summary, finished_at FROM server_actions WHERE id = 'act-1'")[0] as { status: string; summary: string | null; finished_at: string | null };
 
+  it("reboot: un failed posterior al ok del helper corrige el estado y avisa (no queda en «Reiniciando»)", async () => {
+    const { r, ws } = await ready("reboot");
+    await send(r, ws, result("ok", "Reiniciando"));
+    expect(action(r).status).toBe("ok");
+    await send(r, ws, result("failed", "El helper no pudo reiniciar"));
+    expect(action(r).status).toBe("failed");
+    expect(action(r).summary).toContain("helper");
+    expect(all(r, "SELECT kind FROM notifications WHERE kind = 'action.failed'")).toHaveLength(1);
+  });
+
+  it("solo reboot admite corregir ok→failed: en otras acciones el primer resultado manda", async () => {
+    const { r, ws } = await ready("updates.check");
+    await send(r, ws, result("ok", "hecho"));
+    await send(r, ws, result("failed", "tarde"));
+    expect(action(r).status).toBe("ok");
+  });
+
   it("ok: cierra la acción con resumen y hora, y audita action.result", async () => {
     const { r, ws } = await ready();
     await send(r, ws, result("ok", "2 paquetes pendientes"));
