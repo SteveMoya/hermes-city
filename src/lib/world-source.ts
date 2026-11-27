@@ -808,10 +808,15 @@ function asKind(value: unknown): WorldSourceKind | null {
   return value === "api" || value === "demo" ? value : null;
 }
 
-/** Fuente elegida por PUBLIC_WORLD_SOURCE (por defecto demo); `?source=api|demo` la sobrescribe. */
+/**
+ * Fuente elegida por PUBLIC_WORLD_SOURCE (por defecto demo). En desarrollo `?source=api|demo` la
+ * sobrescribe; en una build de producción (PUBLIC_WORLD_SOURCE=api) la query se IGNORA: un visitante
+ * no puede forzar el demo (que pinta la interfaz de administrador con datos falsos).
+ */
 export function resolveSourceKind(envValue: unknown, search: string): WorldSourceKind {
-  const fromQuery = asKind(new URLSearchParams(search).get("source"));
-  return fromQuery ?? asKind(envValue) ?? "demo";
+  const fromEnv = asKind(envValue);
+  if (fromEnv === "api") return "api";
+  return asKind(new URLSearchParams(search).get("source")) ?? fromEnv ?? "demo";
 }
 
 export function getWorldSource(): WorldSource {

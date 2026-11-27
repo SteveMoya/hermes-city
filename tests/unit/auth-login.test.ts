@@ -216,7 +216,8 @@ describe("límite de intentos: 5 fallos / 15 min por IP, comprobado ANTES de mir
     expect(kinds.filter((k) => k === "auth.login")).toEqual([]);
     expect(kinds.filter((k) => k === "auth.fail")).toHaveLength(5);
     expect(kinds.filter((k) => k === "auth.lockout")).toEqual(["auth.lockout"]);
-    expect(rows(h, "SELECT failures FROM login_attempts")[0]).toMatchObject({ failures: 5 });
+    // El intento bloqueado satura el contador en MAX + 1 (6): no crece sin límite (T18-1).
+    expect(rows(h, "SELECT failures FROM login_attempts")[0]).toMatchObject({ failures: 6 });
   });
 
   it("Retry-After baja con el tiempo y la ventana termina a los 15 min", async () => {

@@ -11,6 +11,7 @@ import { originMatches, resolvePrincipal, type AuthVariables } from "./auth";
 import { ipHash } from "./derived";
 import type { Env } from "./env";
 import { LOGIN_MAX_FAILURES, LoginLimiter } from "./login-limiter";
+import { revokeSession } from "./revoked-sessions";
 import {
   checkCredentials,
   clearSessionCookie,
@@ -69,17 +70,17 @@ authRoutes.post("/login", async (c) => {
   const short = ipTag.slice(0, 12);
   const limiter = new LoginLimiter(c.env.DB);
 
-  // El bloqueo se comprueba ANTES de mirar la contraseña: una IP bloqueada no aprende nada.
-  const retryAfter = await limiter.retryAfterSec(ipTag, now);
-  if (retryAfter > 0) {
-    return c.json({ error: "Demasiados intentos. Inténtalo más tarde." }, 429, { "Retry-After": String(retryAfter) });
+  // El intento se RESERVA (atómico) ANTES de mirar la contraseña: una IP bloqueada no aprende
+  // nada y una ráfaga en paralelo no puede probar más de 5 contraseñas por ventana.
+  const slot = await limiter.reserve(ipTag, now);
+  if (!slot.allowed) {
+    return c.json({ error: "Demasiados intentos. Inténtalo más tarde." }, 429, { "Retry-After": String(slot.retryAfterSec) });
   }
 
   const ok = await checkCredentials(config, credentials.username, credentials.password);
   if (!ok) {
-    const failure = await limiter.recordFailure(ipTag, now);
     await audit(c.env, "auth.fail", "anónimo", null, short);
-    if (failure.justLocked) await audit(c.env, "auth.lockout", "anónimo", null, short);
+    if (slot.lastAllowed) await audit(c.env, "auth.lockout", "anónimo", null, short);
     return c.json({ error: GENERIC_FAILURE }, 401);
   }
 
@@ -101,7 +102,9 @@ authRoutes.post("/logout", async (c) => {
   const cookie = getCookie(c, SESSION_COOKIE);
   const session = config && cookie ? await verifySession(config.secret, cookie, Math.floor(Date.now() / 1000)) : null;
   if (session) {
-    // Cierra YA los sockets de administrador de ESTA sesión (mundo y terminal).
+    // Invalida la cookie en el servidor (una cookie robada deja de valer) y cierra YA los sockets
+    // de administrador de ESTA sesión (mundo y terminal).
+    await revokeSession(c.env.DB, session.sid, session.exp, Date.now());
     await c.env.WORLD_ROOM.get(c.env.WORLD_ROOM.idFromName(c.env.WORLD_ID)).closeSessionSockets(session.sid);
     const ipTag = (await ipHash(c.env.SESSION_SECRET, c.req.header("CF-Connecting-IP") ?? "unknown")).slice(0, 12);
     await audit(c.env, "auth.logout", session.u, session.sid, ipTag);

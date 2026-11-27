@@ -152,7 +152,19 @@ export interface AuditEntry {
   buildingId: string;
   sessionId: string | null;
   actor: string; // email de Access, o "dev" en local
-  kind: "terminal.open" | "terminal.close" | "command" | "connector.register" | "connector.revoke" | "terminal.toggle";
+  kind:
+    | "terminal.open"
+    | "terminal.close"
+    | "command"
+    | "connector.register"
+    | "connector.revoke"
+    | "terminal.toggle"
+    // Sesiones de administrador (building_id "_auth") y borrado de servidores (Fase 4).
+    | "auth.login"
+    | "auth.fail"
+    | "auth.logout"
+    | "auth.lockout"
+    | "building.delete";
   mode: TerminalMode | null;
   /** Comando o línea enviada (descifrado al servirse; en D1 se guarda cifrado con AES-GCM). */
   detail: string | null;

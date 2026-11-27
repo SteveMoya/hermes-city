@@ -209,6 +209,11 @@ const AUDIT_KIND_LABELS: Record<AuditEntry["kind"], string> = {
   "connector.register": "Connector registrado",
   "connector.revoke": "Connector revocado",
   "terminal.toggle": "Terminal completa",
+  "auth.login": "Inicio de sesión",
+  "auth.fail": "Intento fallido",
+  "auth.logout": "Cierre de sesión",
+  "auth.lockout": "IP bloqueada",
+  "building.delete": "Servidor eliminado",
 };
 
 const MODE_LABELS: Record<TerminalMode, string> = { readonly: "Solo lectura", pty: "Completa" };

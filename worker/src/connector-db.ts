@@ -7,6 +7,10 @@ import type { ConnectorCredentials, ConnectorStore, ConsumeResult, NewConnectorR
 import { HERMES_FLOOR_MIN_CAPACITY, HERMES_FLOOR_NAME, type HermesPlan } from "./hermes";
 
 const BUILDING_IN_WORLD = "SELECT id FROM buildings WHERE world_id = ?";
+// Auditoría: filas de servidores de ESTE mundo, más las que ya no pertenecen a ningún servidor
+// existente (eventos de sesión con building_id "_auth" y servidores borrados): la auditoría
+// sobrevive al borrado y solo la ve el administrador. Las de servidores de OTRO mundo no.
+const AUDIT_VISIBLE = `(building_id IN (${BUILDING_IN_WORLD}) OR building_id NOT IN (SELECT id FROM buildings))`;
 
 interface AuditRow {
   id: string;
@@ -184,12 +188,12 @@ export class D1ConnectorRepository implements ConnectorStore {
     const statement = buildingId
       ? this.db
           .prepare(
-            `SELECT * FROM audit_log WHERE building_id = ? AND building_id IN (${BUILDING_IN_WORLD})
+            `SELECT * FROM audit_log WHERE building_id = ? AND ${AUDIT_VISIBLE}
               ORDER BY created_at DESC, rowid DESC LIMIT ?`,
           )
           .bind(buildingId, worldId, limit)
       : this.db
-          .prepare(`SELECT * FROM audit_log WHERE building_id IN (${BUILDING_IN_WORLD}) ORDER BY created_at DESC, rowid DESC LIMIT ?`)
+          .prepare(`SELECT * FROM audit_log WHERE ${AUDIT_VISIBLE} ORDER BY created_at DESC, rowid DESC LIMIT ?`)
           .bind(worldId, limit);
     const { results } = await statement.all<AuditRow>();
     return results.map((r) => ({

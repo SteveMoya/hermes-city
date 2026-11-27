@@ -26,6 +26,7 @@ import { getCookie } from "hono/cookie";
 import { CLIENT_HEADER, CLIENT_HEADER_VALUE } from "../../src/lib/protocol";
 import { isMachineRoute } from "./connectors";
 import { cachedJwks, extractAccessToken, resolveAuthMode, verifyAccessJwt, type AuthEnv } from "./jwt";
+import { isSessionRevoked } from "./revoked-sessions";
 import { loadAdminConfig, SESSION_COOKIE, verifySession, constantTimeEqual } from "./session";
 
 /** Rutas públicas: solo la comprobación de vida, que no expone datos. */
@@ -83,6 +84,8 @@ async function verifySessionRequest<E extends AuthBindings>(c: Context<E>): Prom
   if (!config) return null;
   const payload = await verifySession(config.secret, cookie, Math.floor(Date.now() / 1000));
   if (!payload || !(await constantTimeEqual(payload.u, config.username))) return null;
+  // Cerrar sesión invalida la cookie en el servidor; si no se puede comprobar, se deniega.
+  if (await isSessionRevoked(c.env.DB, payload.sid)) return null;
   return { ok: true, actor: payload.u, kind: "session", sid: payload.sid, exp: payload.exp };
 }
 

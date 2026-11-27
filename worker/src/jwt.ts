@@ -1,5 +1,6 @@
 // Verificación de JWT de Cloudflare Access (RS256) con WebCrypto, sin dependencias.
 // Separado del middleware para poder probarlo con claves generadas en las pruebas.
+import type { SessionStoreDb } from "./revoked-sessions";
 
 export interface Jwk {
   kid?: string;
@@ -183,6 +184,8 @@ export function cachedJwks(teamDomain: string, fetcher: typeof fetch = fetch): (
 // --- Modo de autenticación (lógica pura, compartida con el middleware y las pruebas) ---
 
 export interface AuthEnv {
+  /** Base D1: la sesión se contrasta con la lista de sesiones cerradas (revoked-sessions.ts). */
+  DB?: SessionStoreDb;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
   DEV_AUTH_BYPASS?: string;

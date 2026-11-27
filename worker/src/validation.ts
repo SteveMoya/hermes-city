@@ -402,7 +402,10 @@ export const AUDIT_MAX_LIMIT = 200;
 
 /** GET /api/audit?buildingId=&limit= (limit por defecto 50, máximo 200). */
 export function parseAuditQuery(buildingId: string | undefined, limit: string | undefined): Result<{ buildingId: string | null; limit: number }> {
-  if (buildingId !== undefined && buildingId !== "" && !isValidId(buildingId)) return fail("buildingId no es un identificador válido");
+  // "_auth" es el "servidor" virtual de los eventos de sesión (login, fallos, bloqueos, logout).
+  if (buildingId !== undefined && buildingId !== "" && buildingId !== "_auth" && !isValidId(buildingId)) {
+    return fail("buildingId no es un identificador válido");
+  }
   let n = AUDIT_DEFAULT_LIMIT;
   if (limit !== undefined && limit !== "") {
     if (!/^\d{1,4}$/.test(limit)) return fail(`limit debe ser un entero entre 1 y ${AUDIT_MAX_LIMIT}`);

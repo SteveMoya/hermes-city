@@ -257,11 +257,16 @@ describe("fuente demo y utilidades", () => {
     expect(alerts).toBe(countAlerts(demoWorld));
   });
 
-  it("resolveSourceKind: query > env > demo", () => {
+  it("resolveSourceKind: en una build de API la query no puede forzar el demo; en otras, query > env > demo", () => {
     expect(resolveSourceKind(undefined, "")).toBe("demo");
     expect(resolveSourceKind("api", "")).toBe("api");
-    expect(resolveSourceKind("api", "?source=demo")).toBe("demo");
+    // Producción (PUBLIC_WORLD_SOURCE=api): ?source=demo se ignora (T18-4).
+    expect(resolveSourceKind("api", "?source=demo")).toBe("api");
+    expect(resolveSourceKind("api", "?source=x")).toBe("api");
+    // Desarrollo: la query sigue pudiendo elegir la fuente.
+    expect(resolveSourceKind("demo", "?source=api")).toBe("api");
     expect(resolveSourceKind("otro", "?source=api")).toBe("api");
+    expect(resolveSourceKind(undefined, "?source=api")).toBe("api");
     expect(resolveSourceKind("otro", "?source=x")).toBe("demo");
   });
 

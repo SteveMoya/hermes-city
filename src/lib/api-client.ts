@@ -69,6 +69,11 @@ const AUDIT_KINDS: readonly AuditEntry["kind"][] = [
   "connector.register",
   "connector.revoke",
   "terminal.toggle",
+  "auth.login",
+  "auth.fail",
+  "auth.logout",
+  "auth.lockout",
+  "building.delete",
 ];
 
 export function parseAuditEntry(value: unknown): AuditEntry | null {
