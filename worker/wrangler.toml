@@ -1,6 +1,6 @@
 # Worker de agents.city: sirve la web estática (dist/), la API, /ws/world, /ws/terminal y
 # /ws/connector. Despliegue: `pnpm cf:deploy` (ver docs/DEPLOY.md).
-name = "agents-city"
+name = "hermes-city"
 main = "src/index.ts"
 compatibility_date = "2026-11-20"
 

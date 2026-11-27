@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |-------|-------|
-| Producto | agents.city (repo `agents-city`) |
+| Producto | agents.city (repo `hermes-city`) |
 | Dominio | `agents.stevemoya.me` |
 | Autor | Steve Moya Cepeda |
 | Versión | 1.0 — borrador para aprobación |

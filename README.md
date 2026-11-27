@@ -7,7 +7,7 @@ sprite que trabaja, piensa o descansa. Si un VPS se queda sin disco o un agente 
 hora en error, se ve en la ciudad antes de abrir una tabla.
 
 - Producto: `agents.stevemoya.me`
-- Repo: `SteveMoya/agents-city`
+- Repo: `SteveMoya/hermes-city`
 - Licencia prevista: MIT
 
 ## Cómo arrancar
@@ -52,7 +52,7 @@ reales cada 15 s y el estado en vivo de los agentes de Hermes (`~/.hermes`, solo
 cd connector && go build -o ../dist-connector/agents-city-connector .
 # Token de un solo uso (10 min) desde la UI (ficha del edificio → "Generar token de instalación")
 # o por CLI:  node worker/scripts/mint-connector-token.ts <buildingId> [--local|--remote]
-./dist-connector/agents-city-connector register --url https://agents-city.<tu-subdominio>.workers.dev --token <token>
+./dist-connector/agents-city-connector register --url https://hermes-city.<tu-subdominio>.workers.dev --token <token>
 ./dist-connector/agents-city-connector run                 # --allow-pty habilita la terminal completa
 ```
 

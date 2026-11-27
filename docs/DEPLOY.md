@@ -1,6 +1,6 @@
 # Despliegue en Cloudflare
 
-agents.city se despliega como **un solo Worker** (`agents-city`) que sirve la web estática, la API,
+agents.city se despliega como **un solo Worker** (`hermes-city`) que sirve la web estática, la API,
 los WebSockets y un Durable Object (`WorldRoom`), con una base D1. Para un uso personal cabe en el
 plan gratuito de Cloudflare. El repositorio no contiene identificadores de ninguna cuenta.
 
@@ -58,7 +58,7 @@ sockets se libera y arranca con el código nuevo.
 ```bash
 cd connector && go build -o ../dist-connector/agents-city-connector .
 # Token de un solo uso (10 min): «Nuevo servidor» en la interfaz de administración
-./dist-connector/agents-city-connector register --url https://agents-city.<tu-subdominio>.workers.dev --token <token>
+./dist-connector/agents-city-connector register --url https://hermes-city.<tu-subdominio>.workers.dev --token <token>
 ./dist-connector/agents-city-connector run      # --allow-pty habilita la terminal completa (opcional)
 ```
 
@@ -76,12 +76,12 @@ propias).
 ## 6. Dominio propio
 
 Añade una ruta o dominio personalizado al Worker desde el panel de Cloudflare (Workers →
-agents-city → Settings → Domains & Routes).
+hermes-city → Settings → Domains & Routes).
 
 ## Comprobaciones tras desplegar
 
 ```bash
-URL=https://agents-city.<tu-subdominio>.workers.dev
+URL=https://hermes-city.<tu-subdominio>.workers.dev
 curl -s -o /dev/null -w '%{http_code}\n' $URL/api/health         # 200
 curl -s -o /dev/null -w '%{http_code}\n' $URL/api/public/world   # 200 (solo la proyección pública)
 curl -s -o /dev/null -w '%{http_code}\n' $URL/api/world          # 401 sin sesión
