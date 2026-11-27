@@ -35,7 +35,7 @@ pnpm worker:hash-password        # lee la contraseña por stdin e imprime pbkdf2
 pnpm exec wrangler secret put ADMIN_PASSWORD_HASH --config worker/wrangler.toml
 ```
 
-`ADMIN_PASSWORD` (en claro) también funciona; si defines `ADMIN_PASSWORD_HASH`, este gana. Sin
+En el dashboard de Cloudflare créalas como **Secret** (no como *Text*). `ADMIN_PASSWORD` (en claro) también funciona; si defines `ADMIN_PASSWORD_HASH`, este gana. Sin
 `ADMIN_*` o con un `SESSION_SECRET` corto, el login queda desactivado (503) y la vista pública sigue
 funcionando: nunca hay una entrada por omisión. `DEV_AUTH_BYPASS=true` solo vale en local y se
 apaga en cuanto existe cualquier `ADMIN_*`.

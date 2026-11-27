@@ -4,6 +4,9 @@ name = "hermes-city"
 main = "src/index.ts"
 compatibility_date = "2026-11-20"
 
+# Un despliegue no borra las variables ni secretos definidos en el dashboard (ADMIN_*, etc.).
+keep_vars = true
+
 # Web estática generada por `pnpm build` (Astro). La API y los WebSocket pasan antes por el
 # Worker; todo lo demás se sirve como archivo estático.
 [assets]
