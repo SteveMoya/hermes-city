@@ -341,6 +341,14 @@ export default function CityView() {
           <p className="mt-1.5 text-[11px] tracking-[0.08em] text-ink-dim">
             {status === "error" ? "Sin conexión con el servidor. Reintentando…" : "Cargando la ciudad…"}
           </p>
+          {status === "error" && (
+            <p className="mt-2 text-[11px] tracking-[0.08em] text-ink-dim">
+              La API exige sesión de Cloudflare Access.{" "}
+              <a className="text-accent underline underline-offset-2" href="?source=demo">
+                Ver la ciudad con datos demo
+              </a>
+            </p>
+          )}
         </div>
       </div>
     );
