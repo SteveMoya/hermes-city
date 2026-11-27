@@ -1,6 +1,15 @@
 // Protocolo en vivo de agents.city (docs/IMPLEMENTATION.md §5).
 // Compartido por el Worker (worker/) y el frontend (src/): un único sitio para los mensajes.
-import type { AgentState, BuildingMetrics, ConnectorInfo, ServerState, World } from "./types";
+import type {
+  AgentState,
+  BuildingMetrics,
+  BuildingSkin,
+  ConnectorInfo,
+  FloorKind,
+  ServerState,
+  SpriteRef,
+  World,
+} from "./types";
 
 export const ALERT_SEVERITIES = ["info", "warning", "critical"] as const;
 export type AlertSeverity = (typeof ALERT_SEVERITIES)[number];
@@ -186,6 +195,73 @@ export type TerminalServerMessage =
   | { type: "term.output"; b64: string }
   | { type: "term.exit"; code: number | null; reason: string }
   | { type: "term.error"; message: string };
+
+// --- Fase 4: vista pública y sesión de administrador (docs/IMPLEMENTATION.md §5 y §8) ---
+//
+// La proyección pública se construye en el SERVIDOR con lista blanca: solo existen los campos de
+// abajo, así que nada sensible puede salir por descuido (nombres, hosts, métricas, tareas, alertas,
+// ids reales, modelos, tokens). Los ids son opacos (derivados con HMAC): no revelan los reales.
+
+/** Estado visible por el público: sin distinguir salud ni errores. */
+export const PUBLIC_AGENT_STATES = ["working", "idle", "offline"] as const;
+export type PublicAgentState = (typeof PUBLIC_AGENT_STATES)[number];
+
+export interface PublicAgent {
+  id: string; // opaco
+  sprite: SpriteRef;
+  state: PublicAgentState; // thinking → working; error → idle
+}
+
+export interface PublicFloor {
+  id: string; // opaco
+  kind: FloorKind;
+  position: number;
+  capacity: number;
+  agents: PublicAgent[];
+}
+
+export interface PublicBuilding {
+  id: string; // opaco
+  /** Etiqueta genérica ("Servidor 1"…), nunca el nombre ni el host reales. */
+  label: string;
+  skin: Pick<BuildingSkin, "facadeColor" | "accentColor" | "timeOfDay" | "style">;
+  /** true = el servidor está en línea (cualquier salud); false = sin conexión. */
+  online: boolean;
+  floors: PublicFloor[];
+}
+
+export interface PublicWorld {
+  buildings: PublicBuilding[];
+}
+
+/** Único mensaje de /ws/public (además del pong): cada cambio visible reenvía el mundo público entero. */
+export interface PublicSnapshotMessage {
+  type: "public.snapshot";
+  world: PublicWorld;
+}
+
+export type PublicServerMessage = PublicSnapshotMessage | PongMessage;
+
+/** Cabecera obligatoria en las peticiones que modifican datos (junto a SameSite=Strict y la comprobación de Origin). */
+export const CLIENT_HEADER = "X-AC-Client";
+export const CLIENT_HEADER_VALUE = "web";
+
+export interface LoginRequest {
+  username: string;
+  password: string;
+}
+
+/** GET /api/auth/me (pública) y respuesta de POST /api/auth/login. */
+export interface AuthState {
+  authenticated: boolean;
+  /** Solo si authenticated. */
+  username?: string;
+  /** Caducidad de la sesión (ISO 8601), solo si authenticated. */
+  expiresAt?: string;
+}
+
+/** Roles de un socket/petición: lo fija el Worker, nunca el cliente. */
+export type Role = "public" | "admin";
 
 /** Fuente de datos del frontend: el mismo componente sirve para el demo y para la API. */
 export type WorldSourceKind = "demo" | "api";
