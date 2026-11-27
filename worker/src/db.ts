@@ -289,6 +289,21 @@ export function assembleWorld(
 
 // Subconsultas reutilizadas para limitar cada operación al mundo actual.
 const BUILDING_IN_WORLD = "SELECT id FROM buildings WHERE world_id = ?";
+
+/**
+ * Última medición de cada servidor del mundo (`?` = world_id). Va por el índice (building_id, measured_at):
+ * lee ~1 fila por edificio. La versión anterior (ROW_NUMBER sobre toda la tabla) leía ≈10 000 filas por
+ * llamada y agotó el cupo diario del plan gratuito de D1 (5 M de filas leídas).
+ */
+export const LATEST_METRICS_SQL = `SELECT m.building_id, m.cpu, m.ram, m.disk, m.load, m.uptime_days, m.measured_at
+  FROM buildings b
+  JOIN building_metrics m ON m.id = (
+    SELECT id FROM building_metrics WHERE building_id = b.id ORDER BY measured_at DESC LIMIT 1
+  )
+  WHERE b.world_id = ?`;
+
+/** Las mediciones más antiguas que esto (respecto a la nueva) se borran al guardar: la tabla no crece sin límite. */
+export const METRICS_RETENTION_MS = 24 * 60 * 60 * 1000;
 const FLOOR_IN_WORLD = `SELECT id FROM floors WHERE building_id IN (${BUILDING_IN_WORLD})`;
 
 export class D1WorldRepository implements WorldRepository {
@@ -317,14 +332,7 @@ export class D1WorldRepository implements WorldRepository {
         )
         .bind(worldId),
       // Última medición por servidor (Building.metrics); sin filas = sin telemetría.
-      this.db
-        .prepare(
-          `SELECT building_id, cpu, ram, disk, load, uptime_days, measured_at FROM (
-             SELECT *, ROW_NUMBER() OVER (PARTITION BY building_id ORDER BY measured_at DESC) AS rn
-               FROM building_metrics WHERE building_id IN (${BUILDING_IN_WORLD})
-           ) WHERE rn = 1`,
-        )
-        .bind(worldId),
+      this.db.prepare(LATEST_METRICS_SQL).bind(worldId),
       // Connector vigente por servidor (Fase 3): el activo más reciente; si no hay, el último revocado.
       this.db
         .prepare(
@@ -685,6 +693,14 @@ export class D1WorldRepository implements WorldRepository {
           )
           .bind(m.id, m.buildingId, m.metrics.cpu, m.metrics.ram, m.metrics.disk, m.metrics.load, m.metrics.uptimeDays, m.metrics.measuredAt),
       );
+      const measuredMs = Date.parse(m.metrics.measuredAt);
+      if (Number.isFinite(measuredMs)) {
+        statements.push(
+          this.db
+            .prepare("DELETE FROM building_metrics WHERE building_id = ? AND measured_at < ?")
+            .bind(m.buildingId, new Date(measuredMs - METRICS_RETENTION_MS).toISOString()),
+        );
+      }
     }
     for (const s of batch.buildingStates) {
       statements.push(this.db.prepare("UPDATE buildings SET state = ? WHERE id = ?").bind(s.state, s.buildingId));
