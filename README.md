@@ -68,10 +68,41 @@ pnpm cf:deploy   # build con PUBLIC_WORLD_SOURCE=api + wrangler deploy
 ```
 
 Producción: https://agents-city.100615052.workers.dev (Worker `agents-city`, D1 `agents-city`,
-secreto `AES_KEY`). La API está cerrada (401) hasta configurar **Cloudflare Access**: crea la
-aplicación de Access para el Worker, copia el *team domain* y el *AUD* en `ACCESS_TEAM_DOMAIN`
-y `ACCESS_AUD` de `worker/wrangler.toml`, añade una política **Bypass** solo para
-`POST /api/connectors/register` y `GET /ws/connector`, y vuelve a desplegar.
+secretos `AES_KEY` y `SESSION_SECRET`).
+
+### Vista pública y administración
+
+- **Público** (sin login): solo la ciudad 3D. El servidor envía una proyección por lista blanca
+  (ids opacos, `Servidor N`, en línea / sin conexión, agentes animados); no hay nombres, hosts,
+  métricas, tareas ni alertas, y nada es clicable.
+- **Administrador** (botón «Acceso»): configuración, terminal, servidores y agentes. Credenciales
+  por variables de entorno del Worker (un Worker no lee `.env`; en local van en `worker/.dev.vars`,
+  que está en `.gitignore`):
+
+```bash
+pnpm worker:hash-password                       # lee la contraseña por stdin y imprime el hash
+pnpm exec wrangler secret put ADMIN_USERNAME --config worker/wrangler.toml
+pnpm exec wrangler secret put ADMIN_PASSWORD_HASH --config worker/wrangler.toml   # recomendado
+pnpm exec wrangler secret put SESSION_SECRET --config worker/wrangler.toml        # ≥ 32 bytes al azar
+```
+
+  Sin `ADMIN_*` el login queda desactivado (503) y la vista pública sigue funcionando. Sesión de
+  12 h en cookie firmada (`HttpOnly`, `SameSite=Strict`), 5 intentos fallidos por IP cada 15 min.
+- **Servidores:** desde la barra de administración, «Nuevo servidor» crea el edificio y genera el
+  token de un solo uso (10 min) con el comando para instalar el connector; también se editan y
+  eliminan (eliminar revoca el connector y borra sus pisos, agentes y métricas; la auditoría se
+  conserva).
+- **Cloudflare Access** es opcional: si defines `ACCESS_TEAM_DOMAIN` y `ACCESS_AUD`, un JWT válido
+  de Access también concede acceso de administrador (añade una política **Bypass** solo para
+  `POST /api/connectors/register` y `GET /ws/connector`).
+
+### Despliegue: pasos y trampas
+
+1. Copia de seguridad antes de migrar: `wrangler d1 export agents-city --remote --output <fuera del repo>`.
+2. `wrangler d1 migrations apply agents-city --remote`, y después `pnpm cf:deploy`.
+3. **Reinicia los connectors tras desplegar:** un Durable Object con sockets abiertos sigue
+   ejecutando el código viejo (`The RPC receiver does not implement the method …`). Al cerrar los
+   sockets el objeto se libera y arranca con el código nuevo.
 
 Controles: click para seleccionar edificio, piso o agente (un piso se abre en foco 3D); rueda
 (o pellizco) para zoom; arrastrar para mover; botón derecho, Shift+arrastrar, `Q`/`E` o los
