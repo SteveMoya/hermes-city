@@ -123,7 +123,7 @@ tests/e2e/                   Playwright
 - [x] Concepto, PRD, plan de implementación y prompt de arranque
 - [x] **Fase 1 — MVP visual con datos demo** (sin backend, sin SSH)
 - [x] **Fase 2 — Datos reales** (Worker + D1 + Durable Objects)
-- [x] **Fase 3 — Connector y terminal** (estado real de Hermes, terminal auditada, revocación) + ciudad viva (calles, parque, vehículos, peatones, día/noche, recepción, ascensor)
+- [x] **Fase 3 — Connector y terminal** (estado real de Hermes, terminal auditada, revocación) + ciudad viva (calles, parque, semáforos, coches de vóxeles, peatones, día/noche, recepción, ascensor, interiores por departamento y actividades de los agentes)
 - [x] Despliegue en Cloudflare (workers.dev). Pendiente: Cloudflare Access y dominio `agents.stevemoya.me`
 - [ ] Fase 4 — Personalización
 - [ ] Fase 5 — Lanzamiento
