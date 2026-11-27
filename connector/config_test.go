@@ -57,3 +57,28 @@ func TestNormalizeBaseURL(t *testing.T) {
 		t.Fatal("websocketURL")
 	}
 }
+
+func TestRegisterAllowActionsIsPersistedAndRunReadsIt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "connector.json")
+	cfg := Config{URL: "https://agents.example.com", ConnectorID: "c1", Secret: "s3cr3t-value", AllowActions: true}
+	if err := saveConfig(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadConfig(path)
+	if err != nil || !got.AllowActions {
+		t.Fatalf("allowActions debe persistir: %+v %v", got, err)
+	}
+	data, _ := os.ReadFile(path)
+	if strings.Contains(string(data), "allowActions") != true {
+		t.Fatal("el JSON debe llevar allowActions")
+	}
+	// Sin la opción no se escribe nada extra (configuraciones antiguas siguen igual).
+	cfg.AllowActions = false
+	if err := saveConfig(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	data, _ = os.ReadFile(path)
+	if strings.Contains(string(data), "allowActions") {
+		t.Fatal("sin --allow-actions no se guarda el campo")
+	}
+}

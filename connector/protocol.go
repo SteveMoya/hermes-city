@@ -43,7 +43,10 @@
 // herramientas, contenido de archivos ni secretos.
 package main
 
-import "regexp"
+import (
+	"encoding/json"
+	"regexp"
+)
 
 // Mensajes que envía el connector.
 
@@ -54,6 +57,10 @@ type helloMessage struct {
 	OS       string `json:"os"`
 	Arch     string `json:"arch"`
 	AllowPty bool   `json:"allowPty"`
+	// Fase 5 (admin-protocol.ts · HelloActionsFields): capacidades de administración.
+	AllowActions   bool    `json:"allowActions"`
+	PackageManager *string `json:"packageManager"`
+	Clamav         bool    `json:"clamav"`
 }
 
 type heartbeatMessage struct {
@@ -99,6 +106,12 @@ type inboundMessage struct {
 	Cols      int    `json:"cols"`
 	Rows      int    `json:"rows"`
 	B64       string `json:"b64"`
+	// Fase 5: `action` ({actionId, action, args}) y `settings` ({autoUpdate, autoUpdateHour}).
+	ActionID       string          `json:"actionId"`
+	Action         string          `json:"action"`
+	Args           json.RawMessage `json:"args"`
+	AutoUpdate     *bool           `json:"autoUpdate"`
+	AutoUpdateHour *int            `json:"autoUpdateHour"`
 }
 
 var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)

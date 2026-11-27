@@ -3,12 +3,14 @@ package main
 // CLI del connector:
 //
 //	agents-city-connector register --url https://… --token <un solo uso> [--config ruta]
-//	agents-city-connector run [--config ruta] [--hermes-home ruta] [--allow-pty]   (por defecto)
+//	agents-city-connector run [--config ruta] [--hermes-home ruta] [--allow-pty] [--allow-actions]   (por defecto)
 //	agents-city-connector version
 //
 // Nunca corre como root salvo --allow-root (mínimo privilegio, IMPLEMENTATION §7).
 // --allow-pty es FALSE por defecto: aunque el Worker habilite la terminal completa, este
 // servidor la rechaza si no se arrancó con la bandera (defensa en profundidad).
+// --allow-actions (Fase 5) sigue el mismo patrón: sin él, toda acción de administración
+// (actualizar, reiniciar, escanear, señalar procesos) se rechaza con action.result «rejected».
 
 import (
 	"bytes"
@@ -30,7 +32,7 @@ import (
 )
 
 // version se puede fijar al compilar: -ldflags "-X main.version=…".
-var version = "0.3.1"
+var version = "0.4.0"
 
 const (
 	exitOK      = 0
@@ -74,11 +76,15 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 func usage(w io.Writer) {
 	fmt.Fprint(w, `agents-city-connector — conecta este servidor con agents.city
 
-  register --url https://… --token <token> [--config ruta]   registra con un token de un solo uso
-  run [--config ruta] [--hermes-home ruta] [--allow-pty]     conecta y envía métricas y agentes
+  register --url https://… --token <token> [--config ruta] [--allow-actions]
+                                                             registra con un token de un solo uso
+  run [--config ruta] [--hermes-home ruta] [--allow-pty] [--allow-actions]
+                                                             conecta y envía métricas y agentes
   version                                                    muestra la versión
 
 Opciones comunes: --allow-root (desaconsejado). La terminal completa exige --allow-pty.
+--allow-actions habilita las acciones de administración que pida el Worker (procesos, actualizaciones,
+escaneo ClamAV, reinicio). Lo que exige root pasa por el helper agents-city-helper (sudo -n).
 `)
 }
 
@@ -137,6 +143,7 @@ func cmdRegister(args []string, stdout, stderr io.Writer) int {
 	token := fs.String("token", "", "token de un solo uso generado en la UI")
 	configFlag := fs.String("config", "", "archivo de configuración (por defecto ~/.config/agents-city/connector.json)")
 	allowRoot := fs.Bool("allow-root", false, "permite ejecutar como root (desaconsejado)")
+	allowActions := fs.Bool("allow-actions", false, "habilita las acciones de administración (se guarda en la configuración)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -168,7 +175,7 @@ func cmdRegister(args []string, stdout, stderr io.Writer) int {
 		}
 		return exitError
 	}
-	cfg := Config{URL: base, ConnectorID: res.ConnectorID, Secret: res.Secret, BuildingID: res.BuildingID}
+	cfg := Config{URL: base, ConnectorID: res.ConnectorID, Secret: res.Secret, BuildingID: res.BuildingID, AllowActions: *allowActions}
 	if err := saveConfig(path, cfg); err != nil {
 		fmt.Fprintf(stderr, "no se pudo guardar la configuración: %v\n", err)
 		return exitError
@@ -239,8 +246,9 @@ func apiError(data []byte) string {
 // --- run ---
 
 type runOptions struct {
-	hermesHome string
-	allowPty   bool
+	hermesHome   string
+	allowPty     bool
+	allowActions bool
 }
 
 func resolveHermesHome(flagValue string) string {
@@ -263,6 +271,7 @@ func cmdRun(args []string, stderr io.Writer) int {
 	configFlag := fs.String("config", "", "archivo de configuración (por defecto ~/.config/agents-city/connector.json)")
 	hermesHome := fs.String("hermes-home", "", "HERMES_HOME a leer (solo lectura; por defecto $HERMES_HOME o ~/.hermes)")
 	allowPty := fs.Bool("allow-pty", false, "permite la terminal PTY completa si el Worker la habilita (por defecto no)")
+	allowActions := fs.Bool("allow-actions", false, "habilita las acciones de administración (actualizar, reiniciar, escanear, señalar procesos)")
 	allowRoot := fs.Bool("allow-root", false, "permite ejecutar como root (desaconsejado)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -284,9 +293,9 @@ func cmdRun(args []string, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	c := newConnector(cfg, runOptions{hermesHome: resolveHermesHome(*hermesHome), allowPty: *allowPty}, logger)
+	c := newConnector(cfg, runOptions{hermesHome: resolveHermesHome(*hermesHome), allowPty: *allowPty, allowActions: *allowActions || cfg.AllowActions}, logger)
 	defer c.Close()
-	logger.Info("connector arrancando", "version", version, "connector", cfg.ConnectorID, "hermesHome", c.opts.hermesHome, "allowPty", *allowPty)
+	logger.Info("connector arrancando", "version", version, "connector", cfg.ConnectorID, "hermesHome", c.opts.hermesHome, "allowPty", *allowPty, "allowActions", c.opts.allowActions)
 	err = c.Run(ctx)
 	switch {
 	case errors.Is(err, errRevoked):

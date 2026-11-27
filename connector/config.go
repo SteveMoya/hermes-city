@@ -19,6 +19,8 @@ type Config struct {
 	ConnectorID string `json:"connectorId"`
 	Secret      string `json:"secret"`
 	BuildingID  string `json:"buildingId,omitempty"`
+	// AllowActions se fija con `register --allow-actions`; `run --allow-actions` también lo activa.
+	AllowActions bool `json:"allowActions,omitempty"`
 }
 
 // defaultConfigPath → ~/.config/agents-city/connector.json (o $XDG_CONFIG_HOME).

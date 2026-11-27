@@ -42,6 +42,7 @@ type connector struct {
 	log     *slog.Logger
 	metrics *MetricsSampler
 	hermes  *HermesReader
+	actions *ActionManager
 
 	// intervalos configurables solo para pruebas
 	heartbeatEvery time.Duration
@@ -57,6 +58,7 @@ func newConnector(cfg Config, opts runOptions, logger *slog.Logger) *connector {
 		log:            logger,
 		metrics:        NewMetricsSampler(),
 		hermes:         NewHermesReader(opts.hermesHome),
+		actions:        newActionManager(opts.allowActions, logger),
 		heartbeatEvery: heartbeatInterval,
 		hermesEvery:    hermesInterval,
 		pingEvery:      pingInterval,
@@ -71,6 +73,7 @@ func (c *connector) Close() {
 
 // Run conecta y reconecta hasta que el contexto termina o el Worker revoca el connector.
 func (c *connector) Run(ctx context.Context) error {
+	c.actions.setRoot(ctx)
 	backoff := time.Second
 	for {
 		started := time.Now()
@@ -136,14 +139,17 @@ func (c *connector) session(parent context.Context) error {
 
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	s := &wsSession{ctx: ctx, conn: conn, log: c.log}
+	s := &wsSession{ctx: ctx, conn: conn, log: c.log, actions: c.actions}
 	s.execs = NewExecManager(s.send)
 	s.ptys = NewPTYManager(c.opts.allowPty, s.send)
 	defer s.ptys.CloseAll("connector desconectado")
 	defer s.execs.CancelAll()
+	c.actions.attach(s.send)
+	defer c.actions.detach()
 
 	host, _ := os.Hostname()
-	if err := s.send(helloMessage{Type: "hello", Version: version, Hostname: host, OS: osName(), Arch: runtime.GOARCH, AllowPty: c.opts.allowPty}); err != nil {
+	if err := s.send(helloMessage{Type: "hello", Version: version, Hostname: host, OS: osName(), Arch: runtime.GOARCH, AllowPty: c.opts.allowPty,
+		AllowActions: c.opts.allowActions, PackageManager: c.actions.packageManager(), Clamav: c.actions.hasClamAV()}); err != nil {
 		return err
 	}
 	// Primer heartbeat inmediato: la ciudad pasa a "online" con datos reales sin esperar 15 s.
@@ -154,7 +160,7 @@ func (c *connector) session(parent context.Context) error {
 	}
 
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(4)
 	go func() {
 		defer wg.Done()
 		c.pingLoop(s, cancel)
@@ -166,6 +172,10 @@ func (c *connector) session(parent context.Context) error {
 	go func() {
 		defer wg.Done()
 		c.hermesLoop(s, cancel)
+	}()
+	go func() {
+		defer wg.Done()
+		c.actions.schedulerLoop(ctx)
 	}()
 	err = s.readLoop()
 	cancel()
@@ -256,6 +266,8 @@ type wsSession struct {
 	execs *ExecManager
 	ptys  *PTYManager
 
+	actions *ActionManager
+
 	mu         sync.Mutex
 	hermesLast HermesSnapshot
 	hermesJSON []byte
@@ -310,6 +322,19 @@ func (s *wsSession) readLoop() error {
 }
 
 func (s *wsSession) dispatch(msg inboundMessage) {
+	// Fase 5: las acciones y los ajustes no llevan sessionId; el manager valida todo.
+	switch msg.Type {
+	case "action":
+		s.actions.handle(msg)
+		return
+	case "settings":
+		if msg.AutoUpdate == nil || msg.AutoUpdateHour == nil {
+			s.log.Warn("settings incompleto; se ignora")
+			return
+		}
+		s.actions.applySettings(*msg.AutoUpdate, *msg.AutoUpdateHour)
+		return
+	}
 	if msg.Type != "" && msg.Type != "ping" && !validSessionID(msg.SessionID) {
 		s.log.Warn("mensaje sin sessionId válido; se ignora", "type", msg.Type)
 		return
