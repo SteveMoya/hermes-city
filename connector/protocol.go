@@ -1,0 +1,120 @@
+// Connector de agents.city (IMPLEMENTATION §7, PRD §12): binario Go que corre en cada servidor,
+// abre una WebSocket SALIENTE hacia el Worker y envía métricas reales y el estado vivo de Hermes.
+// En Cloudflare no viven claves privadas: solo el hash del secreto de este connector.
+//
+// PROTOCOLO (documento compartido con worker/src/connector-protocol.ts; si cambias un mensaje
+// aquí, cámbialo allí también):
+//
+// REGISTRO (HTTP, una vez):
+//
+//	POST /api/connectors/register
+//	  → {"token":"<un solo uso>","fingerprint":{"hostname","os","arch","version"}}
+//	  ← 201 {"connectorId","secret","buildingId"}   (en D1 solo queda el SHA-256 del secreto)
+//	  ← 401 token desconocido · 410 token ya usado o caducado · 400 cuerpo inválido
+//
+// CONEXIÓN: GET /ws/connector (WebSocket) con "Authorization: Bearer <secret>".
+// 401 en el handshake = connector revocado o desconocido → el proceso se detiene (no reintenta).
+// Cierre 4001 = revocado: se reconecta al instante para confirmarlo con el 401.
+//
+// Connector → Worker (JSON de texto):
+//
+//	{"type":"hello","version","hostname","os","arch","allowPty":bool}
+//	{"type":"heartbeat","metrics":Metrics|null,"hermes":HermesSnapshot}   cada 15 s
+//	{"type":"agents","hermes":HermesSnapshot}                             al cambiar (sondeo cada 4 s)
+//	{"type":"exec.output","sessionId","b64"}                              trozos de salida (base64)
+//	{"type":"exec.exit","sessionId","code":int|null,"reason"}
+//	{"type":"pty.opened","sessionId"}
+//	{"type":"pty.data","sessionId","b64"}
+//	{"type":"pty.exit","sessionId","code":int|null,"reason"}
+//	{"type":"error","sessionId"?,"message"}
+//
+// Worker → Connector:
+//
+//	{"type":"exec","sessionId","command"}         command EXACTAMENTE en ReadonlyCommands
+//	{"type":"pty.open","sessionId","cols","rows"} solo si el Worker lo permite Y --allow-pty
+//	{"type":"pty.data","sessionId","b64"}
+//	{"type":"pty.resize","sessionId","cols","rows"}
+//	{"type":"session.close","sessionId"}          corta exec y PTY de esa sesión
+//
+// Metrics: {"cpu","ram","disk" (%),"load" (1 min),"uptimeSec","measuredAt" (ISO 8601 UTC)}.
+// HermesSnapshot: {"available","gatewayRunning","codeVersion"|null,"agents":[HermesAgent]} con
+// HermesAgent: {"key","kind":"profile|subagent","name","profile","state","model","task"|null,
+// "tool"|null,"tokensToday","lastSeenAt"}. Nunca lleva cuerpos de mensaje, argumentos de
+// herramientas, contenido de archivos ni secretos.
+package main
+
+import "regexp"
+
+// Mensajes que envía el connector.
+
+type helloMessage struct {
+	Type     string `json:"type"`
+	Version  string `json:"version"`
+	Hostname string `json:"hostname"`
+	OS       string `json:"os"`
+	Arch     string `json:"arch"`
+	AllowPty bool   `json:"allowPty"`
+}
+
+type heartbeatMessage struct {
+	Type    string          `json:"type"`
+	Metrics *Metrics        `json:"metrics"`
+	Hermes  *HermesSnapshot `json:"hermes,omitempty"`
+}
+
+type agentsMessage struct {
+	Type   string         `json:"type"`
+	Hermes HermesSnapshot `json:"hermes"`
+}
+
+type dataMessage struct {
+	Type      string `json:"type"`
+	SessionID string `json:"sessionId"`
+	B64       string `json:"b64"`
+}
+
+type exitMessage struct {
+	Type      string `json:"type"`
+	SessionID string `json:"sessionId"`
+	Code      *int   `json:"code"`
+	Reason    string `json:"reason"`
+}
+
+type sessionMessage struct {
+	Type      string `json:"type"`
+	SessionID string `json:"sessionId"`
+}
+
+type errorMessage struct {
+	Type      string `json:"type"`
+	SessionID string `json:"sessionId,omitempty"`
+	Message   string `json:"message"`
+}
+
+// inboundMessage agrupa los campos de cualquier mensaje del Worker; el tipo decide cuáles valen.
+type inboundMessage struct {
+	Type      string `json:"type"`
+	SessionID string `json:"sessionId"`
+	Command   string `json:"command"`
+	Cols      int    `json:"cols"`
+	Rows      int    `json:"rows"`
+	B64       string `json:"b64"`
+}
+
+var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+
+// validSessionID evita que un id raro llegue a logs o mapas.
+func validSessionID(id string) bool {
+	return sessionIDPattern.MatchString(id)
+}
+
+// clampSize acota columnas/filas de terminal a valores razonables.
+func clampSize(v, fallback int) int {
+	if v <= 0 {
+		return fallback
+	}
+	if v > 500 {
+		return 500
+	}
+	return v
+}
