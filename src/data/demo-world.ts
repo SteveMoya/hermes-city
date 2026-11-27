@@ -15,7 +15,7 @@ function agent(data: Omit<Agent, "lastSeenAt"> & { seenMinutesAgo: number }): Ag
 const dokploy: Building = {
   id: "dokploy-01",
   name: "dokploy-01",
-  host: "49.13.80.117",
+  host: "vps-demo.example",
   provider: "Hetzner",
   region: "fsn1",
   os: "Ubuntu 24.04",

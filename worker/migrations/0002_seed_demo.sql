@@ -3,7 +3,7 @@
 
 INSERT INTO worlds (id, name, owner_id, created_at, updated_at) VALUES ('demo', 'Hermes City', 'steve', '2026-11-26T12:00:00.000Z', '2026-11-26T12:00:00.000Z');
 
-INSERT INTO buildings (id, world_id, name, host, provider, region, os, state, facade_color, accent_color, time_of_day, position_x, position_z, created_at) VALUES ('dokploy-01', 'demo', 'dokploy-01', '49.13.80.117', 'Hetzner', 'fsn1', 'Ubuntu 24.04', 'warning', '#35435F', '#38BDF8', 'night', -6.5, 0, '2026-11-26T12:00:00.000Z');
+INSERT INTO buildings (id, world_id, name, host, provider, region, os, state, facade_color, accent_color, time_of_day, position_x, position_z, created_at) VALUES ('dokploy-01', 'demo', 'dokploy-01', 'vps-demo.example', 'Hetzner', 'fsn1', 'Ubuntu 24.04', 'warning', '#35435F', '#38BDF8', 'night', -6.5, 0, '2026-11-26T12:00:00.000Z');
 INSERT INTO floors (id, building_id, name, kind, position, capacity, decoration) VALUES ('dokploy-01-infra', 'dokploy-01', 'Sala de máquinas', 'infra', 0, 3, NULL);
 INSERT INTO agents (id, floor_id, name, role, state, model, task, sprite_pack, sprite_palette, tokens_today, last_seen_at) VALUES ('roxy', 'dokploy-01-infra', 'Roxy', 'IT manager', 'working', 'claude-opus-5', 'Revisando contenedores de Dokploy', 'core', 'violet', 182400, '2026-11-26T12:00:00.000Z');
 INSERT INTO agents (id, floor_id, name, role, state, model, task, sprite_pack, sprite_palette, tokens_today, last_seen_at) VALUES ('disk-watch', 'dokploy-01-infra', 'Disk Watch', 'Monitor de disco', 'error', 'mimo-v2', 'Disco al 88 %: no puede rotar logs', 'core', 'ember', 9800, '2026-11-26T11:38:00.000Z');
