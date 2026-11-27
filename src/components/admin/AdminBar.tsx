@@ -1,0 +1,62 @@
+// Barra de administración (Fase 4): compacta, arriba, usable en móvil. Servidores, Conectores,
+// Auditoría, usuario y Cerrar sesión, más el aviso de caducidad de la sesión a 5 min.
+import { useEffect, useState } from "react";
+import { sessionExpiry } from "./model";
+
+export interface AdminBarProps {
+  username: string;
+  /** ISO 8601; ausente en el modo demo. */
+  expiresAt: string | null;
+  demo: boolean;
+  onOpenServers: () => void;
+  onOpenConnectors: () => void;
+  onOpenAudit: () => void;
+  onLogout: () => void;
+}
+
+const barButton =
+  "inline-flex h-8 shrink-0 items-center border border-line bg-panel px-1.5 text-[10px] uppercase tracking-[0.04em] min-[480px]:px-2.5 min-[480px]:text-[11px] min-[480px]:tracking-[0.12em] text-ink hover:border-accent hover:text-accent motion-safe:transition-colors";
+
+export default function AdminBar({ username, expiresAt, demo, onOpenServers, onOpenConnectors, onOpenAudit, onLogout }: AdminBarProps) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!expiresAt) return;
+    const id = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, [expiresAt]);
+  const expiry = expiresAt ? sessionExpiry(expiresAt, now) : null;
+
+  return (
+    <nav
+      aria-label="Administración"
+      data-testid="admin-bar"
+      className="absolute inset-x-0 top-0 z-30 flex h-11 items-center gap-1 overflow-x-auto border-b border-line bg-panel/95 px-2 min-[861px]:px-3"
+    >
+      <span className="hidden shrink-0 pr-1 text-[10px] uppercase tracking-[0.2em] text-accent min-[480px]:inline">Admin</span>
+      <button type="button" data-testid="admin-servers" className={barButton} onClick={onOpenServers}>
+        Servidores
+      </button>
+      <button type="button" data-testid="admin-connectors" className={barButton} onClick={onOpenConnectors}>
+        Conectores
+      </button>
+      <button type="button" data-testid="admin-audit" className={barButton} onClick={onOpenAudit}>
+        Auditoría
+      </button>
+      <span className="ml-auto flex shrink-0 items-center gap-1.5">
+        {expiry?.state === "soon" && (
+          <span role="status" data-testid="session-warning" className="border border-[#FBBF24] px-1.5 py-1 text-[10px] uppercase tracking-[0.1em] text-[#FBBF24]">
+            Sesión caduca en {expiry.minutesLeft} min
+          </span>
+        )}
+        <span data-testid="admin-user" className="hidden max-w-32 truncate text-[11px] text-ink-dim min-[480px]:inline">
+          {demo ? "demo" : username}
+        </span>
+        {!demo && (
+          <button type="button" data-testid="admin-logout" className={barButton} onClick={onLogout}>
+            Cerrar sesión
+          </button>
+        )}
+      </span>
+    </nav>
+  );
+}

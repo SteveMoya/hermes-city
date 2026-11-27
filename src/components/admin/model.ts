@@ -1,0 +1,164 @@
+// Lógica pura de la administración de servidores (Fase 4). Sin React ni red: se prueba en Node.
+import type { BuildingWrite, FloorCreate } from "../../lib/api-client";
+import { DEPARTMENTS, FLOOR_KINDS, type BuildingStyle, type FloorKind, type TimeOfDay } from "../../lib/types";
+
+/* ------------------------------------------------------------------ */
+/* Plantillas de pisos                                                  */
+/* ------------------------------------------------------------------ */
+
+export interface FloorTemplate {
+  id: "full" | "infra" | "empty";
+  label: string;
+  description: string;
+  kinds: readonly FloorKind[];
+}
+
+export const FLOOR_TEMPLATES: readonly FloorTemplate[] = [
+  { id: "full", label: "Completo", description: "Los 7 departamentos, de infraestructura a recreación.", kinds: FLOOR_KINDS },
+  { id: "infra", label: "Solo infraestructura", description: "Un único piso de máquinas: ideal para un servidor de monitoreo.", kinds: ["infra"] },
+  { id: "empty", label: "Vacío", description: "Sin pisos: los añades después, uno a uno.", kinds: [] },
+];
+
+export type FloorTemplateId = FloorTemplate["id"];
+
+/** Pisos a crear (POST /api/floors) para una plantilla: posiciones 0..n-1 y nombre del departamento. */
+export function floorPayloads(buildingId: string, templateId: FloorTemplateId): FloorCreate[] {
+  const template = FLOOR_TEMPLATES.find((t) => t.id === templateId);
+  return (template?.kinds ?? []).map((kind, position) => ({ buildingId, name: DEPARTMENTS[kind].label, kind, position }));
+}
+
+/** Posición del siguiente piso: máximo + 1 (0 si no hay pisos). */
+export function nextFloorPosition(floors: ReadonlyArray<{ position: number }>): number {
+  return floors.reduce((max, f) => Math.max(max, f.position), -1) + 1;
+}
+
+export interface PositionChange {
+  id: string;
+  position: number;
+}
+
+/**
+ * Intercambia la posición de un piso con su vecino ("up" = hacia arriba, posición mayor).
+ * Devuelve los dos cambios a enviar, o null si ya está en el extremo.
+ */
+export function moveFloor(
+  floors: ReadonlyArray<{ id: string; position: number }>,
+  id: string,
+  direction: "up" | "down",
+): [PositionChange, PositionChange] | null {
+  const sorted = [...floors].sort((a, b) => a.position - b.position);
+  const index = sorted.findIndex((f) => f.id === id);
+  const current = sorted[index];
+  const neighbour = sorted[direction === "up" ? index + 1 : index - 1];
+  if (!current || !neighbour) return null;
+  return [
+    { id: current.id, position: neighbour.position },
+    { id: neighbour.id, position: current.position },
+  ];
+}
+
+/* ------------------------------------------------------------------ */
+/* Borrador del asistente "Nuevo servidor"                              */
+/* ------------------------------------------------------------------ */
+
+export interface ServerDraft {
+  name: string;
+  host: string;
+  provider: string;
+  /** null = automático (la escena elige uno estable a partir del id). */
+  style: BuildingStyle | null;
+  facadeColor: string;
+  accentColor: string;
+  timeOfDay: TimeOfDay;
+  templateId: FloorTemplateId;
+}
+
+export const DEFAULT_DRAFT: ServerDraft = {
+  name: "",
+  host: "",
+  provider: "",
+  style: null,
+  facadeColor: "#35435F",
+  accentColor: "#38BDF8",
+  timeOfDay: "night",
+  templateId: "full",
+};
+
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+
+export function isHexColor(value: string): boolean {
+  return HEX_COLOR.test(value);
+}
+
+/** Mensaje de error del paso (en español) o null. Límites iguales a los del Worker. */
+export function validateServerStep(draft: ServerDraft, step: 1 | 2): string | null {
+  if (step === 1) {
+    const name = draft.name.trim();
+    if (name.length === 0) return "Escribe un nombre para el servidor";
+    if (name.length > 64) return "El nombre admite hasta 64 caracteres";
+    if (draft.host.trim().length > 255) return "El host admite hasta 255 caracteres";
+    if (draft.provider.trim().length > 64) return "El proveedor admite hasta 64 caracteres";
+    return null;
+  }
+  if (!isHexColor(draft.facadeColor)) return "El color de fachada debe ser #RRGGBB";
+  if (!isHexColor(draft.accentColor)) return "El color de acento debe ser #RRGGBB";
+  return null;
+}
+
+/** Cuerpo de POST /api/buildings: recorta textos y omite lo vacío. */
+export function buildingPayload(draft: ServerDraft): BuildingWrite & { name: string } {
+  const host = draft.host.trim();
+  const provider = draft.provider.trim();
+  return {
+    name: draft.name.trim(),
+    ...(host ? { host } : {}),
+    ...(provider ? { provider } : {}),
+    skin: {
+      facadeColor: draft.facadeColor,
+      accentColor: draft.accentColor,
+      timeOfDay: draft.timeOfDay,
+      ...(draft.style ? { style: draft.style } : {}),
+    },
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Instalación del connector                                            */
+/* ------------------------------------------------------------------ */
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** Los dos comandos que se ejecutan en el servidor. --allow-pty es opcional y no se incluye. */
+export function installCommands(origin: string, token: string): { register: string; run: string } {
+  return {
+    register: `agents-city-connector register --url ${shellQuote(origin)} --token ${shellQuote(token)}`,
+    run: "agents-city-connector run",
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Sesión y borrado                                                     */
+/* ------------------------------------------------------------------ */
+
+export const SESSION_WARNING_MS = 5 * 60_000;
+
+export interface SessionExpiry {
+  state: "ok" | "soon" | "expired";
+  minutesLeft: number;
+}
+
+/** Estado de la caducidad: aviso a 5 min o menos, caducada al llegar a la hora. */
+export function sessionExpiry(expiresAt: string, now: number): SessionExpiry {
+  const end = Date.parse(expiresAt);
+  if (Number.isNaN(end)) return { state: "ok", minutesLeft: Number.POSITIVE_INFINITY };
+  const left = end - now;
+  if (left <= 0) return { state: "expired", minutesLeft: 0 };
+  return { state: left <= SESSION_WARNING_MS ? "soon" : "ok", minutesLeft: Math.ceil(left / 60_000) };
+}
+
+/** Borrar exige escribir el nombre exacto del servidor. */
+export function deleteConfirmMatches(typed: string, name: string): boolean {
+  return name.length > 0 && typed === name;
+}
