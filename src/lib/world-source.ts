@@ -1,6 +1,7 @@
 // Capa worldSource (Fase 2): la UI es la misma y solo cambia de dónde sale el mundo.
 // - demo: mundo simulado de la Fase 1, sin backend.
-// - api: GET /api/world + WebSocket /ws/world con el protocolo de src/lib/protocol.ts.
+// - api: GET /api/world + WebSocket /ws/world con el protocolo de src/lib/protocol.ts (solo admin).
+// - public (Fase 4): GET /api/public/world + WebSocket /ws/public; nunca toca rutas de administración.
 // Importable en Node (pruebas): nada toca `window` ni `location` al cargar el módulo.
 import { demoWorld } from "../data/demo-world";
 import {
@@ -18,6 +19,7 @@ import {
   type ServerState,
   type World,
 } from "./types";
+import { parsePublicMessage, parsePublicWorld, publicToWorld } from "./public-world";
 import {
   ALERT_RULES,
   ALERT_SEVERITIES,
@@ -36,6 +38,8 @@ export interface WorldSource {
   kind: WorldSourceKind;
   /** Devuelve la función que cancela la suscripción (y cierra la conexión, en modo api). */
   subscribe(listener: WorldListener, onStatus?: StatusListener): () => void;
+  /** Vuelve a pedir el mundo (tras una mutación REST); sin efecto si no hay suscripción activa. */
+  refresh?: () => void;
 }
 
 /* ------------------------------------------------------------------ */
@@ -439,7 +443,16 @@ export function createDemoSource(world: World = demoWorld): WorldSource {
 /* Fuente api: REST + WebSocket con reconexión                          */
 /* ------------------------------------------------------------------ */
 
+class UnauthorizedError extends Error {
+  constructor() {
+    super("sesión caducada");
+    this.name = "UnauthorizedError";
+  }
+}
+
 const PING_INTERVAL_MS = 25_000;
+/** Sondeo de respaldo de la vista pública cuando el socket no está abierto. */
+export const PUBLIC_POLL_INTERVAL_MS = 10_000;
 const BACKOFF_BASE_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
 /** Tras estos intentos fallidos seguidos se muestra "sin conexión" (se sigue reintentando). */
@@ -452,18 +465,30 @@ export function backoffDelay(attempt: number, random: number = Math.random()): n
 }
 
 /** URL del WebSocket: hereda ws/wss y host de la página (o de baseUrl si es absoluta). */
-export function websocketUrl(baseUrl: string, page: { protocol: string; host: string }): string {
+export function websocketUrl(baseUrl: string, page: { protocol: string; host: string }, path = "/ws/world"): string {
   if (/^https?:\/\//i.test(baseUrl)) {
-    return `${baseUrl.replace(/^http/i, "ws").replace(/\/$/, "")}/ws/world`;
+    return `${baseUrl.replace(/^http/i, "ws").replace(/\/$/, "")}${path}`;
   }
   const scheme = page.protocol === "https:" ? "wss:" : "ws:";
-  return `${scheme}//${page.host}${baseUrl.replace(/\/$/, "")}/ws/world`;
+  return `${scheme}//${page.host}${baseUrl.replace(/\/$/, "")}${path}`;
 }
 
-export function createApiSource(baseUrl = ""): WorldSource {
+/** URL del socket público (/ws/public). */
+export function publicWebsocketUrl(baseUrl: string, page: { protocol: string; host: string }): string {
+  return websocketUrl(baseUrl, page, "/ws/public");
+}
+
+export interface ApiSourceHooks {
+  /** El Worker respondió 401 al pedir el mundo de administración: la sesión caducó. */
+  onUnauthorized?: () => void;
+}
+
+export function createApiSource(baseUrl = "", hooks: ApiSourceHooks = {}): WorldSource {
   const apiBase = baseUrl.replace(/\/$/, "");
+  let activeRefresh: (() => void) | null = null;
   return {
     kind: "api",
+    refresh: () => activeRefresh?.(),
     subscribe(listener, onStatus) {
       let closed = false;
       let world: WorldSnapshot | null = null;
@@ -493,10 +518,11 @@ export function createApiSource(baseUrl = ""): WorldSource {
         fetchController = controller;
         try {
           const response = await fetch(`${apiBase}/api/world`, {
-            credentials: "include",
+            credentials: "same-origin",
             headers: { accept: "application/json" },
             signal: controller.signal,
           });
+          if (response.status === 401) throw new UnauthorizedError();
           if (!response.ok) throw new Error(`GET /api/world → ${response.status}`);
           const parsed = parseWorldSnapshot(await response.json());
           if (!parsed) throw new Error("GET /api/world: forma inesperada");
@@ -532,12 +558,22 @@ export function createApiSource(baseUrl = ""): WorldSource {
         }, delay);
       };
 
+      /** 401: no se reintenta (sería un bucle); se avisa a la interfaz y se cierra todo. */
+      const handleUnauthorized = (): void => {
+        closed = true;
+        if (retryTimer !== undefined) clearTimeout(retryTimer);
+        retryTimer = undefined;
+        stopSocket();
+        hooks.onUnauthorized?.();
+      };
+
       const refetch = async (): Promise<void> => {
         try {
           const next = await fetchWorld();
           if (!closed) setWorld(next);
         } catch (error) {
           if (closed || (error instanceof DOMException && error.name === "AbortError")) return;
+          if (error instanceof UnauthorizedError) return handleUnauthorized();
           scheduleRetry();
         }
       };
@@ -588,9 +624,166 @@ export function createApiSource(baseUrl = ""): WorldSource {
           openSocket();
         } catch (error) {
           if (closed || (error instanceof DOMException && error.name === "AbortError")) return;
+          if (error instanceof UnauthorizedError) return handleUnauthorized();
           scheduleRetry();
         }
       };
+
+      onStatus?.(status);
+      void connect();
+      activeRefresh = () => void refetch();
+
+      return () => {
+        closed = true;
+        activeRefresh = null;
+        if (retryTimer !== undefined) clearTimeout(retryTimer);
+        retryTimer = undefined;
+        fetchController?.abort();
+        stopSocket();
+      };
+    },
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Fuente pública (Fase 4): solo lectura, sin datos sensibles           */
+/* ------------------------------------------------------------------ */
+
+/** Lo mínimo que se usa de un WebSocket (inyectable en pruebas). */
+export interface SocketLike {
+  onopen: (() => void) | null;
+  onmessage: ((event: { data: unknown }) => void) | null;
+  onclose: (() => void) | null;
+  onerror: (() => void) | null;
+  readyState: number;
+  send(data: string): void;
+  close(): void;
+}
+
+export interface PublicSourceOptions {
+  baseUrl?: string;
+  fetchImpl?: typeof fetch;
+  createSocket?: (url: string) => SocketLike;
+  page?: { protocol: string; host: string };
+}
+
+const SOCKET_OPEN = 1;
+
+/**
+ * Mundo público: GET /api/public/world, WS /ws/public (public.snapshot), reconexión con backoff
+ * y sondeo cada 10 s mientras el socket no esté abierto. No pide nada más al servidor.
+ */
+export function createPublicSource(options: PublicSourceOptions = {}): WorldSource {
+  const apiBase = (options.baseUrl ?? "").replace(/\/$/, "");
+  return {
+    kind: "api",
+    subscribe(listener, onStatus) {
+      const doFetch = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+      const openRaw = options.createSocket ?? ((url: string): SocketLike => new WebSocket(url) as unknown as SocketLike);
+      let closed = false;
+      let world: WorldSnapshot | null = null;
+      let status: ConnectionStatus = "connecting";
+      let socket: SocketLike | null = null;
+      let pingTimer: ReturnType<typeof setInterval> | undefined;
+      let pollTimer: ReturnType<typeof setInterval> | undefined;
+      let retryTimer: ReturnType<typeof setTimeout> | undefined;
+      let attempt = 0;
+
+      const emit = (next: WorldSnapshot): void => {
+        world = next;
+        listener(next, status);
+      };
+      const setStatus = (next: ConnectionStatus): void => {
+        if (next === status) return;
+        status = next;
+        onStatus?.(next);
+        if (world) listener(world, next);
+      };
+      const adopt = (publicWorld: Parameters<typeof publicToWorld>[0]): void => {
+        emit({ ...publicToWorld(publicWorld), alerts: [] });
+      };
+
+      const fetchWorld = async (): Promise<void> => {
+        const response = await doFetch(`${apiBase}/api/public/world`, {
+          method: "GET",
+          credentials: "same-origin",
+          headers: { accept: "application/json" },
+        });
+        if (!response.ok) throw new Error(`GET /api/public/world → ${response.status}`);
+        const parsed = parsePublicWorld(await response.json());
+        if (!parsed) throw new Error("GET /api/public/world: forma inesperada");
+        if (!closed) adopt(parsed);
+      };
+
+      const stopSocket = (): void => {
+        if (pingTimer !== undefined) clearInterval(pingTimer);
+        pingTimer = undefined;
+        if (socket) {
+          socket.onopen = null;
+          socket.onmessage = null;
+          socket.onclose = null;
+          socket.onerror = null;
+          if (socket.readyState === 0 || socket.readyState === SOCKET_OPEN) socket.close();
+          socket = null;
+        }
+      };
+
+      const scheduleRetry = (): void => {
+        if (closed || retryTimer !== undefined) return;
+        stopSocket();
+        const delay = backoffDelay(attempt);
+        attempt += 1;
+        setStatus(!world || attempt >= ATTEMPTS_BEFORE_ERROR ? "error" : "reconnecting");
+        retryTimer = setTimeout(() => {
+          retryTimer = undefined;
+          void connect();
+        }, delay);
+      };
+
+      const openSocket = (): void => {
+        const page = options.page ?? window.location;
+        const ws = openRaw(publicWebsocketUrl(apiBase, page));
+        socket = ws;
+        ws.onopen = () => {
+          setStatus("live");
+          pingTimer = setInterval(() => {
+            if (ws.readyState === SOCKET_OPEN) ws.send(JSON.stringify({ type: "ping" }));
+          }, PING_INTERVAL_MS);
+        };
+        ws.onmessage = (event) => {
+          if (typeof event.data !== "string") return;
+          let raw: unknown;
+          try {
+            raw = JSON.parse(event.data);
+          } catch {
+            return;
+          }
+          const msg = parsePublicMessage(raw);
+          if (!msg) return;
+          attempt = 0;
+          if (msg.type === "public.snapshot") adopt(msg.world);
+        };
+        ws.onclose = () => scheduleRetry();
+        ws.onerror = () => scheduleRetry();
+      };
+
+      const connect = async (): Promise<void> => {
+        if (closed) return;
+        try {
+          await fetchWorld();
+          if (closed) return;
+          openSocket();
+        } catch {
+          if (closed) return;
+          scheduleRetry();
+        }
+      };
+
+      // Respaldo: si el socket no está abierto, se vuelve a pedir el mundo cada 10 s.
+      pollTimer = setInterval(() => {
+        if (closed || (socket && socket.readyState === SOCKET_OPEN)) return;
+        void fetchWorld().catch(() => undefined);
+      }, PUBLIC_POLL_INTERVAL_MS);
 
       onStatus?.(status);
       void connect();
@@ -599,7 +792,8 @@ export function createApiSource(baseUrl = ""): WorldSource {
         closed = true;
         if (retryTimer !== undefined) clearTimeout(retryTimer);
         retryTimer = undefined;
-        fetchController?.abort();
+        if (pollTimer !== undefined) clearInterval(pollTimer);
+        pollTimer = undefined;
         stopSocket();
       };
     },

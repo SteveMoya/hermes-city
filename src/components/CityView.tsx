@@ -2,10 +2,12 @@
 // La selección vive aquí (useState); la escena y el inspector solo la leen y la proponen.
 // El mundo llega de la capa worldSource (demo | api): el mismo componente sirve a ambas.
 // Fase 3: controles de cámara y día/noche en el HUD, y la terminal (carga diferida) sobre la ciudad.
+// Fase 4: dos roles. "public" = ciudad 3D de solo lectura (nada seleccionable, sin datos);
+// "admin" = interfaz completa + barra de administración y gestión de servidores.
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { allAgents, allFloors } from "../data/demo-world";
 import { createCityScene } from "../game/scene";
-import type { ConnectionStatus, TerminalMode, WorldSnapshot } from "../lib/protocol";
+import type { AuthState, ConnectionStatus, Role, TerminalMode, WorldSnapshot } from "../lib/protocol";
 import {
   DAY_NIGHT_MODES,
   DEPARTMENTS,
@@ -16,7 +18,9 @@ import {
   type Selection,
   type World,
 } from "../lib/types";
-import { applyServerMessage, getWorldSource, openAlerts } from "../lib/world-source";
+import { applyServerMessage, openAlerts, type WorldSource } from "../lib/world-source";
+import AdminBar from "./admin/AdminBar";
+import ServerManager, { type ManagerView } from "./admin/ServerManager";
 import Inspector, { resolveSelection } from "./Inspector";
 import type { TerminalProps } from "./Terminal";
 
@@ -199,9 +203,43 @@ function ConnectionChip({ status }: { status: ConnectionStatus }) {
   );
 }
 
-export default function CityView() {
-  // Una fuente por montaje; la elección (demo | api) se hace una vez al cargar.
-  const source = useMemo(() => getWorldSource(), []);
+/** Vista pública: solo un punto discreto, sin información técnica. */
+const PUBLIC_STATUS: Record<ConnectionStatus, { label: string; color: string }> = {
+  demo: { label: "Demo", color: "#94A3B8" },
+  connecting: { label: "Conectando", color: "#60A5FA" },
+  live: { label: "En vivo", color: "#34D399" },
+  reconnecting: { label: "Reconectando", color: "#FBBF24" },
+  error: { label: "Sin conexión", color: "#F87171" },
+};
+
+function PublicStatusDot({ status }: { status: ConnectionStatus }) {
+  const info = PUBLIC_STATUS[status];
+  return (
+    <span data-testid="public-status" data-status={status} role="status" className="inline-flex items-center gap-1.5 text-[10px] uppercase tracking-[0.16em] text-ink-dim">
+      <span aria-hidden="true" className="inline-block size-1.5 rounded-full" style={{ backgroundColor: info.color }} />
+      {info.label}
+    </span>
+  );
+}
+
+/** Alto de la barra de administración (px): el resto de la interfaz se desplaza debajo. */
+const ADMIN_BAR_HEIGHT = 44;
+
+export interface CityViewProps {
+  source: WorldSource;
+  role: Role;
+  /** Sesión de administrador (solo role admin). */
+  auth?: AuthState | null;
+  /** Modo demo (astro dev sin Worker): admin falso sin sesión ni cierre de sesión. */
+  demo?: boolean;
+  /** Vista pública: abre el diálogo de acceso (recibe el botón para devolverle el foco). */
+  onRequestLogin?: (trigger: HTMLElement | null) => void;
+  onLogout?: () => void;
+}
+
+export default function CityView({ source, role, auth = null, demo = false, onRequestLogin, onLogout }: CityViewProps) {
+  const isPublic = role === "public";
+  const [manager, setManager] = useState<ManagerView | null>(null);
   const [world, setWorld] = useState<WorldSnapshot | null>(null);
   const [status, setStatus] = useState<ConnectionStatus>(source.kind === "demo" ? "demo" : "connecting");
   const [selection, setSelection] = useState<Selection>({ level: "world" });
@@ -283,6 +321,8 @@ export default function CityView() {
       world: first,
       onSelect: select,
       reducedMotion: initialRef.current.reducedMotion,
+      // Vista pública: sin picking, hover ni enfoque por click; la cámara sí funciona.
+      interactive: !isPublic,
     });
     handle.setSelection(initialRef.current.selection);
     handleRef.current = handle;
@@ -290,7 +330,7 @@ export default function CityView() {
       handleRef.current = null;
       handle.dispose();
     };
-  }, [ready, select]);
+  }, [ready, select, isPublic]);
 
   // Mundo nuevo → escena en sitio (o reconstrucción) y selección saneada si algo desapareció.
   useEffect(() => {
@@ -336,36 +376,110 @@ export default function CityView() {
         <div className="border border-line bg-panel/85 px-4 py-3" role="status" aria-live="polite">
           <div className="flex items-center gap-2">
             <h1 className="text-sm font-bold uppercase tracking-[0.28em] text-ink">Hermes City</h1>
-            <ConnectionChip status={status} />
+            {isPublic ? <PublicStatusDot status={status} /> : <ConnectionChip status={status} />}
           </div>
           <p className="mt-1.5 text-[11px] tracking-[0.08em] text-ink-dim">
             {status === "error" ? "Sin conexión con el servidor. Reintentando…" : "Cargando la ciudad…"}
           </p>
-          {status === "error" && (
-            <p className="mt-2 text-[11px] tracking-[0.08em] text-ink-dim">
-              La API exige sesión de Cloudflare Access.{" "}
-              <a className="text-accent underline underline-offset-2" href="?source=demo">
-                Ver la ciudad con datos demo
-              </a>
-            </p>
+          {isPublic && onRequestLogin && (
+            <button
+              type="button"
+              data-testid="access-button"
+              onClick={(event) => onRequestLogin(event.currentTarget)}
+              className="mt-3 border border-line px-2.5 py-1 text-[10px] uppercase tracking-[0.16em] text-ink-dim hover:border-accent hover:text-accent"
+            >
+              Acceso
+            </button>
           )}
         </div>
       </div>
     );
   }
 
+  const noBuildings = world.buildings.length === 0;
+  const mainRight = isPublic ? "" : "min-[861px]:right-[352px]";
+  const topStyle = isPublic ? undefined : { top: ADMIN_BAR_HEIGHT };
+  const toolbar = (
+    <div className="absolute right-3 top-0 flex items-center min-[861px]:right-4" style={{ bottom: bottomInset }}>
+      <ViewToolbar dayNight={dayNight} onRotate={rotate} onReset={resetView} onDayNight={changeDayNight} />
+    </div>
+  );
+
+  if (isPublic) {
+    return (
+      <div className="fixed inset-0 overflow-hidden bg-night font-mono text-ink" data-role="public">
+        <div ref={containerRef} className="absolute inset-0" aria-label="Ciudad isométrica de servidores" role="img" />
+        <div className="pointer-events-none absolute inset-0 z-10">
+          <header className="flex items-start justify-between gap-2 p-3 min-[861px]:p-4">
+            <div className="border border-line bg-panel/70 px-3 py-1.5">
+              <h1 className="text-sm font-bold uppercase tracking-[0.28em] text-ink">Hermes City</h1>
+              <PublicStatusDot status={status} />
+            </div>
+          </header>
+          {noBuildings && (
+            <div className="absolute inset-0 flex items-center justify-center p-6">
+              <p data-testid="empty-city" className="border border-line bg-panel/85 px-4 py-3 text-center text-xs text-ink-dim">
+                La ciudad está vacía por ahora.
+              </p>
+            </div>
+          )}
+          <footer className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 p-3 min-[861px]:p-4">
+            <p className="hidden border border-line bg-panel/70 px-2.5 py-1.5 text-[11px] uppercase tracking-[0.14em] text-ink-dim min-[861px]:block">
+              Rueda: zoom · Arrastrar: mover
+            </p>
+            <button
+              type="button"
+              data-testid="access-button"
+              onClick={(event) => onRequestLogin?.(event.currentTarget)}
+              className="pointer-events-auto ml-auto border border-line bg-panel/70 px-2.5 py-1.5 text-[10px] uppercase tracking-[0.18em] text-ink-dim hover:border-accent hover:text-accent motion-safe:transition-colors"
+            >
+              Acceso
+            </button>
+          </footer>
+          {toolbar}
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="fixed inset-0 overflow-hidden bg-night font-mono text-ink">
+    <div className="fixed inset-0 overflow-hidden bg-night font-mono text-ink" data-role="admin">
+      <AdminBar
+        username={auth?.username ?? "admin"}
+        expiresAt={auth?.expiresAt ?? null}
+        demo={demo}
+        onOpenServers={() => setManager({ kind: "list" })}
+        onOpenConnectors={() => setManager({ kind: "list" })}
+        onOpenAudit={() => setManager({ kind: "audit" })}
+        onLogout={() => onLogout?.()}
+      />
       {/* Contenedor del canvas: la escena inserta aquí su <canvas> y el chip del piso. */}
       <div
         ref={containerRef}
-        className="absolute inset-0 min-[861px]:right-[352px]"
+        style={topStyle}
+        className={`absolute inset-x-0 bottom-0 ${mainRight}`}
         aria-label="Ciudad isométrica: haz click en un edificio, piso o agente"
         role="region"
       />
 
       {/* HUD superpuesto: no intercepta clicks para que lleguen al canvas. */}
-      <div className="pointer-events-none absolute inset-0 z-10 min-[861px]:right-[352px]">
+      <div style={topStyle} className={`pointer-events-none absolute inset-x-0 bottom-0 z-10 ${mainRight}`}>
+        {noBuildings && (
+          <div className="absolute inset-0 flex items-center justify-center p-6">
+            <div data-testid="empty-city" className="pointer-events-auto max-w-xs border border-line bg-panel/90 px-4 py-4 text-center">
+              <p className="text-sm font-semibold text-ink">Tu ciudad está vacía</p>
+              <p className="mt-1 text-[11px] leading-relaxed text-ink-dim">Añade un servidor y verás su edificio aparecer aquí.</p>
+              <button
+                type="button"
+                data-testid="empty-new-server"
+                onClick={() => setManager({ kind: "wizard" })}
+                className="mt-3 border border-accent px-3 py-1.5 text-[11px] uppercase tracking-[0.12em] text-accent hover:bg-accent/10"
+              >
+                + Nuevo servidor
+              </button>
+            </div>
+          </div>
+        )}
         <header className="flex flex-wrap items-start justify-between gap-2 p-3 min-[861px]:p-4">
           <div className="border border-line bg-panel/85 px-3 py-2">
             <div className="flex items-center gap-2">
@@ -375,7 +489,7 @@ export default function CityView() {
               <ConnectionChip status={status} />
             </div>
             <p className="mt-0.5 text-[11px] tracking-[0.08em] text-ink-dim">
-              agents.city · {source.kind === "demo" ? "datos demo" : "datos en vivo"}
+              agents.city · {demo ? "datos demo" : "datos en vivo"}
             </p>
           </div>
           <div className="flex gap-1.5" role="status" aria-label="Resumen de la ciudad">
@@ -415,15 +529,13 @@ export default function CityView() {
         </footer>
 
         {/* Barra de cámara/luz: borde derecho, centrada en el alto visible (entre cabecera y leyenda). */}
-        <div className="absolute right-3 top-0 flex items-center min-[861px]:right-4" style={{ bottom: bottomInset }}>
-          <ViewToolbar dayNight={dayNight} onRotate={rotate} onReset={resetView} onDayNight={changeDayNight} />
-        </div>
+        {toolbar}
       </div>
 
       {/* Inspector: columna derecha de 352 px o hoja inferior (máx. 46 % del alto). */}
       <div
         ref={sheetRef}
-        className="absolute inset-x-0 bottom-0 z-20 flex max-h-[46dvh] flex-col border-t border-line shadow-[0_-8px_24px_rgba(0,0,0,0.45)] min-[861px]:inset-x-auto min-[861px]:top-0 min-[861px]:right-0 min-[861px]:max-h-none min-[861px]:w-[352px] min-[861px]:border-t-0 min-[861px]:border-l min-[861px]:shadow-none"
+        className="absolute inset-x-0 bottom-0 z-20 flex max-h-[46dvh] flex-col border-t border-line shadow-[0_-8px_24px_rgba(0,0,0,0.45)] min-[861px]:inset-x-auto min-[861px]:top-11 min-[861px]:right-0 min-[861px]:max-h-none min-[861px]:w-[352px] min-[861px]:border-t-0 min-[861px]:border-l min-[861px]:shadow-none"
       >
         <div aria-hidden="true" className="flex shrink-0 justify-center bg-panel pt-2 min-[861px]:hidden">
           <span className="h-1 w-10 bg-line" />
@@ -438,6 +550,18 @@ export default function CityView() {
           onConnectorChange={changeConnector}
         />
       </div>
+
+      {manager && (
+        <ServerManager
+          world={world}
+          sourceKind={source.kind}
+          initialView={manager}
+          onClose={() => setManager(null)}
+          onMutated={() => source.refresh?.()}
+          onOpenTerminal={openTerminal}
+          onConnectorChange={changeConnector}
+        />
+      )}
 
       {terminal && terminalBuilding && (
         <Suspense

@@ -229,6 +229,11 @@ export interface CitySceneOptions {
   /** Click sobre un elemento del canvas (losa/pared → piso, sprite → agente, rótulo → edificio). */
   onSelect: (selection: Selection) => void;
   reducedMotion: boolean;
+  /**
+   * false = escena de solo lectura (vista pública): sin picking, sin hover, sin enfoque por click.
+   * La cámara (arrastrar, girar, zoom) sigue funcionando. Por defecto true.
+   */
+  interactive?: boolean;
 }
 
 export const DAY_NIGHT_MODES = ["auto", "cycle", "day", "night"] as const;

@@ -45,6 +45,9 @@ export interface ModalDialogOptions {
  * escapa (focusin) y vuelve al disparador al desmontar. Devuelve el onKeyDown del diálogo.
  * Ninguna tecla pulsada dentro llega a los atajos globales (Esc del inspector, cámara).
  */
+/** Diálogos abiertos, el último es el activo: con uno encima, la trampa de foco de los de abajo se desactiva. */
+const openDialogs: HTMLElement[] = [];
+
 export function useModalDialog(
   dialogRef: RefObject<HTMLElement | null>,
   options: ModalDialogOptions,
@@ -54,18 +57,22 @@ export function useModalDialog(
 
   useEffect(() => {
     const dialog = dialogRef.current;
+    if (dialog) openDialogs.push(dialog);
     const { initialFocus, returnFocusTo } = optionsRef.current;
     const previous = returnFocusTo ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     const first = initialFocus?.current ?? (dialog ? focusableIn(dialog)[0] : undefined) ?? dialog;
     first?.focus({ preventScroll: true });
 
     const onFocusIn = (event: FocusEvent) => {
-      if (!dialog || !(event.target instanceof Node) || dialog.contains(event.target)) return;
+      if (!dialog || openDialogs[openDialogs.length - 1] !== dialog) return;
+      if (!(event.target instanceof Node) || dialog.contains(event.target)) return;
       (focusableIn(dialog)[0] ?? dialog).focus({ preventScroll: true });
     };
     document.addEventListener("focusin", onFocusIn);
     return () => {
       document.removeEventListener("focusin", onFocusIn);
+      const at = dialog ? openDialogs.lastIndexOf(dialog) : -1;
+      if (at >= 0) openDialogs.splice(at, 1);
       if (previous?.isConnected) previous.focus({ preventScroll: true });
     };
   }, [dialogRef]);
@@ -115,7 +122,7 @@ interface ConfirmDialogProps {
   onCancel: () => void;
 }
 
-function ConfirmDialog({
+export function ConfirmDialog({
   title,
   children,
   confirmLabel,
@@ -228,14 +235,14 @@ export function formatCountdown(ms: number): string {
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
 
-const labelClass = "text-[11px] uppercase tracking-[0.14em] text-ink-dim";
-const baseButton =
+export const labelClass = "text-[11px] uppercase tracking-[0.14em] text-ink-dim";
+export const baseButton =
   "inline-flex min-h-8 items-center justify-center border px-2.5 py-1 text-[11px] uppercase tracking-[0.12em] disabled:cursor-not-allowed disabled:opacity-45 motion-safe:transition-colors";
-const primaryButton = `${baseButton} border-accent text-accent hover:bg-accent/10`;
-const secondaryButton = `${baseButton} border-line text-ink hover:border-accent`;
-const dangerButton = `${baseButton} border-alert text-alert hover:bg-alert/10`;
+export const primaryButton = `${baseButton} border-accent text-accent hover:bg-accent/10`;
+export const secondaryButton = `${baseButton} border-line text-ink hover:border-accent`;
+export const dangerButton = `${baseButton} border-alert text-alert hover:bg-alert/10`;
 
-function StatusChip({ info }: { info: StateInfo }) {
+export function StatusChip({ info }: { info: StateInfo }) {
   return (
     <span
       className="inline-flex shrink-0 items-center gap-1.5 border px-1.5 py-0.5 text-[11px] uppercase tracking-[0.12em]"
@@ -249,7 +256,7 @@ function StatusChip({ info }: { info: StateInfo }) {
 }
 
 /** Reloj local que solo late mientras `active` (cuenta atrás del token). */
-function useTicker(active: boolean, intervalMs: number): number {
+export function useTicker(active: boolean, intervalMs: number): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;
@@ -260,7 +267,7 @@ function useTicker(active: boolean, intervalMs: number): number {
   return now;
 }
 
-function errorText(error: unknown): string {
+export function errorText(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   return "Error inesperado: inténtalo de nuevo";
 }

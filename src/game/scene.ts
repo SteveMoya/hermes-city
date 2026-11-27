@@ -68,6 +68,8 @@ export function createCityScene(options: CitySceneOptions): CitySceneHandle {
   let currentWorld = options.world;
   let currentSelection: Selection = { level: "world" };
   let reducedMotion = options.reducedMotion;
+  // Vista pública: la escena solo se mira (la cámara sí se mueve).
+  const interactive = options.interactive ?? true;
   let dayNight: DayNightMode = "auto";
   // Estado del bucle: se declara antes que cualquier función que marque `dirty`.
   let dirty = true;
@@ -342,13 +344,14 @@ export function createCityScene(options: CitySceneOptions): CitySceneHandle {
     },
     getZoom: () => rig.currentZoom,
     click: (x, y) => {
+      if (!interactive) return false;
       const target = picking.pick(x, y, canvas, camera);
       if (!target) return false;
       options.onSelect(target);
       return true;
     },
-    hoverTest: (x, y) => picking.pick(x, y, canvas, camera) !== null,
-  });
+    hoverTest: (x, y) => interactive && picking.pick(x, y, canvas, camera) !== null,
+  }, interactive);
 
   // --- Módulos ----------------------------------------------------------
   const time = { elapsed: 0, delta: 0 };

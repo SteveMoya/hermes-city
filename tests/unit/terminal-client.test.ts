@@ -351,7 +351,7 @@ describe("api-client", () => {
     expect(out).toEqual(body);
     expect(seen[0]?.url).toBe("/api/connectors/token");
     expect(seen[0]?.init?.method).toBe("POST");
-    expect(seen[0]?.init?.credentials).toBe("include");
+    expect(seen[0]?.init?.credentials).toBe("same-origin");
     expect(seen[0]?.init?.body).toBe(JSON.stringify({ buildingId: "hermes-local" }));
     await expect(requestConnectorToken("b", { fetchImpl: fakeFetch(200, { token: "x" }) })).rejects.toBeInstanceOf(ApiError);
     expect(parseConnectorTokenResponse({ token: "t", expiresAt: "ayer", installCommand: "x" })).toBeNull();

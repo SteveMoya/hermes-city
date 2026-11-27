@@ -1,14 +1,17 @@
-// Cliente REST tipado para las rutas de la Fase 3: connectors, terminal completa y auditoría.
-// Todas las rutas son del mismo origen, con la cookie de Cloudflare Access (credentials: include).
+// Cliente REST tipado: connectors, terminal completa, auditoría y (Fase 4) CRUD de servidores.
+// Todas las rutas son del mismo origen, con la cookie de sesión propia (credentials: same-origin)
+// y la cabecera X-AC-Client en cada petición (exigida por el Worker en las que modifican datos).
 // Las respuestas llegan como unknown y se validan aquí; los errores salen en español.
 import {
+  CLIENT_HEADER,
+  CLIENT_HEADER_VALUE,
   TERMINAL_MODES,
   type AuditEntry,
   type ConnectorTokenRequest,
   type ConnectorTokenResponse,
   type TerminalToggleRequest,
 } from "./protocol";
-import type { ConnectorInfo } from "./types";
+import type { AgentState, BuildingSkin, ConnectorInfo, FloorKind, ServerState, SpritePaletteName } from "./types";
 import { parseConnectorInfo } from "./world-source";
 
 /** Error de la API con mensaje listo para la UI. status 0 = sin respuesta (red caída). */
@@ -21,7 +24,7 @@ export class ApiError extends Error {
   }
 }
 
-export const SESSION_INVALID_MESSAGE = "Sesión no válida (Cloudflare Access)";
+export const SESSION_INVALID_MESSAGE = "Tu sesión caducó";
 const UNEXPECTED_RESPONSE = "Respuesta inesperada del servidor";
 
 export interface ApiOptions {
@@ -121,7 +124,7 @@ function serverErrorText(data: unknown): string | null {
 /** Mensaje en español para un estado HTTP; usa el texto del Worker cuando aporta detalle. */
 export function describeHttpError(status: number, serverMessage: string | null = null): string {
   if (status === 0) return "Sin conexión con el servidor";
-  // 401 siempre con el mismo texto: es la señal de que hay que volver a pasar por Access.
+  // 401 siempre con el mismo texto: es la señal de que hay que volver a iniciar sesión.
   if (status === 401) return SESSION_INVALID_MESSAGE;
   if (status === 429) return "Demasiadas solicitudes: espera un momento";
   if (serverMessage && status < 500) return serverMessage;
@@ -147,13 +150,38 @@ export function describeHttpError(status: number, serverMessage: string | null =
 /* Petición base                                                        */
 /* ------------------------------------------------------------------ */
 
-type Method = "GET" | "POST" | "PATCH";
+type Method = "GET" | "POST" | "PATCH" | "DELETE";
 
-async function requestJson(method: Method, path: string, body: unknown, options: ApiOptions): Promise<unknown> {
+type UnauthorizedHandler = () => void;
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+
+/**
+ * Registra qué hacer cuando una llamada de administración devuelve 401 (sesión caducada):
+ * la interfaz vuelve a la vista pública y vuelve a mostrar el acceso. Devuelve cómo quitarlo.
+ */
+export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): () => void {
+  unauthorizedHandler = handler;
+  return () => {
+    if (unauthorizedHandler === handler) unauthorizedHandler = null;
+  };
+}
+
+export interface RequestExtras {
+  /** Mensaje propio según estado y cabeceras (el login usa Retry-After). Sin él, 401 no avisa a la sesión. */
+  errorMessage?: (status: number, headers: Headers) => string;
+}
+
+export async function requestJson(
+  method: Method,
+  path: string,
+  body: unknown,
+  options: ApiOptions,
+  extras: RequestExtras = {},
+): Promise<unknown> {
   const doFetch = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const url = `${(options.baseUrl ?? "").replace(/\/$/, "")}${path}`;
-  const headers: Record<string, string> = { accept: "application/json" };
-  const init: RequestInit = { method, credentials: "include", headers };
+  const headers: Record<string, string> = { accept: "application/json", [CLIENT_HEADER]: CLIENT_HEADER_VALUE };
+  const init: RequestInit = { method, credentials: "same-origin", headers };
   if (body !== undefined) {
     headers["content-type"] = "application/json";
     init.body = JSON.stringify(body);
@@ -178,7 +206,14 @@ async function requestJson(method: Method, path: string, body: unknown, options:
       data = null;
     }
   }
-  if (!response.ok) throw new ApiError(describeHttpError(response.status, serverErrorText(data)), response.status);
+  if (!response.ok) {
+    const message = extras.errorMessage
+      ? extras.errorMessage(response.status, response.headers)
+      : describeHttpError(response.status, serverErrorText(data));
+    // 401 en una llamada de administración (no en el login): la sesión caducó.
+    if (response.status === 401 && !extras.errorMessage) unauthorizedHandler?.();
+    throw new ApiError(message, response.status);
+  }
   return data;
 }
 
@@ -219,4 +254,106 @@ export async function fetchAuditLog(buildingId: string, limit = 20, options: Api
   const entries = parseAuditList(data);
   if (!entries) throw new ApiError(UNEXPECTED_RESPONSE, 200);
   return entries;
+}
+
+/* ------------------------------------------------------------------ */
+/* Fase 4: CRUD de servidores, pisos y agentes                          */
+/* ------------------------------------------------------------------ */
+
+export interface BuildingWrite {
+  name?: string;
+  host?: string;
+  provider?: string;
+  region?: string;
+  os?: string;
+  state?: ServerState;
+  /** Parcial: el Worker rellena lo que falte. */
+  skin?: Partial<BuildingSkin>;
+  position?: { x: number; z: number };
+}
+
+export interface FloorCreate {
+  buildingId: string;
+  name: string;
+  kind: FloorKind;
+  position: number;
+  capacity?: number;
+}
+
+export interface FloorWrite {
+  name?: string;
+  kind?: FloorKind;
+  position?: number;
+  capacity?: number;
+}
+
+export interface AgentCreate {
+  floorId: string;
+  name: string;
+  role?: string;
+  state?: AgentState;
+  model?: string;
+  task?: string | null;
+  sprite?: { pack?: string; palette?: SpritePaletteName };
+}
+
+export interface AgentWrite {
+  name?: string;
+  role?: string;
+  state?: AgentState;
+  model?: string;
+  task?: string | null;
+  sprite?: { pack?: string; palette?: SpritePaletteName };
+}
+
+function parseIdResponse(data: unknown): { id: string } {
+  if (typeof data === "object" && data !== null && "id" in data && typeof data.id === "string" && data.id.length > 0) {
+    return { id: data.id };
+  }
+  throw new ApiError(UNEXPECTED_RESPONSE, 200);
+}
+
+const enc = encodeURIComponent;
+
+/** POST /api/buildings → { id } del servidor nuevo (el Worker lo coloca en el siguiente solar libre). */
+export async function createBuilding(body: BuildingWrite & { name: string }, options: ApiOptions = {}): Promise<{ id: string }> {
+  return parseIdResponse(await requestJson("POST", "/api/buildings", body, options));
+}
+
+export async function patchBuilding(id: string, body: BuildingWrite, options: ApiOptions = {}): Promise<{ id: string }> {
+  return parseIdResponse(await requestJson("PATCH", `/api/buildings/${enc(id)}`, body, options));
+}
+
+/** DELETE /api/buildings/:id → revoca el connector y borra pisos, agentes y métricas (la auditoría se conserva). */
+export async function deleteBuilding(id: string, options: ApiOptions = {}): Promise<void> {
+  await requestJson("DELETE", `/api/buildings/${enc(id)}`, undefined, options);
+}
+
+export async function createFloor(body: FloorCreate, options: ApiOptions = {}): Promise<{ id: string }> {
+  return parseIdResponse(await requestJson("POST", "/api/floors", body, options));
+}
+
+export async function patchFloor(id: string, body: FloorWrite, options: ApiOptions = {}): Promise<{ id: string }> {
+  return parseIdResponse(await requestJson("PATCH", `/api/floors/${enc(id)}`, body, options));
+}
+
+export async function deleteFloor(id: string, options: ApiOptions = {}): Promise<void> {
+  await requestJson("DELETE", `/api/floors/${enc(id)}`, undefined, options);
+}
+
+export async function createAgent(body: AgentCreate, options: ApiOptions = {}): Promise<{ id: string }> {
+  return parseIdResponse(await requestJson("POST", "/api/agents", body, options));
+}
+
+export async function patchAgent(id: string, body: AgentWrite, options: ApiOptions = {}): Promise<{ id: string }> {
+  return parseIdResponse(await requestJson("PATCH", `/api/agents/${enc(id)}`, body, options));
+}
+
+export async function deleteAgent(id: string, options: ApiOptions = {}): Promise<void> {
+  await requestJson("DELETE", `/api/agents/${enc(id)}`, undefined, options);
+}
+
+/** POST /api/agents/:id/move { floorId } → mueve el agente a otro piso. */
+export async function moveAgent(id: string, floorId: string, options: ApiOptions = {}): Promise<void> {
+  await requestJson("POST", `/api/agents/${enc(id)}/move`, { floorId }, options);
 }

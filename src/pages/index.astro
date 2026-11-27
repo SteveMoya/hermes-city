@@ -1,6 +1,6 @@
 ---
 // Shell de la ciudad: Astro sirve la página y React solo monta el canvas + HUD.
-import CityView from "../components/CityView";
+import App from "../components/App";
 import "../styles/global.css";
 ---
 
@@ -15,6 +15,6 @@ import "../styles/global.css";
     <title>Hermes City — agents.city</title>
   </head>
   <body>
-    <CityView client:only="react" />
+    <App client:only="react" />
   </body>
 </html>

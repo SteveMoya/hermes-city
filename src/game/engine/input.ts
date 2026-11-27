@@ -58,6 +58,8 @@ export class CanvasInput {
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly controller: InputController,
+    /** false = solo cámara: sin hover ni click de selección (vista pública). */
+    private readonly interactive = true,
   ) {
     canvas.addEventListener("pointerdown", this.onPointerDown);
     canvas.addEventListener("pointermove", this.onPointerMove);
@@ -71,7 +73,7 @@ export class CanvasInput {
 
   /** Procesa el hover pendiente (una vez por frame como mucho). */
   flushHover(): void {
-    if (!this.hoverPending || this.pointerId !== null) return;
+    if (!this.interactive || !this.hoverPending || this.pointerId !== null) return;
     this.hoverPending = false;
     this.setCursor(this.controller.hoverTest(this.hoverX, this.hoverY) ? "pointer" : "grab");
   }
@@ -173,7 +175,7 @@ export class CanvasInput {
       this.lastY = e.clientY;
       return;
     }
-    if (e.pointerType === "mouse") {
+    if (this.interactive && e.pointerType === "mouse") {
       this.hoverPending = true;
       this.hoverX = e.clientX;
       this.hoverY = e.clientY;
@@ -189,7 +191,7 @@ export class CanvasInput {
     this.dragging = false;
     this.setCursor("grab");
     // El botón derecho nunca selecciona; Shift+click sin arrastre sí.
-    if (wasDrag || this.rightButton) return;
+    if (wasDrag || this.rightButton || !this.interactive) return;
     // Click en el suelo vacío: no cambia la selección.
     if (this.controller.click(e.clientX, e.clientY)) this.setCursor("pointer");
   };

@@ -1,0 +1,117 @@
+// Lógica pura de la administración de servidores (Fase 4): borrador del asistente, plantillas de
+// pisos, comandos de instalación, caducidad de sesión y confirmación de borrado.
+import { describe, expect, it } from "vitest";
+import {
+  DEFAULT_DRAFT,
+  FLOOR_TEMPLATES,
+  buildingPayload,
+  deleteConfirmMatches,
+  floorPayloads,
+  installCommands,
+  moveFloor,
+  nextFloorPosition,
+  sessionExpiry,
+  validateServerStep,
+} from "../../src/components/admin/model";
+import { FLOOR_KINDS } from "../../src/lib/types";
+
+describe("plantillas de pisos", () => {
+  it("Completo, Solo infraestructura y Vacío", () => {
+    expect(FLOOR_TEMPLATES.map((t) => t.label)).toEqual(["Completo", "Solo infraestructura", "Vacío"]);
+    expect(floorPayloads("b-1", "full").map((f) => f.kind)).toEqual([...FLOOR_KINDS]);
+    expect(floorPayloads("b-1", "infra")).toEqual([{ buildingId: "b-1", name: "Infraestructura", kind: "infra", position: 0 }]);
+    expect(floorPayloads("b-1", "empty")).toEqual([]);
+  });
+
+  it("las posiciones son 0..n-1 y consecutivas", () => {
+    expect(floorPayloads("b", "full").map((f) => f.position)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+  });
+});
+
+describe("borrador del asistente", () => {
+  it("el paso 1 exige nombre y respeta los máximos del Worker", () => {
+    expect(validateServerStep({ ...DEFAULT_DRAFT, name: "  " }, 1)).toBe("Escribe un nombre para el servidor");
+    expect(validateServerStep({ ...DEFAULT_DRAFT, name: "x".repeat(65) }, 1)).toBe("El nombre admite hasta 64 caracteres");
+    expect(validateServerStep({ ...DEFAULT_DRAFT, name: "ok", host: "h".repeat(256) }, 1)).toBe("El host admite hasta 255 caracteres");
+    expect(validateServerStep({ ...DEFAULT_DRAFT, name: "ok", provider: "p".repeat(65) }, 1)).toBe("El proveedor admite hasta 64 caracteres");
+    expect(validateServerStep({ ...DEFAULT_DRAFT, name: "dokploy-02" }, 1)).toBeNull();
+  });
+
+  it("el paso 2 exige colores #RRGGBB", () => {
+    expect(validateServerStep({ ...DEFAULT_DRAFT, name: "a", facadeColor: "red" }, 2)).toBe("El color de fachada debe ser #RRGGBB");
+    expect(validateServerStep({ ...DEFAULT_DRAFT, name: "a", accentColor: "#12" }, 2)).toBe("El color de acento debe ser #RRGGBB");
+    expect(validateServerStep({ ...DEFAULT_DRAFT, name: "a" }, 2)).toBeNull();
+  });
+
+  it("buildingPayload: recorta textos, omite vacíos y solo envía estilo si se eligió", () => {
+    const body = buildingPayload({ ...DEFAULT_DRAFT, name: "  srv  ", host: " 10.0.0.1 ", provider: "", style: "neon", timeOfDay: "day" });
+    expect(body).toEqual({
+      name: "srv",
+      host: "10.0.0.1",
+      skin: { facadeColor: DEFAULT_DRAFT.facadeColor, accentColor: DEFAULT_DRAFT.accentColor, timeOfDay: "day", style: "neon" },
+    });
+    const auto = buildingPayload({ ...DEFAULT_DRAFT, name: "a", style: null });
+    expect(auto.skin && "style" in auto.skin).toBe(false);
+    expect("host" in auto).toBe(false);
+  });
+});
+
+describe("instalación", () => {
+  it("dos comandos: register con origen y token, y run (sin --allow-pty por defecto)", () => {
+    const cmd = installCommands("https://agents.city", "tok_123");
+    expect(cmd.register).toBe("agents-city-connector register --url 'https://agents.city' --token 'tok_123'");
+    expect(cmd.run).toBe("agents-city-connector run");
+    expect(cmd.run).not.toContain("--allow-pty");
+  });
+
+  it("escapa comillas simples en los valores", () => {
+    expect(installCommands("https://a.city", "a'b").register).toContain(`'a'\\''b'`);
+  });
+});
+
+describe("caducidad de sesión", () => {
+  const expiresAt = "2026-11-26T20:00:00.000Z";
+  const at = (iso: string) => Date.parse(iso);
+  it("aviso 5 min antes, caducada después, nada antes", () => {
+    expect(sessionExpiry(expiresAt, at("2026-11-26T19:00:00.000Z"))).toEqual({ state: "ok", minutesLeft: 60 });
+    expect(sessionExpiry(expiresAt, at("2026-11-26T19:55:01.000Z"))).toEqual({ state: "soon", minutesLeft: 5 });
+    expect(sessionExpiry(expiresAt, at("2026-11-26T19:59:30.000Z"))).toEqual({ state: "soon", minutesLeft: 1 });
+    expect(sessionExpiry(expiresAt, at("2026-11-26T20:00:00.000Z"))).toEqual({ state: "expired", minutesLeft: 0 });
+  });
+  it("fecha inválida cuenta como sin aviso", () => {
+    expect(sessionExpiry("nope", 0).state).toBe("ok");
+  });
+});
+
+describe("borrado", () => {
+  it("exige el nombre exacto (mayúsculas y espacios incluidos)", () => {
+    expect(deleteConfirmMatches("dokploy-01", "dokploy-01")).toBe(true);
+    expect(deleteConfirmMatches("Dokploy-01", "dokploy-01")).toBe(false);
+    expect(deleteConfirmMatches("dokploy-01 ", "dokploy-01")).toBe(false);
+    expect(deleteConfirmMatches("", "")).toBe(false);
+  });
+});
+
+describe("pisos: orden", () => {
+  const floors = [
+    { id: "a", position: 0 },
+    { id: "b", position: 1 },
+    { id: "c", position: 2 },
+  ];
+  it("nextFloorPosition = máximo + 1 (o 0)", () => {
+    expect(nextFloorPosition(floors)).toBe(3);
+    expect(nextFloorPosition([])).toBe(0);
+  });
+  it("moveFloor intercambia posiciones con el vecino y devuelve los dos cambios", () => {
+    expect(moveFloor(floors, "b", "up")).toEqual([
+      { id: "b", position: 2 },
+      { id: "c", position: 1 },
+    ]);
+    expect(moveFloor(floors, "b", "down")).toEqual([
+      { id: "b", position: 0 },
+      { id: "a", position: 1 },
+    ]);
+    expect(moveFloor(floors, "c", "up")).toBeNull();
+    expect(moveFloor(floors, "a", "down")).toBeNull();
+  });
+});
