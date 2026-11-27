@@ -42,8 +42,41 @@ node tests/live/ws-latency.mjs                 # cambio de estado por WebSocket 
 `PUBLIC_WORLD_SOURCE=api` (ver `.env.example`) hace que la API sea la fuente por defecto.
 El chip junto a la marca indica `DEMO`, `EN VIVO`, `RECONECTANDO` o `SIN CONEXIÓN`.
 
-Controles: click para seleccionar edificio, piso o agente; rueda (o pellizco) para zoom;
-arrastrar para mover; `Esc` sube un nivel en el inspector.
+### Connector (Fase 3): agentes reales y terminal
+
+El connector es un binario Go que se instala en cada servidor y abre una conexión **saliente**
+hacia el Worker (no hay que abrir puertos ni guardar claves SSH en Cloudflare). Envía métricas
+reales cada 15 s y el estado en vivo de los agentes de Hermes (`~/.hermes`, solo metadatos).
+
+```bash
+cd connector && go build -o ../dist-connector/agents-city-connector .
+# Token de un solo uso (10 min) desde la UI (ficha del edificio → "Generar token de instalación")
+# o por CLI:  node worker/scripts/mint-connector-token.ts <buildingId> [--local|--remote]
+./dist-connector/agents-city-connector register --url https://agents-city.100615052.workers.dev --token <token>
+./dist-connector/agents-city-connector run                 # --allow-pty habilita la terminal completa
+```
+
+Terminal web: solo lectura por defecto (comandos de `READONLY_COMMANDS`). La terminal completa
+exige habilitarla en el edificio, confirmarla en cada sesión y arrancar el connector con
+`--allow-pty`. Todo queda auditado (AES-GCM) y se puede revocar el connector al instante.
+
+### Despliegue (Cloudflare)
+
+```bash
+pnpm exec wrangler d1 migrations apply agents-city --remote --config worker/wrangler.toml
+pnpm cf:deploy   # build con PUBLIC_WORLD_SOURCE=api + wrangler deploy
+```
+
+Producción: https://agents-city.100615052.workers.dev (Worker `agents-city`, D1 `agents-city`,
+secreto `AES_KEY`). La API está cerrada (401) hasta configurar **Cloudflare Access**: crea la
+aplicación de Access para el Worker, copia el *team domain* y el *AUD* en `ACCESS_TEAM_DOMAIN`
+y `ACCESS_AUD` de `worker/wrangler.toml`, añade una política **Bypass** solo para
+`POST /api/connectors/register` y `GET /ws/connector`, y vuelve a desplegar.
+
+Controles: click para seleccionar edificio, piso o agente (un piso se abre en foco 3D); rueda
+(o pellizco) para zoom; arrastrar para mover; botón derecho, Shift+arrastrar, `Q`/`E` o los
+botones ↺ ↻ para girar; `Esc` sube un nivel en el inspector. El selector Auto · Ciclo · Día ·
+Noche controla el ciclo día/noche.
 
 ## Estructura
 
@@ -53,7 +86,11 @@ src/pages/debug.astro        sprite lab
 src/components/CityView.tsx  canvas + HUD + leyenda + hint
 src/components/Inspector.tsx mundo → servidor → piso → agente
 src/components/SpriteLab.tsx revisión de texturas
-src/game/scene.ts            Three.js: cámara ortográfica, edificios, sprites, picking
+src/game/scene.ts            Three.js: núcleo de la escena (cámara, edificios, picking, foco)
+src/game/modules.ts          puntos de extensión (SceneModule / SceneContext / AgentActor)
+src/game/city/               módulo ciudad: calles, parque, vehículos, peatones, día/noche
+src/game/building/           módulo edificio: recepción, ascensor, comportamiento de agentes
+src/game/sprite-catalog.ts   acciones y looks de personajes (lógica pura)
 src/game/sprites.ts          texturas procedurales (personajes, ventanas, suelo, rótulos)
 src/data/demo-world.ts       mundo simulado (3 edificios, 10 pisos, 13 agentes)
 src/lib/types.ts             modelo, catálogo de departamentos/estados y contrato UI ↔ escena
@@ -64,7 +101,10 @@ worker/src/world-do.ts       Durable Object WorldRoom (estado en vivo, alarmas, 
 worker/src/db.ts             repositorio D1 (consultas parametrizadas)
 worker/src/rules.ts          reglas de alerta puras
 worker/src/auth.ts, jwt.ts   Cloudflare Access (RS256) con bypass solo local
-worker/migrations/           esquema §4 + building_metrics + seed demo
+worker/src/terminal.ts, audit.ts  terminal (allowlist/PTY) y auditoría cifrada AES-GCM
+worker/src/connectors.ts     registro, revocación y protocolo del connector
+worker/migrations/           esquema §4 + building_metrics + seed demo + connectors/auditoría
+connector/                   connector Go: métricas, lector de Hermes, exec allowlist, PTY
 tests/unit/                  Vitest
 tests/live/                  prueba de latencia contra wrangler dev
 tests/e2e/                   Playwright
@@ -82,8 +122,9 @@ tests/e2e/                   Playwright
 
 - [x] Concepto, PRD, plan de implementación y prompt de arranque
 - [x] **Fase 1 — MVP visual con datos demo** (sin backend, sin SSH)
-- [x] **Fase 2 — Datos reales** (Worker + D1 + Durable Objects, en local). Pendiente: lector de estado de Hermes y deploy
-- [ ] Fase 3 — Connector y terminal
+- [x] **Fase 2 — Datos reales** (Worker + D1 + Durable Objects)
+- [x] **Fase 3 — Connector y terminal** (estado real de Hermes, terminal auditada, revocación) + ciudad viva (calles, parque, vehículos, peatones, día/noche, recepción, ascensor)
+- [x] Despliegue en Cloudflare (workers.dev). Pendiente: Cloudflare Access y dominio `agents.stevemoya.me`
 - [ ] Fase 4 — Personalización
 - [ ] Fase 5 — Lanzamiento
 
