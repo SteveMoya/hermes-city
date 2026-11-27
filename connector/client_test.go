@@ -131,6 +131,78 @@ func TestSessionProtocolEndToEnd(t *testing.T) {
 	}
 }
 
+// Un socket "medio abierto" (el Worker dejó de contestar pero la conexión TCP sigue en pie) debe
+// detectarse con ping/pong y provocar la reconexión; antes la sesión se quedaba colgada sin enviar
+// nada útil (la ciudad mostraba el servidor offline aunque el connector creyese estar conectado).
+func TestSessionDetectsDeadSocketWithPing(t *testing.T) {
+	home, _ := fixtureHome(t, true)
+	hold := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		// No se lee nada: la biblioteca solo contesta a los ping mientras se lee.
+		select {
+		case <-hold:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(hold)
+
+	cfg := Config{URL: srv.URL, ConnectorID: "c-1", Secret: "secret-abc"}
+	c := newConnector(cfg, runOptions{hermesHome: home, allowPty: false}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	defer c.Close()
+	c.pingEvery = 100 * time.Millisecond
+	c.pingTimeout = 200 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	started := time.Now()
+	err := c.session(ctx)
+	if err == nil {
+		t.Fatal("la sesión debe terminar con error al no contestar el ping")
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("la sesión se quedó colgada hasta agotar el contexto (%v): no detectó el socket muerto", time.Since(started))
+	}
+	if time.Since(started) > 3*time.Second {
+		t.Fatalf("tardó demasiado en detectar el socket muerto: %v", time.Since(started))
+	}
+}
+
+// Con un Worker sano el ping no corta la sesión.
+func TestSessionKeepsAliveWithPing(t *testing.T) {
+	home, _ := fixtureHome(t, true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			if _, _, err := conn.Read(r.Context()); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	cfg := Config{URL: srv.URL, ConnectorID: "c-1", Secret: "secret-abc"}
+	c := newConnector(cfg, runOptions{hermesHome: home, allowPty: false}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	defer c.Close()
+	c.pingEvery = 50 * time.Millisecond
+	c.pingTimeout = 500 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	if err := c.session(ctx); ctx.Err() == nil {
+		t.Fatalf("la sesión no debía cortarse con un Worker que contesta (error: %v)", err)
+	}
+}
+
 func fakeWorker(ctx context.Context, conn *websocket.Conn) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()

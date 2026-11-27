@@ -25,9 +25,13 @@ var errRevoked = errors.New("connector revocado")
 
 const (
 	heartbeatInterval = 15 * time.Second
-	hermesInterval    = 4 * time.Second
-	maxBackoff        = 60 * time.Second
-	writeTimeout      = 10 * time.Second
+	// Ping/pong del WebSocket: detecta un socket "medio abierto" (la conexión TCP sigue pero el
+	// otro lado ya no contesta) para reconectar en vez de quedarse mudo con el servidor offline.
+	pingInterval   = 20 * time.Second
+	pingTimeout    = 10 * time.Second
+	hermesInterval = 4 * time.Second
+	maxBackoff     = 60 * time.Second
+	writeTimeout   = 10 * time.Second
 	// closeRevoked es el código con el que el Worker corta un connector revocado.
 	closeRevoked websocket.StatusCode = 4001
 )
@@ -42,6 +46,8 @@ type connector struct {
 	// intervalos configurables solo para pruebas
 	heartbeatEvery time.Duration
 	hermesEvery    time.Duration
+	pingEvery      time.Duration
+	pingTimeout    time.Duration
 }
 
 func newConnector(cfg Config, opts runOptions, logger *slog.Logger) *connector {
@@ -53,6 +59,8 @@ func newConnector(cfg Config, opts runOptions, logger *slog.Logger) *connector {
 		hermes:         NewHermesReader(opts.hermesHome),
 		heartbeatEvery: heartbeatInterval,
 		hermesEvery:    hermesInterval,
+		pingEvery:      pingInterval,
+		pingTimeout:    pingTimeout,
 	}
 }
 
@@ -146,7 +154,11 @@ func (c *connector) session(parent context.Context) error {
 	}
 
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		c.pingLoop(s, cancel)
+	}()
 	go func() {
 		defer wg.Done()
 		c.heartbeatLoop(s, cancel)
@@ -170,6 +182,31 @@ func (c *connector) heartbeat(snapshot *HermesSnapshot) heartbeatMessage {
 		c.log.Warn("no se pudieron leer las métricas", "error", err)
 	}
 	return msg
+}
+
+// pingLoop envía un ping del WebSocket cada pingEvery. Si no llega el pong en pingTimeout, la
+// conexión está muerta: se cancela la sesión (cierra el socket y el bucle de lectura) y Run
+// reconecta con su espera progresiva.
+func (c *connector) pingLoop(s *wsSession, cancel context.CancelFunc) {
+	ticker := time.NewTicker(c.pingEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+			pingCtx, stop := context.WithTimeout(s.ctx, c.pingTimeout)
+			err := s.conn.Ping(pingCtx)
+			stop()
+			if err != nil {
+				if s.ctx.Err() == nil {
+					c.log.Warn("sin respuesta al ping; reconectando", "error", err)
+				}
+				cancel()
+				return
+			}
+		}
+	}
 }
 
 func (c *connector) heartbeatLoop(s *wsSession, cancel context.CancelFunc) {

@@ -30,7 +30,7 @@ import (
 )
 
 // version se puede fijar al compilar: -ldflags "-X main.version=…".
-var version = "0.3.0"
+var version = "0.3.1"
 
 const (
 	exitOK      = 0
