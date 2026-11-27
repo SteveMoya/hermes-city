@@ -3,7 +3,8 @@ package main
 // Lector del estado REAL de Hermes (S1: "ver que estan haciendo los agentes en tiempo real").
 // Todo es SOLO LECTURA sobre HERMES_HOME:
 //   - gateway_state.json → gateway en marcha (pid vivo y con la misma hora de arranque), versión.
-//   - config.yaml        → SOLO model.default y model.provider, leídos línea a línea.
+//   - config.yaml        → SOLO model.default y model.provider, leídos línea a línea, y solo si
+//     son un nombre ESCALAR (nunca un mapping/secuencia en línea ni claves más profundas).
 //   - state.db (SQLite)  → abierta con mode=ro + query_only + busy_timeout (WAL en vivo: nada de
 //     immutable). Se leen METADATOS: título, modelo, marcas de tiempo, descripción de actividad,
 //     tokens y nombre de herramienta. Nunca cuerpos de mensaje, argumentos ni archivos.
@@ -214,8 +215,18 @@ func processAlive(procRoot string, pid int, startTime *int64) bool {
 
 // --- config.yaml (solo model.default / model.provider) ---
 
+// modelNamePattern: nombres de modelo reales ("gpt-6", "anthropic/claude-opus-5-5",
+// "claude-sonnet-5-5[1m]", "claude-3-5-sonnet@20240620"). Nada de espacios, llaves, comas ni
+// comillas: un valor con otra forma no es un nombre de modelo y no sale de la máquina.
+var modelNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+()\[\]-]{0,63}$`)
+
 // readConfigModel recorre el YAML línea a línea y solo conserva el bloque `model:`; el resto de
-// líneas (claves, tokens…) se descartan sin guardarse.
+// líneas (claves, tokens…) se descartan sin guardarse (T10, aviso A2):
+//   - forma corta `model: nombre` → solo si `nombre` es un escalar con forma de modelo;
+//   - forma de bloque → solo `default:` y `provider:` del PRIMER nivel del bloque.
+//
+// Un mapping o una secuencia en línea (`model: {name: x, api_key: …}`), un bloque literal,
+// anclas, URLs o claves más profundas se ignoran: nunca se copian a ningún campo.
 func readConfigModel(path string) (model, provider string) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -225,19 +236,20 @@ func readConfigModel(path string) (model, provider string) {
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	inModel := false
+	childIndent := -1
 	for scanner.Scan() {
 		line := scanner.Text()
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		topLevel := !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t")
-		if topLevel {
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		if indent == 0 {
 			if rest, ok := strings.CutPrefix(line, "model:"); ok {
-				if value := yamlScalar(rest); value != "" {
-					return value, provider // forma corta: `model: nombre`
+				if value := strings.TrimSpace(rest); value != "" && !strings.HasPrefix(value, "#") {
+					return modelScalar(rest), provider // forma corta: `model: nombre` (o nada)
 				}
-				inModel = true
+				inModel, childIndent = true, -1
 				continue
 			}
 			if inModel {
@@ -248,22 +260,35 @@ func readConfigModel(path string) (model, provider string) {
 		if !inModel {
 			continue
 		}
+		if childIndent < 0 {
+			childIndent = indent
+		}
+		if indent != childIndent {
+			continue // claves anidadas más profundas: nunca
+		}
 		if rest, ok := strings.CutPrefix(trimmed, "default:"); ok {
-			model = yamlScalar(rest)
+			model = modelScalar(rest)
 		} else if rest, ok := strings.CutPrefix(trimmed, "provider:"); ok {
-			provider = yamlScalar(rest)
+			provider = modelScalar(rest)
 		}
 	}
 	return model, provider
 }
 
-func yamlScalar(raw string) string {
+// modelScalar devuelve el escalar (sin comentario ni comillas) si tiene forma de nombre de
+// modelo; si no (mapping, secuencia, bloque, ancla, URL…), "".
+func modelScalar(raw string) string {
 	value := strings.TrimSpace(raw)
 	if i := strings.Index(value, " #"); i >= 0 {
 		value = strings.TrimSpace(value[:i])
 	}
-	value = strings.Trim(value, `"'`)
-	return truncateRunes(value, maxNameRunes)
+	if n := len(value); n >= 2 && ((value[0] == '"' && value[n-1] == '"') || (value[0] == '\'' && value[n-1] == '\'')) {
+		value = value[1 : n-1]
+	}
+	if strings.Contains(value, "://") || !modelNamePattern.MatchString(value) {
+		return ""
+	}
+	return value
 }
 
 // --- state.db ---
@@ -626,7 +651,7 @@ func deriveProfileAgent(name string, f profileFacts, now time.Time) HermesAgent 
 		Kind:        "profile",
 		Name:        truncateRunes(name, maxNameRunes),
 		Profile:     name,
-		Model:       truncateRunes(f.model(), maxNameRunes),
+		Model:       truncateRunes(redactKnownSecrets(f.model()), maxNameRunes),
 		TokensToday: f.tokensToday,
 		LastSeenAt:  isoTime(f.lastActivity()),
 	}
@@ -665,7 +690,7 @@ func deriveSubagent(profile string, s sessionFact, fallbackModel string) HermesA
 		Name:        "Subagente " + shortID(s.id),
 		Profile:     profile,
 		State:       state,
-		Model:       truncateRunes(model, maxNameRunes),
+		Model:       truncateRunes(redactKnownSecrets(model), maxNameRunes),
 		Task:        taskText(title),
 		Tool:        tool,
 		TokensToday: s.tokens,
@@ -690,7 +715,9 @@ func shortID(id string) string {
 	return clean
 }
 
-// taskText limpia el título (sin caracteres de control, espacios colapsados) y lo corta a 80.
+// taskText limpia el título (sin caracteres de control, espacios colapsados), redacta lo que
+// parezca un secreto (A3; ANTES de cortar, para que un secreto partido no se cuele) y lo
+// corta a 80.
 func taskText(title string) *string {
 	cleaned := strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
@@ -702,7 +729,7 @@ func taskText(title string) *string {
 	if cleaned == "" {
 		return nil
 	}
-	cleaned = truncateRunes(cleaned, maxTaskRunes)
+	cleaned = truncateRunes(redactSecrets(cleaned), maxTaskRunes)
 	return &cleaned
 }
 

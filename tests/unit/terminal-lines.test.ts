@@ -2,6 +2,7 @@
 // auditoría de la PTY, validación de mensajes del navegador y compuertas de modo.
 import { describe, expect, it } from "vitest";
 import {
+  EMPTY_LINE_MARKER,
   feedLine,
   flushLine,
   isReadonlyCommand,
@@ -10,6 +11,7 @@ import {
   newLineState,
   parseTerminalClientMessage,
   ptyOpenError,
+  UNRELIABLE_LINE_MARKER,
 } from "../../worker/src/terminal";
 import { bytesToBase64 } from "../../worker/src/crypto";
 
@@ -25,39 +27,41 @@ function type(...chunks: Array<string | Uint8Array>): { lines: string[]; pending
 }
 
 describe("reconstrucción de líneas (auditoría de la PTY)", () => {
-  it("Enter (\\r) cierra la línea; \\r\\n cuenta una vez; las líneas vacías no se auditan", () => {
+  it("Enter (\\r) cierra la línea; \\r\\n cuenta una vez; las líneas vacías TAMBIÉN se auditan (T10)", () => {
     expect(type("uptime\r").lines).toEqual(["uptime"]);
-    expect(type("ls\r\n", "\r", "   \r", "pwd\n").lines).toEqual(["ls", "pwd"]);
+    expect(type("ls\r\n", "\r", "   \r", "pwd\n").lines).toEqual(["ls", `${EMPTY_LINE_MARKER} teclas: "\\r"`, `${EMPTY_LINE_MARKER} teclas: "   \\r"`, "pwd"]);
   });
   it("une trozos partidos y separa un pegado de varias líneas", () => {
     expect(type("ech", "o agents-", "city-ok\r").lines).toEqual(["echo agents-city-ok"]);
     expect(type("a\rb\rc").lines).toEqual(["a", "b"]);
   });
-  it("aplica retroceso (DEL y BS), Ctrl-U y Ctrl-W", () => {
+  it("aplica retroceso (DEL y BS); Ctrl-U y Ctrl-W se reconstruyen pero quedan marcados con sus teclas (T10)", () => {
     expect(type("lss\x7f -la\r").lines).toEqual(["ls -la"]);
     expect(type("cat\x08\x08\x08pwd\r").lines).toEqual(["pwd"]);
-    expect(type("rm -rf /\x15echo seguro\r").lines).toEqual(["echo seguro"]);
-    expect(type("git push --force\x17--dry-run\r").lines).toEqual(["git push --dry-run"]);
+    expect(type("rm -rf /\x15echo seguro\r").lines).toEqual([`${UNRELIABLE_LINE_MARKER} texto≈"echo seguro" teclas: "rm -rf /\\x15echo seguro\\r"`]);
+    expect(type("git push --force\x17--dry-run\r").lines).toEqual([`${UNRELIABLE_LINE_MARKER} texto≈"git push --dry-run" teclas: "git push --force\\x17--dry-run\\r"`]);
   });
   it("Ctrl-C y Ctrl-D quedan registrados", () => {
     expect(type("rm -rf /tmp/x\x03").lines).toEqual(["rm -rf /tmp/x^C"]);
     expect(type("\x04").lines).toEqual(["^D"]);
   });
-  it("descarta secuencias de escape: flechas, pegado entre corchetes, OSC", () => {
-    expect(type("\x1b[A\x1b[B\x1bOA", "docker ps\r").lines).toEqual(["docker ps"]);
-    expect(type("\x1b[200~echo hola\x1b[201~\r").lines).toEqual(["echo hola"]);
-    expect(type("\x1b]0;titulo\x07df -h\r").lines).toEqual(["df -h"]);
-    expect(type("\x1b[1;5", "Cfree -m\r").lines).toEqual(["free -m"]);
+  it("las secuencias de escape no entran en el texto, pero marcan la línea y dejan sus teclas (T10)", () => {
+    expect(type("\x1b[A\x1b[B\x1bOA", "docker ps\r").lines).toEqual([`${UNRELIABLE_LINE_MARKER} texto≈"docker ps" teclas: "\\e[A\\e[B\\eOAdocker ps\\r"`]);
+    expect(type("\x1b[200~echo hola\x1b[201~\r").lines).toEqual([`${UNRELIABLE_LINE_MARKER} texto≈"echo hola" teclas: "\\e[200~echo hola\\e[201~\\r"`]);
+    expect(type("\x1b]0;titulo\x07df -h\r").lines).toEqual([`${UNRELIABLE_LINE_MARKER} texto≈"df -h" teclas: "\\e]0;titulo\\x07df -h\\r"`]);
+    expect(type("\x1b[1;5", "Cfree -m\r").lines).toEqual([`${UNRELIABLE_LINE_MARKER} texto≈"free -m" teclas: "\\e[1;5Cfree -m\\r"`]);
   });
   it("UTF-8 partido entre mensajes se recompone; el retroceso borra un carácter entero", () => {
     const n = bytes("ñ"); // 2 bytes
     expect(type(bytes("echo "), n.slice(0, 1), n.slice(1), bytes("\r")).lines).toEqual(["echo ñ"]);
     expect(type("echo ñ🚀\x7f\r").lines).toEqual(["echo ñ"]);
   });
-  it("limita la longitud y lo pendiente sin Enter se recupera al cerrar", () => {
-    const long = type("x".repeat(MAX_AUDIT_LINE + 50) + "\r").lines[0] ?? "";
-    expect(long).toHaveLength(MAX_AUDIT_LINE + 1);
-    expect(long.endsWith("…")).toBe(true);
+  it("limita la longitud (cabeza + … + cola, teclas por trozos) y lo pendiente sin Enter se recupera al cerrar", () => {
+    const lines = type("x".repeat(MAX_AUDIT_LINE + 50) + "\r").lines;
+    const last = lines[lines.length - 1] ?? "";
+    expect(lines.length).toBeGreaterThan(1); // un trozo de teclas crudas antes del Enter
+    expect(last).toContain(UNRELIABLE_LINE_MARKER);
+    expect(last).toContain(`texto≈"${"x".repeat(200)}…${"x".repeat(100)}"`);
     expect(type("sudo reboot").pending).toBe("sudo reboot");
     expect(type("uptime\r").pending).toBeNull();
   });

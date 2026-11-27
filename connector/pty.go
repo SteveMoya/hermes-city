@@ -4,14 +4,21 @@ package main
 //  1. el Worker la habilita para el servidor y el usuario la confirma por sesión, y
 //  2. este connector se arrancó con --allow-pty (por defecto NO: defensa en profundidad).
 //
-// Cada sesión es un shell en su propia sesión/grupo de procesos (setsid): al cerrar, por
-// inactividad (10 min sin entrada) o al llegar a 60 min se mata el grupo completo.
+// Cada sesión es un shell en su propia SESIÓN de procesos (setsid): al cerrar, por inactividad
+// (10 min sin entrada), al llegar a 60 min o al terminar el shell se mata la sesión ENTERA
+// (T10, aviso A4): todos los procesos cuyo id de sesión (campo 6 de /proc/<pid>/stat) es el pid
+// del shell, en cualquier grupo de procesos —trabajos con nohup y los que ignoran SIGHUP
+// incluidos—: SIGHUP primero y SIGKILL a lo que quede tras un margen.
+// Límite conocido: un proceso que hace setsid() (p. ej. `setsid cmd &`, daemons) o que cambia
+// de usuario (sudo) sale de la sesión o no se puede señalar desde aquí.
 
 import (
 	"encoding/base64"
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,6 +33,10 @@ const (
 	ptyMaxDuration = 60 * time.Minute
 	maxPTYSessions = 4
 	ptyReadBuffer  = 16 * 1024
+	// ptyKillGrace: margen entre SIGHUP y SIGKILL al cerrar una sesión.
+	ptyKillGrace = 1500 * time.Millisecond
+	// closeAllWait: lo máximo que CloseAll espera a que las sesiones estén muertas.
+	closeAllWait = 4 * time.Second
 )
 
 var errPTYDisabled = errors.New("terminal completa deshabilitada en este servidor: arranca el connector con --allow-pty")
@@ -37,7 +48,9 @@ type ptySession struct {
 	lastInput atomic.Int64 // unix nano
 	reason    atomic.Value // string: motivo de cierre
 	closeOnce sync.Once
-	done      chan struct{}
+	killOnce  sync.Once
+	done      chan struct{} // el shell terminó y se envió pty.exit
+	killed    chan struct{} // la sesión entera está muerta (o se agotaron los intentos)
 }
 
 // PTYManager mantiene las sesiones PTY de una conexión.
@@ -50,6 +63,7 @@ type PTYManager struct {
 	idle     time.Duration
 	maxLife  time.Duration
 	tick     time.Duration
+	procRoot string
 }
 
 func NewPTYManager(allowed bool, send func(any) error) *PTYManager {
@@ -61,6 +75,7 @@ func NewPTYManager(allowed bool, send func(any) error) *PTYManager {
 		idle:     ptyIdleTimeout,
 		maxLife:  ptyMaxDuration,
 		tick:     15 * time.Second,
+		procRoot: "/proc",
 	}
 }
 
@@ -101,7 +116,7 @@ func (m *PTYManager) Open(id string, cols, rows int) error {
 	if err != nil {
 		return errors.New("no se pudo abrir la terminal: " + truncateRunes(err.Error(), 120))
 	}
-	s := &ptySession{id: id, cmd: cmd, file: file, done: make(chan struct{})}
+	s := &ptySession{id: id, cmd: cmd, file: file, done: make(chan struct{}), killed: make(chan struct{})}
 	s.lastInput.Store(time.Now().UnixNano())
 	m.sessions[id] = s
 	go m.pump(s)
@@ -135,6 +150,8 @@ func (m *PTYManager) pump(s *ptySession) {
 	}
 	_ = m.send(exitMessage{Type: "pty.exit", SessionID: s.id, Code: code, Reason: reason})
 	close(s.done)
+	// El shell ya no está: lo que quede de su sesión (nohup, trabajos en segundo plano) muere.
+	go m.terminate(s)
 }
 
 // watch aplica los límites de inactividad y de duración máxima.
@@ -182,7 +199,8 @@ func (m *PTYManager) Resize(id string, cols, rows int) error {
 	return pty.Setsize(s.file, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)})
 }
 
-// Close mata el grupo de procesos (SIGHUP y, si no basta, SIGKILL) y cierra el PTY.
+// Close cierra la sesión: SIGHUP a TODA la sesión del shell, cierre del PTY y, tras el margen
+// (o en cuanto el shell termina), SIGKILL a lo que quede.
 func (m *PTYManager) Close(id, reason string) {
 	s := m.get(id)
 	if s == nil {
@@ -190,15 +208,25 @@ func (m *PTYManager) Close(id, reason string) {
 	}
 	s.closeOnce.Do(func() {
 		s.reason.Store(reason)
-		killGroup(s.cmd, syscall.SIGHUP)
-		go func() {
-			select {
-			case <-s.done:
-			case <-time.After(1500 * time.Millisecond):
-				killGroup(s.cmd, syscall.SIGKILL)
-			}
-		}()
+		go m.terminate(s)
 		_ = s.file.Close()
+	})
+}
+
+// terminate mata la sesión entera una sola vez y cierra s.killed al acabar.
+func (m *PTYManager) terminate(s *ptySession) {
+	s.killOnce.Do(func() {
+		defer close(s.killed)
+		if s.cmd.Process == nil {
+			return
+		}
+		sid := s.cmd.Process.Pid // tras setsid, el id de sesión es el pid del shell
+		signalSession(m.procRoot, sid, syscall.SIGHUP)
+		select {
+		case <-s.done:
+		case <-time.After(ptyKillGrace):
+		}
+		killSession(m.procRoot, sid)
 	})
 }
 
@@ -211,25 +239,85 @@ func (m *PTYManager) finish(s *ptySession) {
 	_ = s.file.Close()
 }
 
-// CloseAll se usa al perder la conexión con el Worker.
+// CloseAll se usa al perder la conexión con el Worker. Espera (como mucho closeAllWait) a que
+// las sesiones estén muertas: el proceso del connector puede salir justo después (revocado) y
+// los SIGKILL pendientes no se perderían.
 func (m *PTYManager) CloseAll(reason string) {
 	m.mu.Lock()
-	ids := make([]string, 0, len(m.sessions))
-	for id := range m.sessions {
-		ids = append(ids, id)
+	sessions := make([]*ptySession, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		sessions = append(sessions, s)
 	}
 	m.mu.Unlock()
-	for _, id := range ids {
-		m.Close(id, reason)
+	for _, s := range sessions {
+		m.Close(s.id, reason)
+	}
+	deadline := time.After(closeAllWait)
+	for _, s := range sessions {
+		select {
+		case <-s.killed:
+		case <-deadline:
+			return
+		}
 	}
 }
 
-func killGroup(cmd *exec.Cmd, sig syscall.Signal) {
-	if cmd.Process == nil {
-		return
+// sessionMembers devuelve los procesos vivos (no zombis) cuyo id de sesión es sid, leyendo el
+// campo 6 de /proc/<pid>/stat (tras el ")" del nombre: estado, ppid, pgrp, sesión…).
+func sessionMembers(procRoot string, sid int) []int {
+	entries, err := os.ReadDir(procRoot)
+	if err != nil {
+		return nil
 	}
-	// pid negativo = todo el grupo (el shell es líder de sesión tras setsid).
-	_ = syscall.Kill(-cmd.Process.Pid, sig)
+	var pids []int
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid <= 0 {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(procRoot, e.Name(), "stat"))
+		if err != nil {
+			continue // terminó mientras se recorría /proc
+		}
+		stat := string(data)
+		closing := strings.LastIndexByte(stat, ')')
+		if closing < 0 {
+			continue
+		}
+		fields := strings.Fields(stat[closing+1:])
+		if len(fields) < 4 || fields[0] == "Z" {
+			continue
+		}
+		if session, err := strconv.Atoi(fields[3]); err == nil && session == sid {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+// signalSession envía sig a cada proceso de la sesión (el shell y cualquier grupo). Solo a los
+// procesos encontrados: nunca kill(-sid) a ciegas, que con la sesión ya vacía podría alcanzar a
+// un grupo ajeno que reutilizase ese id.
+func signalSession(procRoot string, sid int, sig syscall.Signal) {
+	for _, pid := range sessionMembers(procRoot, sid) {
+		_ = syscall.Kill(pid, sig)
+	}
+}
+
+// killSession manda SIGKILL a la sesión hasta vaciarla (lo que se bifurque mientras tanto cae en
+// la siguiente pasada). Se detiene en cuanto una pasada no encuentra a nadie: a partir de ahí el
+// id de sesión podría reutilizarse y no se toca nada más.
+func killSession(procRoot string, sid int) {
+	for range 40 {
+		members := sessionMembers(procRoot, sid)
+		if len(members) == 0 {
+			return
+		}
+		for _, pid := range members {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 }
 
 // filteredEnv quita variables del propio connector que el shell no necesita.

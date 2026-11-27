@@ -30,6 +30,7 @@ import {
   type Result,
 } from "./validation";
 import type { RoomResult } from "./world-do";
+import { ACTOR_HEADER, BUILDING_ID_HEADER, buildRoomRequest, CONNECTOR_ID_HEADER, type SocketRouteKind } from "./ws-route";
 
 export { WorldRoom } from "./world-do";
 
@@ -132,17 +133,13 @@ function originAllowed(c: Ctx): boolean {
 }
 
 /**
- * Reenvía un upgrade al WorldRoom con cabeceras internas X-AC-* fijadas por el Worker (las que
- * mande el cliente se borran) y sin la cabecera Authorization (el secreto no viaja al objeto).
+ * Reenvía un upgrade al WorldRoom (B1, T10). El TIPO de socket lo decide la ruta de Hono que
+ * atendió la petición (ya decodificada y autenticada) y viaja en X-AC-Route sobre una petición
+ * CANÓNICA (ws-route.ts): el DO nunca mira la URL cruda. Se borran las X-AC-* del cliente y las
+ * credenciales (Authorization, cookies, JWT de Access): el secreto no viaja al objeto.
  */
-async function forwardUpgrade(c: Ctx, internal: Record<string, string>): Promise<Response> {
-  const headers = new Headers(c.req.raw.headers);
-  for (const name of [...headers.keys()]) {
-    if (name.toLowerCase().startsWith("x-ac-")) headers.delete(name);
-  }
-  headers.delete("Authorization");
-  for (const [name, value] of Object.entries(internal)) headers.set(name, value);
-  const response = await room(c.env).fetch(new Request(c.req.raw, { headers }));
+async function forwardUpgrade(c: Ctx, kind: SocketRouteKind, internal: Record<string, string> = {}): Promise<Response> {
+  const response = await room(c.env).fetch(buildRoomRequest(c.req.raw, kind, internal));
   // Las respuestas que no son 101 se copian para poder añadir cabeceras de seguridad.
   return response.status === 101 ? response : new Response(response.body, response);
 }
@@ -381,7 +378,8 @@ app.get("/ws/connector", async (c) => {
   }
   const auth = await authenticateConnector(c.req.header("Authorization"), connectorRepo(c.env));
   if (!auth.ok) return c.json({ error: auth.error }, auth.status);
-  return forwardUpgrade(c, { "X-AC-Connector-Id": auth.connectorId, "X-AC-Building-Id": auth.buildingId });
+  // Una credencial de connector SOLO produce un socket de connector, llegue por la ruta que llegue.
+  return forwardUpgrade(c, "connector", { [CONNECTOR_ID_HEADER]: auth.connectorId, [BUILDING_ID_HEADER]: auth.buildingId });
 });
 
 // WebSocket en vivo: autenticado por el middleware, servido por el WorldRoom.
@@ -391,9 +389,7 @@ app.get("/ws/world", async (c) => {
   }
   // El Origin del navegador debe ser el propio sitio (o el dev server en modo local).
   if (!originAllowed(c)) return c.json({ error: "Origen no permitido" }, 403);
-  const response = await room(c.env).fetch(c.req.raw);
-  // Las respuestas que no son 101 se copian para poder añadir cabeceras de seguridad.
-  return response.status === 101 ? response : new Response(response.body, response);
+  return forwardUpgrade(c, "world");
 });
 
 /** Terminal web (Access + Origin como /ws/world). Sin AES_KEY → 503: sin auditoría no hay terminal. */
@@ -406,7 +402,7 @@ app.get("/ws/terminal", async (c) => {
   if (key instanceof Response) return key;
   const buildingId = c.req.query("buildingId");
   if (!isValidId(buildingId)) return c.json({ error: "buildingId es obligatorio y debe ser un identificador" }, 400);
-  return forwardUpgrade(c, { "X-AC-Building-Id": buildingId, "X-AC-Actor": actorOf(c) });
+  return forwardUpgrade(c, "terminal", { [BUILDING_ID_HEADER]: buildingId, [ACTOR_HEADER]: actorOf(c) });
 });
 
 app.notFound((c) => c.json({ error: "Ruta no encontrada" }, 404));

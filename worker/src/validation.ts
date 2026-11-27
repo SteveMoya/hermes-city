@@ -13,6 +13,7 @@ import {
   type SpritePaletteName,
   type TimeOfDay,
 } from "../../src/lib/types";
+import { stripInvisible } from "./text-safety";
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -44,7 +45,8 @@ function str(obj: Obj, key: string, max: number, opts: { required?: boolean; min
   const value = obj[key];
   if (value === undefined) return opts.required ? { ok: false, error: `${key} es obligatorio` } : { ok: true, value: undefined };
   if (typeof value !== "string") return { ok: false, error: `${key} debe ser texto` };
-  const trimmed = value.trim();
+  // Sin controles bidi ni anchura cero (A9): un nombre no puede verse distinto de lo que es.
+  const trimmed = stripInvisible(value).trim();
   const min = opts.min ?? (opts.required ? 1 : 0);
   if (trimmed.length < min) return { ok: false, error: `${key} no puede estar vacío` };
   if (trimmed.length > max) return { ok: false, error: `${key} supera ${max} caracteres` };

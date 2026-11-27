@@ -22,6 +22,7 @@
 // Módulo PURO: validación de todo lo que llega del connector (nunca se confía en su forma).
 import { AGENT_STATES, type AgentState } from "../../src/lib/types";
 import type { ReadonlyCommand } from "../../src/lib/protocol";
+import { redactKnownSecrets, redactSecrets, stripInvisible } from "./text-safety";
 import { validIsoTimestamp } from "./validation";
 
 export interface ConnectorMetrics {
@@ -83,12 +84,24 @@ function isObject(value: unknown): value is Obj {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Texto limpio: sin caracteres de control, espacios colapsados y cortado a `max`. */
+/**
+ * Texto limpio: sin controles bidi ni anchura cero (A9), sin caracteres de control, espacios
+ * colapsados y cortado a `max`.
+ */
 export function cleanText(value: unknown, max: number): string {
   if (typeof value !== "string") return "";
   // Se eliminan justamente los caracteres de control (C0 y C1).
-  const cleaned = value.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim();
+  const cleaned = stripInvisible(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim();
   return Array.from(cleaned).slice(0, max).join("");
+}
+
+/**
+ * Texto que se muestra en la ciudad, limpio y sin secretos (A3). Se redacta ANTES de cortar (un
+ * secreto partido no se reconocería). Tareas: todos los patrones; nombres y modelos: solo los de
+ * prefijo conocido y hex (la heurística base64 confundiría ids de modelo largos).
+ */
+function publicText(value: unknown, max: number, redact: (text: string) => string): string {
+  return cleanText(redact(typeof value === "string" ? stripInvisible(value) : ""), max);
 }
 
 const SESSION_ID = /^[A-Za-z0-9-]{1,64}$/;
@@ -126,13 +139,13 @@ function parseAgentReport(value: unknown, now: number): HermesAgentReport | null
   if (!isObject(value)) return null;
   const key = cleanText(value["key"], 200);
   const kind = value["kind"];
-  const name = cleanText(value["name"], 64);
+  const name = publicText(value["name"], 64, redactKnownSecrets);
   const state = value["state"];
   if (key === "" || name === "" || (kind !== "profile" && kind !== "subagent")) return null;
   if (typeof state !== "string" || !(AGENT_STATES as readonly string[]).includes(state)) return null;
-  const task = value["task"] === null || value["task"] === undefined ? null : cleanText(value["task"], 200) || null;
+  const task = value["task"] === null || value["task"] === undefined ? null : publicText(value["task"], 200, redactSecrets) || null;
   const toolRaw = value["tool"];
-  const tool = typeof toolRaw === "string" && TOOL_NAME.test(toolRaw) ? toolRaw : null;
+  const tool = typeof toolRaw === "string" && TOOL_NAME.test(toolRaw) && redactKnownSecrets(toolRaw) === toolRaw ? toolRaw : null;
   const tokens = value["tokensToday"];
   const lastSeen = value["lastSeenAt"];
   return {
@@ -141,7 +154,7 @@ function parseAgentReport(value: unknown, now: number): HermesAgentReport | null
     name,
     profile: cleanText(value["profile"], 64),
     state: state as AgentState,
-    model: cleanText(value["model"], 64),
+    model: publicText(value["model"], 64, redactKnownSecrets),
     task,
     tool,
     tokensToday: typeof tokens === "number" && Number.isSafeInteger(tokens) && tokens >= 0 ? tokens : 0,

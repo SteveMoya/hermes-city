@@ -18,6 +18,8 @@ interface AuditRow {
   detail_ciphertext: string | null;
   detail_iv: string | null;
   created_at: string;
+  /** Migración 0004 (A6). Ausente o NULL = fila v1. */
+  aad_version?: number | null;
 }
 
 export class D1ConnectorRepository implements ConnectorStore {
@@ -147,8 +149,8 @@ export class D1ConnectorRepository implements ConnectorStore {
   async insertAudit(record: AuditRecord): Promise<void> {
     await this.db
       .prepare(
-        `INSERT INTO audit_log (id, building_id, session_id, actor, kind, mode, detail_ciphertext, detail_iv, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO audit_log (id, building_id, session_id, actor, kind, mode, detail_ciphertext, detail_iv, created_at, aad_version)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         record.id,
@@ -160,6 +162,7 @@ export class D1ConnectorRepository implements ConnectorStore {
         record.detailCiphertext,
         record.detailIv,
         record.createdAt,
+        record.aadVersion,
       )
       .run();
   }
@@ -187,6 +190,8 @@ export class D1ConnectorRepository implements ConnectorStore {
       detailCiphertext: r.detail_ciphertext,
       detailIv: r.detail_iv,
       createdAt: r.created_at,
+      // Cualquier valor distinto de 1/2 se conserva tal cual: openAuditRecord no lo abre.
+      aadVersion: (r.aad_version ?? 1) as AuditRecord["aadVersion"],
     }));
   }
 

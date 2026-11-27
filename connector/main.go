@@ -159,7 +159,7 @@ func cmdRegister(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	res, err := registerConnector(ctx, http.DefaultClient, base, strings.TrimSpace(*token), currentFingerprint())
+	res, err := registerConnector(ctx, newHTTPClient(30*time.Second), base, strings.TrimSpace(*token), currentFingerprint())
 	if err != nil {
 		if errors.Is(err, errTokenRejected) {
 			fmt.Fprintf(stderr, "registro rechazado: %v. Genera un token nuevo (caducan a los 10 min y solo sirven una vez).\n", err)
@@ -176,6 +176,19 @@ func cmdRegister(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "Connector %s registrado para el servidor %s.\nConfiguración guardada en %s (permisos 0600).\nArranca con: agents-city-connector run --config %s\n",
 		res.ConnectorID, res.BuildingID, path, path)
 	return exitOK
+}
+
+// newHTTPClient: cliente para TODA petición con credenciales (token de un solo uso, secreto
+// Bearer). NUNCA sigue redirecciones (T10, aviso A1): un 307/308 reenviaría el cuerpo con el
+// token —o la cabecera Authorization— a otro servidor. timeout 0 = sin límite propio (el
+// handshake del WebSocket lo exige así y usa el contexto).
+func newHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 // registerConnector hace POST /api/connectors/register. 401/410 → errTokenRejected.
@@ -196,6 +209,9 @@ func registerConnector(ctx context.Context, client *http.Client, base, token str
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return registerResponse{}, fmt.Errorf("HTTP %d: el servidor redirige y el connector no sigue redirecciones; usa la URL final en --url", resp.StatusCode)
+	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusGone {
 		return registerResponse{}, fmt.Errorf("%w (HTTP %d: %s)", errTokenRejected, resp.StatusCode, apiError(data))
 	}

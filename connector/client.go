@@ -105,6 +105,8 @@ func errString(err error) string {
 func (c *connector) session(parent context.Context) error {
 	dialCtx, cancelDial := context.WithTimeout(parent, 20*time.Second)
 	conn, resp, err := websocket.Dial(dialCtx, websocketURL(c.cfg.URL), &websocket.DialOptions{
+		// Sin redirecciones (A1): el secreto Bearer nunca viaja a otro servidor.
+		HTTPClient: newHTTPClient(0),
 		HTTPHeader: http.Header{
 			"Authorization": []string{"Bearer " + c.cfg.Secret},
 			"User-Agent":    []string{"agents-city-connector/" + version},

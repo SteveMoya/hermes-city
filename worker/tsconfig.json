@@ -31,6 +31,11 @@
     "../tests/unit/connector-tokens.test.ts",
     "../tests/unit/audit-crypto.test.ts",
     "../tests/unit/terminal-lines.test.ts",
-    "../tests/unit/hermes-upsert.test.ts"
+    "../tests/unit/hermes-upsert.test.ts",
+    "../tests/unit/audit-aad.test.ts",
+    "../tests/unit/terminal-audit.test.ts",
+    "../tests/unit/worker-do-dispatch.test.ts",
+    "../tests/unit/worker-text-safety.test.ts",
+    "../tests/unit/worker-ws-routing.test.ts"
   ]
 }

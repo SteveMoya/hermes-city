@@ -5,6 +5,7 @@
 //   - Secreto del connector: 32 bytes aleatorios; en D1 solo su SHA-256. Se envía una vez.
 //   - Un servidor tiene un único connector activo: registrar otro revoca los anteriores.
 import { randomToken, sha256Hex } from "./crypto";
+import { stripInvisible } from "./text-safety";
 
 export const CONNECTOR_TOKEN_TTL_MS = 10 * 60_000;
 
@@ -108,8 +109,8 @@ function isObject(value: unknown): value is Record<string, unknown> {
 function field(obj: Record<string, unknown>, key: string, max: number): string | null {
   const value = obj[key];
   if (typeof value !== "string") return null;
-  // Sin caracteres de control: estos textos acaban en la UI y en la auditoría.
-  const cleaned = value.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
+  // Sin caracteres de control ni bidi/anchura cero (A9): estos textos acaban en la UI y en la auditoría.
+  const cleaned = stripInvisible(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
   return cleaned.length > 0 && cleaned.length <= max ? cleaned : null;
 }
 

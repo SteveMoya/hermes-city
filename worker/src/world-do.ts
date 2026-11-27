@@ -12,7 +12,10 @@
 //   pasan a offline. La regla heartbeat_missing sigue mirando la edad de la última métrica.
 // - agentes de Hermes → altas/bajas en D1 (piso "Hermes") y estados por la ruta de ingesta.
 // - terminal: solo lectura por allowlist o PTY (habilitada + confirmada); cada apertura,
-//   cierre, comando y línea tecleada se audita (detalle cifrado con AES-GCM) ANTES de enviarse.
+//   cierre, comando y CADA Enter de la PTY se audita (detalle cifrado con AES-GCM) ANTES de
+//   enviarse; si la auditoría falla, la entrada no se reenvía (T10, B2).
+// - El tipo de cada socket lo fija el Worker con X-AC-Route (ws-route.ts): este objeto nunca
+//   lo deduce de la URL (T10, B1).
 import { DurableObject } from "cloudflare:workers";
 import { READONLY_COMMANDS, type Alert, type ServerMessage, type TerminalServerMessage, type WorldSnapshot } from "../../src/lib/protocol";
 import type { Agent, Building, BuildingMetrics, ConnectorStatus, ServerState, World } from "../../src/lib/types";
@@ -37,7 +40,6 @@ import {
   connectorTag,
   jsonResponse,
   sendJson,
-  TAG_CONNECTOR,
   TAG_TERMINAL,
   TAG_WORLD,
   terminalAttachment,
@@ -46,10 +48,11 @@ import {
   WS_OPEN,
   type ConnectorAttachment,
   type TerminalAttachment,
+  type WorldAttachment,
 } from "./room-sockets";
 import { buildingStateChanges, evaluateRules } from "./rules";
 import {
-  feedLine,
+  auditThenForward,
   flushLine,
   isReadonlyCommand,
   newLineState,
@@ -59,6 +62,7 @@ import {
   TERMINAL_MAX_SESSION_MS,
 } from "./terminal";
 import { parseMetricsEvent, type NormalizedAgentStateEvent } from "./validation";
+import { connectorSocketsToClose, resolveSocketRoute, socketTags, type SocketRoute } from "./ws-route";
 
 export const RULES_INTERVAL_MS = 30_000;
 export const FLUSH_INTERVAL_MS = 10_000;
@@ -429,9 +433,7 @@ export class WorldRoom extends DurableObject<Env> {
 
   /** Tras un alta: recarga (aparece el connector en estado pending) y difunde su estado. */
   async connectorRegistered(buildingId: string, revokedConnectorIds: readonly string[]): Promise<void> {
-    for (const id of revokedConnectorIds) {
-      for (const ws of this.ctx.getWebSockets(connectorTag(id))) closeQuietly(ws, 4001, "revocado");
-    }
+    for (const id of revokedConnectorIds) this.closeConnectorSockets(id, 4001, "revocado");
     await this.reloadFromStore();
     const building = this.world?.buildings.find((b) => b.id === buildingId);
     if (building) this.broadcastConnector(building);
@@ -446,13 +448,18 @@ export class WorldRoom extends DurableObject<Env> {
       building.connector.status = "revoked";
       building.connector.terminalEnabled = false;
     }
-    for (const ws of this.ctx.getWebSockets(connectorTag(connectorId))) closeQuietly(ws, 4001, "revocado");
+    this.closeConnectorSockets(connectorId, 4001, "revocado");
     await this.closeBuildingTerminals(buildingId, "connector revocado", false);
     await this.reloadFromStore();
     const fresh = this.world?.buildings.find((b) => b.id === buildingId);
     if (!fresh) return;
     this.broadcastConnector(fresh);
     if (fresh.connector?.status !== "online") await this.applyStateUpdates(offlineUpdates(fresh, new Date().toISOString()));
+  }
+
+  /** Cierra TODOS los sockets ligados a un connector, sean del tipo que sean (defensa en profundidad). */
+  private closeConnectorSockets(connectorId: string, code: number, reason: string): void {
+    for (const ws of connectorSocketsToClose(this.ctx, connectorId)) closeQuietly(ws, code, reason);
   }
 
   /** Cambio de la terminal completa: difunde y, si se deshabilita, corta las PTY abiertas. */
@@ -469,16 +476,21 @@ export class WorldRoom extends DurableObject<Env> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return jsonResponse(426, { error: "Se esperaba una conexión WebSocket" });
     }
+    // El TIPO de socket lo decide el Worker tras enrutar y autenticar (X-AC-Route; borra las
+    // X-AC-* del cliente). La URL cruda NO cuenta: /ws/%63onnector no puede abrir un socket de mundo.
+    const resolved = resolveSocketRoute(request.headers);
+    if (!resolved.ok) return jsonResponse(resolved.status, { error: resolved.error });
     const world = await this.ensureLoaded();
     if (!world) return jsonResponse(503, { error: "Mundo no cargado (¿migraciones aplicadas?)" });
-    // El Worker ya autenticó y fija las cabeceras X-AC-* (borra las que mande el cliente).
-    const path = new URL(request.url).pathname;
-    if (path === "/ws/connector") return this.acceptConnector(request);
-    if (path === "/ws/terminal") return this.acceptTerminal(request);
+    const route = resolved.route;
+    if (route.kind === "connector") return this.acceptConnector(route);
+    if (route.kind === "terminal") return this.acceptTerminal(route);
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
-    this.ctx.acceptWebSocket(server, [TAG_WORLD]);
+    this.ctx.acceptWebSocket(server, socketTags(route, ""));
+    const attachment: WorldAttachment = { kind: "world" };
+    server.serializeAttachment(attachment);
     const message: ServerMessage = { type: "snapshot", world: this.snapshot(world) };
     server.send(JSON.stringify(message));
     return new Response(null, { status: 101, webSocket: client });
@@ -488,6 +500,11 @@ export class WorldRoom extends DurableObject<Env> {
     const att = attachmentOf(ws);
     if (att.kind === "connector") return this.onConnectorMessage(ws, att, message);
     if (att.kind === "terminal") return this.onTerminalMessage(ws, att.sessionId, message);
+    if (att.kind === "invalid") {
+      // Adjunto desconocido: nunca se trata como otro tipo de socket.
+      closeQuietly(ws, 1008, "socket no válido");
+      return;
+    }
     // El navegador de /ws/world solo puede enviar {"type":"ping"}; cualquier otra cosa se ignora.
     if (typeof message !== "string" || message.length > MAX_CLIENT_MESSAGE) return;
     let parsed: unknown;
@@ -520,6 +537,7 @@ export class WorldRoom extends DurableObject<Env> {
         if (att.mode !== null) await this.closeTerminal(ws, att, "conexión del navegador cerrada", null, { notifyConnector: true, sendExit: false });
         return;
       }
+      if (att.kind === "invalid") return;
     } catch (error) {
       console.error(JSON.stringify({ level: "error", msg: "world-room: fallo al cerrar un socket", error: String(error) }));
       return;
@@ -548,10 +566,8 @@ export class WorldRoom extends DurableObject<Env> {
     sendJson(ws, message);
   }
 
-  private async acceptConnector(request: Request): Promise<Response> {
-    const connectorId = request.headers.get("X-AC-Connector-Id");
-    const buildingId = request.headers.get("X-AC-Building-Id");
-    if (!connectorId || !buildingId) return jsonResponse(400, { error: "Petición de connector incompleta" });
+  private async acceptConnector(route: Extract<SocketRoute, { kind: "connector" }>): Promise<Response> {
+    const { connectorId, buildingId } = route;
     let building = this.world?.buildings.find((b) => b.id === buildingId);
     if (building?.connector?.id !== connectorId) {
       // Alta reciente que esta instancia aún no vio.
@@ -563,10 +579,10 @@ export class WorldRoom extends DurableObject<Env> {
       return jsonResponse(401, { error: "Connector revocado" });
     }
     // Una sola conexión por connector: la nueva sustituye a la anterior.
-    for (const old of this.ctx.getWebSockets(connectorTag(connectorId))) closeQuietly(old, 4000, "reemplazado");
+    this.closeConnectorSockets(connectorId, 4000, "reemplazado");
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
-    this.ctx.acceptWebSocket(server, [TAG_CONNECTOR, connectorTag(connectorId), connectorBuildingTag(buildingId)]);
+    this.ctx.acceptWebSocket(server, socketTags(route, ""));
     const attachment: ConnectorAttachment = { kind: "connector", connectorId, buildingId };
     server.serializeAttachment(attachment);
     await this.setConnectorStatus(building, "online", new Date().toISOString());
@@ -739,15 +755,13 @@ export class WorldRoom extends DurableObject<Env> {
 
   // --- Terminal ---
 
-  private async acceptTerminal(request: Request): Promise<Response> {
-    const buildingId = request.headers.get("X-AC-Building-Id");
-    const actor = request.headers.get("X-AC-Actor");
-    if (!buildingId || !actor) return jsonResponse(400, { error: "Petición de terminal incompleta" });
+  private async acceptTerminal(route: Extract<SocketRoute, { kind: "terminal" }>): Promise<Response> {
+    const { buildingId, actor } = route;
     if (!this.world?.buildings.some((b) => b.id === buildingId)) return jsonResponse(404, { error: `No existe el servidor ${buildingId}` });
     const sessionId = crypto.randomUUID();
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
-    this.ctx.acceptWebSocket(server, [TAG_TERMINAL, terminalBuildingTag(buildingId), terminalSessionTag(sessionId)]);
+    this.ctx.acceptWebSocket(server, socketTags(route, sessionId));
     const now = Date.now();
     const attachment: TerminalAttachment = {
       kind: "terminal",
@@ -880,13 +894,18 @@ export class WorldRoom extends DurableObject<Env> {
           this.sendTerminal(ws, { type: "term.error", message: "El connector de este servidor no está en línea." });
           return;
         }
-        // Cada línea completa (Enter) se audita antes de que el carácter llegue al shell.
-        for (const line of feedLine(att.line, bytes)) {
-          await this.audit({ ...base, kind: "command", mode: "pty", detail: line });
-        }
-        att.lastActivityAt = now;
-        ws.serializeAttachment(att);
-        this.sendToConnector(socket, { type: "pty.data", sessionId: att.sessionId, b64: message.b64 });
+        // CADA Enter (y cada trozo de teclas crudas) se audita antes de que la entrada llegue al
+        // shell; si una escritura falla, se lanza aquí, la sesión se cierra y nada se reenvía.
+        await auditThenForward(
+          att.line,
+          bytes,
+          (detail) => this.audit({ ...base, kind: "command", mode: "pty", detail }),
+          () => {
+            att.lastActivityAt = now;
+            ws.serializeAttachment(att);
+            this.sendToConnector(socket, { type: "pty.data", sessionId: att.sessionId, b64: message.b64 });
+          },
+        );
         return;
       }
       case "term.resize": {
