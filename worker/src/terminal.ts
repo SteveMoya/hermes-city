@@ -305,13 +305,20 @@ function takeLine(state: LineState, suffix: string): string {
  */
 export function feedLine(state: LineState, bytes: Uint8Array): string[] {
   const out: string[] = [];
+  // \r\n solo se funde dentro del mismo mensaje: un \n que llega en otro mensaje es otro Enter
+  // (el \r anterior pudo no aceptar la línea y ser el \n el que la ejecuta).
+  state.cr = false;
+  let prev = -1;
   for (const b of bytes) {
+    // Un \r citado (Ctrl-V) o precedido de ESC no acepta la línea: el \n siguiente sí cuenta.
+    const quoted = prev === 0x16 || prev === 0x1b;
+    prev = b;
     // \r\n = un solo Enter: el \n ni cuenta ni se guarda.
     if (b === 0x0a && state.cr) {
       state.cr = false;
       continue;
     }
-    state.cr = b === 0x0d;
+    state.cr = b === 0x0d && !quoted;
     recordRaw(state, b, out);
     const enter = b === 0x0d || b === 0x0a || b === 0x0f;
     if (state.esc !== 0) {

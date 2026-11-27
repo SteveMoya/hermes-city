@@ -18,6 +18,20 @@ function type(...chunks: string[]): { lines: string[]; pending: string | null; s
 }
 
 describe("B2: cada Enter se audita; lo no reconstruible lleva marca + teclas crudas", () => {
+  it("un \\n suelto que llega en otro mensaje tras un \\r es otro Enter (recheck aviso 1)", () => {
+    // Ctrl-V cita el \r (bash no acepta la línea) y el \n del mensaje siguiente la ejecuta.
+    const { lines } = type("touch /tmp/r10 #\x16\r", "\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain(String.raw`\n`);
+  });
+  it("ESC + \\r + \\n en el mismo mensaje: el \\r no acepta la línea y el \\n se audita", () => {
+    const { lines } = type("touch /tmp/r11\x1b\r\n");
+    expect(lines).toHaveLength(2);
+  });
+  it("\\r\\n normal en el mismo mensaje sigue contando como un solo Enter", () => {
+    const { lines } = type("echo hola\r\n");
+    expect(lines).toEqual(["echo hola"]);
+  });
   it("↑ + Enter (historial): entrada marcada con las teclas \\e[A\\r", () => {
     const { lines } = type("\x1b[A", "\r");
     expect(lines).toHaveLength(1);
