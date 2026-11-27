@@ -27,7 +27,6 @@ Guía técnica del proyecto. El *qué* está en [`PRD.md`](PRD.md); aquí está 
 ```
 agents-city/
 ├── README.md
-├── PROMPT.md
 ├── docs/
 │   ├── PRD.md
 │   ├── IMPLEMENTATION.md

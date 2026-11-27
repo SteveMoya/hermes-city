@@ -139,11 +139,10 @@ tests/e2e/                   Playwright
 |-----------|----------------|
 | [`docs/PRD.md`](docs/PRD.md) | Qué se construye, para quién, con qué requisitos y criterios de aceptación |
 | [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md) | Cómo se construye: arquitectura, esquema de datos, fases, seguridad y despliegue |
-| [`PROMPT.md`](PROMPT.md) | Prompts por fase para agentes de código |
 
 ## Estado
 
-- [x] Concepto, PRD, plan de implementación y prompt de arranque
+- [x] Concepto, PRD y plan de implementación
 - [x] **Fase 1 — MVP visual con datos demo** (sin backend, sin SSH)
 - [x] **Fase 2 — Datos reales** (Worker + D1 + Durable Objects)
 - [x] **Fase 3 — Connector y terminal** (estado real de Hermes, terminal auditada, revocación) + ciudad viva (calles, parque, semáforos, coches de vóxeles, peatones, día/noche, recepción, ascensor, interiores por departamento y actividades de los agentes)

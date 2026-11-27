@@ -5,7 +5,6 @@
 | Producto | agents.city (repo `agents-city`) |
 | Dominio | `agents.stevemoya.me` |
 | Autor | Steve Moya Cepeda |
-| Redacción | Roxy (Hermes Agent) |
 | Versión | 1.0 — borrador para aprobación |
 | Fecha | 2026-11-24 |
 | Estado | **Esperando aprobación para desarrollo** |
