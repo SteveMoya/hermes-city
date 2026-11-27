@@ -345,7 +345,7 @@ describe("variantes de ruta: ninguna llega a una ruta de administrador sin sesiÃ
   it("cabeceras que suplantan identidad (X-AC-*, Cf-Access, Authorization, X-Forwarded-User) no dan acceso", async () => {
     const h = await createHarness();
     const res = await h.request(`${ORIGIN}/api/world`, {
-      headers: { "X-AC-Actor": "steve", "X-AC-Role": "admin", "X-AC-Client": "web", "Cf-Access-Authenticated-User-Email": "steve@x.com", "X-Forwarded-User": "steve", Authorization: "Basic c3RldmU6eA==" },
+      headers: { "X-AC-Actor": "steve", "X-AC-Role": "admin", "X-AC-Client": "web", "Cf-Access-Authenticated-User-Email": "steve@example.com", "X-Forwarded-User": "steve", Authorization: "Basic c3RldmU6eA==" },
     });
     expect(res.status).toBe(401);
   });

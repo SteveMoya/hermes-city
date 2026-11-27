@@ -322,7 +322,7 @@ export default function SpriteLab() {
   }));
   const labels = [
     { name: "dokploy-01", host: "vps-demo.example", state: "warning" as const, accent: "#38BDF8" },
-    { name: "hermes-local", host: "cachyos.local", state: "healthy" as const, accent: "#A78BFA" },
+    { name: "hermes-local", host: "workstation.local", state: "healthy" as const, accent: "#A78BFA" },
     { name: "un-nombre-de-servidor-muy-largo", host: "2001:db8:85a3::8a2e:370:7334", state: "critical" as const, accent: "#F87171" },
   ].map((l) => ({
     key: l.name,

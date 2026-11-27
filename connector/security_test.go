@@ -148,7 +148,7 @@ func TestTaskTextRedactsSecrets(t *testing.T) {
 		t.Fatalf("un secreto cerca del corte se filtró: %v", deref(got))
 	}
 	// Sin falsos positivos en textos normales.
-	for _, plain := range []string{"task-runner en /home/omarchy-thinkpad/orca/agents-city", "revisar 048aff12-1c2d-4e5f-8a9b-0c1d2e3f4a5b"} {
+	for _, plain := range []string{"task-runner en /home/user/project", "revisar 048aff12-1c2d-4e5f-8a9b-0c1d2e3f4a5b"} {
 		if got := taskText(plain); got == nil || *got != plain {
 			t.Fatalf("texto normal alterado: %q → %v", plain, deref(got))
 		}

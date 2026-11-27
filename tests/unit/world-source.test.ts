@@ -23,7 +23,7 @@ const CONNECTOR = {
   id: "conn-1",
   status: "online",
   version: "0.3.0",
-  hostname: "cachyos",
+  hostname: "workstation",
   lastHeartbeatAt: AT,
   terminalEnabled: false,
 } as const satisfies ConnectorInfo;

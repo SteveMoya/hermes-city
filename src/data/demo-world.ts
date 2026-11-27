@@ -1,5 +1,5 @@
 // Mundo simulado de la Fase 1: sin backend, sin SSH, sin servidores reales.
-// Refleja los entornos de Steve, pero todas las cifras son datos de demostración.
+// Refleja entornos típicos (VPS con Dokploy, equipo local con Hermes, Workers en el edge); todas las cifras son datos de demostración.
 import type { Agent, Building, Floor, World } from "../lib/types";
 
 /** Marca de tiempo relativa al momento de carga, para que "hace X" sea coherente. */
@@ -119,7 +119,7 @@ const dokploy: Building = {
           role: "Supervisor",
           state: "thinking",
           model: "claude-opus-5",
-          task: "Priorizando el TODO de Steve",
+          task: "Priorizando la lista de tareas",
           sprite: { pack: "core", palette: "amber" },
           tokensToday: 63_200,
           seenMinutesAgo: 4,
@@ -152,10 +152,10 @@ const dokploy: Building = {
 const hermesLocal: Building = {
   id: "hermes-local",
   name: "hermes-local",
-  host: "cachyos.local",
-  provider: "PC de Steve",
-  region: "Santo Domingo",
-  os: "CachyOS (Arch)",
+  host: "workstation.local",
+  provider: "Equipo local",
+  region: "Casa",
+  os: "Linux (Arch)",
   state: "healthy",
   skin: { facadeColor: "#3B3657", accentColor: "#F472B6", timeOfDay: "night" },
   position: { x: 0, z: 0 },

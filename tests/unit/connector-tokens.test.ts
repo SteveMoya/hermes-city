@@ -51,7 +51,7 @@ class MemoryStore implements ConnectorStore {
 }
 
 const NOW = Date.parse("2026-11-26T12:00:00.000Z");
-const fingerprint = { hostname: "cachyos", os: "CachyOS", arch: "amd64", version: "0.3.0" };
+const fingerprint = { hostname: "workstation", os: "Linux", arch: "amd64", version: "0.3.0" };
 let counter = 0;
 const deps = () => ({ newId: () => `c-${++counter}`, newSecret: () => `secret${counter}`.padEnd(43, "x") });
 

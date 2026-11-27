@@ -28,10 +28,10 @@ function building(extraFloors: Building["floors"] = []): Building {
   return {
     id: "hermes-local",
     name: "hermes-local",
-    host: "cachyos.local",
+    host: "workstation.local",
     provider: "PC",
     region: "SD",
-    os: "CachyOS",
+    os: "Linux",
     state: "healthy",
     skin: { facadeColor: "#000000", accentColor: "#FFFFFF", timeOfDay: "night" },
     position: { x: 0, z: 0 },

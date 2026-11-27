@@ -1,0 +1,13 @@
+# Escáner de secretos (CI). Los falsos positivos conocidos son fixtures de pruebas: JWT y claves de
+# ejemplo en tests, y la clave de ejemplo del RFC 6455 (dGhlIHNhbXBsZSBub25jZQ==).
+title = "agents-city"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Fixtures de pruebas"
+paths = [
+  '''^tests/''',
+  '''^connector/.*_test\.go$''',
+]

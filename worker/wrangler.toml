@@ -1,5 +1,5 @@
 # Worker de agents.city: sirve la web estática (dist/), la API, /ws/world, /ws/terminal y
-# /ws/connector. Despliegue autorizado por Steve en su cuenta (workers.dev): `pnpm cf:deploy`.
+# /ws/connector. Despliegue: `pnpm cf:deploy` (ver docs/DEPLOY.md).
 name = "agents-city"
 main = "src/index.ts"
 compatibility_date = "2026-11-20"
@@ -40,9 +40,10 @@ ACCESS_AUD = ""
 [[d1_databases]]
 binding = "DB"
 database_name = "agents-city"
-# Base real (creada con `wrangler d1 create agents-city`). En local, wrangler usa su propia
+# Marcador: crea tu base con `wrangler d1 create agents-city` y exporta su id como D1_DATABASE_ID;
+# scripts/deploy.mjs lo sustituye al desplegar (docs/DEPLOY.md). En local wrangler usa su propia
 # copia en worker/.wrangler: `pnpm worker:migrate` antes de `pnpm worker:dev`.
-database_id = "8ece64b9-fd80-458f-9ec0-0e2065d10f1e"
+database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 
 [[durable_objects.bindings]]

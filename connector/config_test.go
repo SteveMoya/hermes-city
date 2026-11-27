@@ -48,7 +48,7 @@ func TestNormalizeBaseURL(t *testing.T) {
 			t.Errorf("%q → %q %v, esperado %q", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{"", "ftp://x", "http://evil.example.com", "https://user:pw@x.com", "https://x.com/?a=1", "agents.example.com"} {
+	for _, bad := range []string{"", "ftp://x", "http://evil.example.com", "https://user:pw@example.com", "https://x.com/?a=1", "agents.example.com"} {
 		if _, err := normalizeBaseURL(bad); err == nil {
 			t.Errorf("%q debería rechazarse", bad)
 		}

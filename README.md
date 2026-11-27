@@ -7,7 +7,7 @@ sprite que trabaja, piensa o descansa. Si un VPS se queda sin disco o un agente 
 hora en error, se ve en la ciudad antes de abrir una tabla.
 
 - Producto: `agents.stevemoya.me`
-- Repo: `SteveMoya/agents-city` (privado hasta el lanzamiento)
+- Repo: `SteveMoya/agents-city`
 - Licencia prevista: MIT
 
 ## Cómo arrancar
@@ -52,7 +52,7 @@ reales cada 15 s y el estado en vivo de los agentes de Hermes (`~/.hermes`, solo
 cd connector && go build -o ../dist-connector/agents-city-connector .
 # Token de un solo uso (10 min) desde la UI (ficha del edificio → "Generar token de instalación")
 # o por CLI:  node worker/scripts/mint-connector-token.ts <buildingId> [--local|--remote]
-./dist-connector/agents-city-connector register --url https://agents-city.100615052.workers.dev --token <token>
+./dist-connector/agents-city-connector register --url https://agents-city.<tu-subdominio>.workers.dev --token <token>
 ./dist-connector/agents-city-connector run                 # --allow-pty habilita la terminal completa
 ```
 
@@ -60,49 +60,41 @@ Terminal web: solo lectura por defecto (comandos de `READONLY_COMMANDS`). La ter
 exige habilitarla en el edificio, confirmarla en cada sesión y arrancar el connector con
 `--allow-pty`. Todo queda auditado (AES-GCM) y se puede revocar el connector al instante.
 
-### Despliegue (Cloudflare)
-
-```bash
-pnpm exec wrangler d1 migrations apply agents-city --remote --config worker/wrangler.toml
-pnpm cf:deploy   # build con PUBLIC_WORLD_SOURCE=api + wrangler deploy
-```
-
-Producción: https://agents-city.100615052.workers.dev (Worker `agents-city`, D1 `agents-city`,
-secretos `AES_KEY` y `SESSION_SECRET`).
-
 ### Vista pública y administración
 
 - **Público** (sin login): solo la ciudad 3D. El servidor envía una proyección por lista blanca
   (ids opacos, `Servidor N`, en línea / sin conexión, agentes animados); no hay nombres, hosts,
   métricas, tareas ni alertas, y nada es clicable.
-- **Administrador** (botón «Acceso»): configuración, terminal, servidores y agentes. Credenciales
-  por variables de entorno del Worker (un Worker no lee `.env`; en local van en `worker/.dev.vars`,
-  que está en `.gitignore`):
-
-```bash
-pnpm worker:hash-password                       # lee la contraseña por stdin y imprime el hash
-pnpm exec wrangler secret put ADMIN_USERNAME --config worker/wrangler.toml
-pnpm exec wrangler secret put ADMIN_PASSWORD_HASH --config worker/wrangler.toml   # recomendado
-pnpm exec wrangler secret put SESSION_SECRET --config worker/wrangler.toml        # ≥ 32 bytes al azar
-```
-
-  Sin `ADMIN_*` el login queda desactivado (503) y la vista pública sigue funcionando. Sesión de
-  12 h en cookie firmada (`HttpOnly`, `SameSite=Strict`), 5 intentos fallidos por IP cada 15 min.
+- **Administrador** (botón «Acceso»): configuración, terminal, servidores y agentes, con
+  credenciales por variables de entorno del Worker (`ADMIN_USERNAME` y `ADMIN_PASSWORD_HASH` o
+  `ADMIN_PASSWORD`, más `SESSION_SECRET`). Sin ellas el login queda desactivado (503) y la vista
+  pública sigue funcionando. Sesión de 12 h en cookie firmada, 5 intentos fallidos por IP cada 15 min.
 - **Servidores:** desde la barra de administración, «Nuevo servidor» crea el edificio y genera el
   token de un solo uso (10 min) con el comando para instalar el connector; también se editan y
   eliminan (eliminar revoca el connector y borra sus pisos, agentes y métricas; la auditoría se
   conserva).
-- **Cloudflare Access** es opcional: si defines `ACCESS_TEAM_DOMAIN` y `ACCESS_AUD`, un JWT válido
-  de Access también concede acceso de administrador (añade una política **Bypass** solo para
-  `POST /api/connectors/register` y `GET /ws/connector`).
 
-### Despliegue: pasos y trampas
+### Despliegue (Cloudflare)
 
-1. Copia de seguridad antes de migrar: `wrangler d1 export agents-city --remote --output <fuera del repo>`.
-2. `wrangler d1 migrations apply agents-city --remote`, y después `pnpm cf:deploy`.
-3. **Reinicia los connectors tras desplegar:** un Durable Object con sockets abiertos sigue
-   ejecutando el código viejo (`The RPC receiver does not implement the method …`). Al cerrar los
-   sockets el objeto se libera y arranca con el código nuevo.
+El repositorio no contiene identificadores de ninguna cuenta: usas los tuyos.
+
+```bash
+pnpm exec wrangler d1 create agents-city   # copia el database_id que imprime
+export D1_DATABASE_ID=<ese id>             # o ponlo en .env.deploy (ignorado por git)
+pnpm cf:migrate                            # migraciones D1 en remoto
+pnpm cf:deploy                             # compila contra la API y despliega el Worker
+```
+
+La guía completa (secretos, administrador, copias de seguridad, Cloudflare Access opcional y las
+trampas conocidas, como reiniciar los connectors tras desplegar) está en
+[docs/DEPLOY.md](docs/DEPLOY.md).
+
+## Contribuir y seguridad
+
+- Guía de contribución: [CONTRIBUTING.md](CONTRIBUTING.md).
+- Para reportar una vulnerabilidad, **no abras un issue público**: sigue [SECURITY.md](SECURITY.md).
+- `pnpm check:public` comprueba que no se cuelen IPs, correos, rutas locales ni identificadores de
+  cuenta (también lo ejecuta la CI sobre el código y sobre el compilado).
 
 Controles: click para seleccionar edificio, piso o agente (un piso se abre en foco 3D); rueda
 (o pellizco) para zoom; arrastrar para mover; botón derecho, Shift+arrastrar, `Q`/`E` o los

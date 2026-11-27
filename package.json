@@ -3,6 +3,7 @@
   "type": "module",
   "version": "0.1.0",
   "private": true,
+  "packageManager": "pnpm@12.23.0",
   "engines": {
     "node": ">=22"
   },
@@ -15,7 +16,9 @@
     "test:unit": "vitest run",
     "worker:dev": "wrangler dev --config worker/wrangler.toml",
     "worker:check": "tsc -p worker/tsconfig.json --noEmit",
-    "cf:deploy": "PUBLIC_WORLD_SOURCE=api astro build && wrangler deploy --config worker/wrangler.toml",
+    "cf:deploy": "node scripts/deploy.mjs deploy",
+    "cf:migrate": "node scripts/deploy.mjs migrate",
+    "check:public": "node scripts/check-public-safety.mjs",
     "worker:migrate": "wrangler d1 migrations apply agents-city --local --config worker/wrangler.toml",
     "worker:hash-password": "node worker/scripts/hash-password.ts"
   },

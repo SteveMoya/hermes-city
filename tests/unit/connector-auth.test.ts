@@ -140,7 +140,7 @@ class MemoryStore implements ConnectorStore {
 }
 
 const SECRET = "s".repeat(43);
-const fingerprint = { hostname: "cachyos", os: "linux", arch: "amd64", version: "0.3.0" };
+const fingerprint = { hostname: "workstation", os: "linux", arch: "amd64", version: "0.3.0" };
 
 async function storeWithConnector(revokedAt: string | null): Promise<MemoryStore> {
   const store = new MemoryStore();

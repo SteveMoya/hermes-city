@@ -84,7 +84,7 @@ describe("A3: secretos en títulos y tareas → [redactado]", () => {
     expect(snap?.agents[1]?.model).toBe("[redactado]");
   });
   it("no toca textos normales (rutas, uuids con guiones, palabras con 'sk-' dentro)", () => {
-    const plain = "task-runner en /home/omarchy-thinkpad/orca/agents-city 048aff12-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+    const plain = "task-runner en /home/user/project 048aff12-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
     const snap = parseHermesSnapshot({ agents: [agent({ task: plain })] }, NOW);
     expect(snap?.agents[0]?.task).toBe(plain);
   });
