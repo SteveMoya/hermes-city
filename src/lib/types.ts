@@ -78,7 +78,26 @@ export interface BuildingSkin {
   facadeColor: string;
   accentColor: string;
   timeOfDay: TimeOfDay;
+  /**
+   * Estilo arquitectónico del edificio. Opcional: si falta, la escena elige uno estable a partir
+   * del id (los vecinos no repiten). El editor de skins de la Fase 4 permitirá fijarlo.
+   */
+  style?: BuildingStyle;
 }
+
+/** Estilos arquitectónicos de los edificios-servidor (misma huella; cambian fachada, remate y detalles). */
+export const BUILDING_STYLES = ["glass", "brick", "artdeco", "datacenter", "neon", "eco", "classic"] as const;
+export type BuildingStyle = (typeof BUILDING_STYLES)[number];
+
+export const BUILDING_STYLE_LABELS: Record<BuildingStyle, string> = {
+  glass: "Torre de cristal",
+  brick: "Loft de ladrillo",
+  artdeco: "Art déco",
+  datacenter: "Centro de datos",
+  neon: "Neón",
+  eco: "Ecológico",
+  classic: "Clásico",
+};
 
 export interface Building {
   id: string;
