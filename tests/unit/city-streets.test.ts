@@ -171,6 +171,37 @@ describe.each(CASES)("plano de la ciudad: %s", (_name, input) => {
     if (hasBuildings) expect(plan.bollards.length).toBeGreaterThan(4);
   });
 
+  it("círculo de exclusión (0,8) en cada esquina de cruce: farolas, árboles, bancos, papeleras y balizas fuera", () => {
+    // Invariante compartido con los semáforos (T12): los postes van a ≤ 0,8 de cada esquina.
+    const corners = plan.intersections.flatMap((r) => [
+      [r.minX, r.minZ],
+      [r.maxX, r.minZ],
+      [r.minX, r.maxZ],
+      [r.maxX, r.maxZ],
+    ]);
+    const bad: string[] = [];
+    const check = (what: string, x: number, z: number, radius: number): void => {
+      for (const [cx = 0, cz = 0] of corners) if (Math.hypot(x - cx, z - cz) < 0.8 + radius) bad.push(`${what}@${x.toFixed(2)},${z.toFixed(2)}`);
+    };
+    for (const l of plan.lamps) check("farola", l.x, l.z, 0.12);
+    for (const t of plan.trees) check("árbol", t.x, t.z, 0.1);
+    for (const b of plan.benches) check("banco", b.x, b.z, 0.4);
+    for (const b of plan.bins) check("papelera", b.x, b.z, 0.12);
+    for (const b of plan.bollards) check("baliza", b.x, b.z, 0.08);
+    expect(bad).toEqual([]);
+  });
+
+  it("los solares decorativos no pisan calzada, huellas ni accesos a las puertas", () => {
+    const roads = roadRects(plan);
+    const bad: string[] = [];
+    for (const d of plan.deco) {
+      for (const r of roads) if (rectsOverlap(d.lot, r)) bad.push(`${d.archetype} en calzada`);
+      for (const fp of input.footprints) if (rectsOverlap(d.lot, fp)) bad.push(`${d.archetype} sobre una huella`);
+      for (const w of plan.entryWalks) if (rectsOverlap(d.lot, w)) bad.push(`${d.archetype} en un acceso`);
+    }
+    expect(bad).toEqual([]);
+  });
+
   it("los vehículos solo circulan por calzada y dos vueltas nunca comparten carril", () => {
     const p = createPathPoint();
     const samples: { loop: number; x: number; z: number }[] = [];

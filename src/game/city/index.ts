@@ -10,6 +10,7 @@ import * as THREE from "three";
 import type { DayNightMode, World } from "../../lib/types";
 import type { CityLayout } from "../layout";
 import type { SceneContext, SceneModule } from "../modules";
+import { planDecor } from "./decor/placement";
 import { buildGround } from "./ground";
 import { EnvKit } from "./kit";
 import { DayNightController } from "./lighting";
@@ -59,7 +60,8 @@ export function createCityEnvironmentModule(): SceneModule {
     const kit = new EnvKit("city-environment");
     const unitBox = kit.geometry(new THREE.BoxGeometry(1, 1, 1));
     buildGround(kit, plan, unitBox);
-    const props = buildProps(kit, plan, unitBox);
+    // Mobiliario urbano, parque y plaza (reglas de exclusión en decor/placement.ts).
+    const props = buildProps(kit, plan, unitBox, planDecor(plan, input));
     const vehicles = buildVehicles(kit, plan, unitBox);
     const pedestrians = buildPedestrians(kit, plan);
     c.groups.environment.add(kit.group);
@@ -82,7 +84,7 @@ export function createCityEnvironmentModule(): SceneModule {
     lastNight = night;
     env.props.setNight(night);
     env.vehicles.setNight(night);
-    env.kit.setTint(dim, 1 - NIGHT_GRADE * night);
+    env.kit.setTint(dim, 1 - NIGHT_GRADE * night, night);
     return true;
   }
 
@@ -122,7 +124,7 @@ export function createCityEnvironmentModule(): SceneModule {
       if (dim !== goal) {
         const a = reduced ? 1 : 1 - Math.exp(-dt * DIM_RATE);
         dim = Math.abs(goal - dim) < 0.004 ? goal : dim + (goal - dim) * a;
-        env?.kit.setTint(dim, 1 - NIGHT_GRADE * dayNight.nightFactor);
+        env?.kit.setTint(dim, 1 - NIGHT_GRADE * dayNight.nightFactor, dayNight.nightFactor);
         changed = true;
       }
 

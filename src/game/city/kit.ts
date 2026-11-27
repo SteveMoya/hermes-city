@@ -16,10 +16,24 @@ type TintableMaterial = THREE.MeshLambertMaterial | THREE.MeshBasicMaterial | TH
  * Cómo responde el color de un material:
  * - "env": se atenúa con el foco y se oscurece de noche (el entorno cede protagonismo a los
  *   edificios servidores, que conservan la luz de la Fase 1);
+ * - "soft": como "env" pero con menos de la mitad del oscurecimiento nocturno (fachadas de fondo:
+ *   de noche siguen leyéndose con su color, nunca como losas negras);
+ * - "glow": rótulos y neones: algo apagados de día y a pleno de noche (y atenuados con el foco);
  * - "focus": solo con el foco (peatones: los sprites no dependen de las luces);
  * - "none": nunca (halos, faros y demás luces falsas).
  */
-export type TintMode = "env" | "focus" | "none";
+export type TintMode = "env" | "soft" | "glow" | "focus" | "none";
+
+/** Fracción del oscurecimiento nocturno que reciben los materiales "soft". */
+const SOFT_NIGHT_SHARE = 0.42;
+/** Brillo diurno de los materiales "glow" respecto a la noche. */
+const GLOW_DAY_LEVEL = 0.74;
+
+interface TintEntry {
+  material: TintableMaterial;
+  base: THREE.Color;
+  mode: TintMode;
+}
 
 export class EnvKit {
   readonly group = new THREE.Group();
@@ -27,9 +41,10 @@ export class EnvKit {
   private readonly materials = new Set<THREE.Material>();
   private readonly textures = new Set<THREE.Texture>();
   private readonly meshes: THREE.InstancedMesh[] = [];
-  private readonly tints: { material: TintableMaterial; base: THREE.Color; night: boolean }[] = [];
+  private readonly tints: TintEntry[] = [];
   private dim = 1;
   private night = 1;
+  private nightFactor = 0;
 
   constructor(name: string) {
     this.group.name = name;
@@ -56,20 +71,24 @@ export class EnvKit {
         m instanceof THREE.SpriteMaterial ||
         m instanceof THREE.MeshStandardMaterial)
     ) {
-      const entry = { material: m, base: m.color.clone(), night: tint === "env" };
+      const entry: TintEntry = { material: m, base: m.color.clone(), mode: tint };
       this.tints.push(entry);
       this.applyTint(entry);
     }
     return m;
   }
 
-  private applyTint(t: { material: TintableMaterial; base: THREE.Color; night: boolean }): void {
-    t.material.color.copy(t.base).multiplyScalar(t.night ? this.dim * this.night : this.dim);
+  private applyTint(t: TintEntry): void {
+    let k = this.dim;
+    if (t.mode === "env") k *= this.night;
+    else if (t.mode === "soft") k *= 1 - (1 - this.night) * SOFT_NIGHT_SHARE;
+    else if (t.mode === "glow") k *= GLOW_DAY_LEVEL + (1 - GLOW_DAY_LEVEL) * this.nightFactor;
+    t.material.color.copy(t.base).multiplyScalar(k);
   }
 
   /** Lambert opaco (barato: suelo, mobiliario, edificios de fondo). */
-  lambert(color: THREE.ColorRepresentation, extra: THREE.MeshLambertMaterialParameters = {}): THREE.MeshLambertMaterial {
-    return this.material(new THREE.MeshLambertMaterial({ color, ...extra }));
+  lambert(color: THREE.ColorRepresentation, extra: THREE.MeshLambertMaterialParameters = {}, tint: TintMode = "env"): THREE.MeshLambertMaterial {
+    return this.material(new THREE.MeshLambertMaterial({ color, ...extra }), tint);
   }
 
   /** InstancedMesh registrado (se libera con el kit). Sin sombras proyectadas por defecto. */
@@ -100,13 +119,15 @@ export class EnvKit {
   }
 
   /**
-   * Atenuación por foco (`dim`, 1 = normal) y gradación nocturna del entorno (`night`, 1 = día):
-   * multiplican el color base de los materiales registrados según su TintMode.
+   * Atenuación por foco (`dim`, 1 = normal), gradación nocturna del entorno (`night`, 1 = día) y
+   * factor de noche (0 = día, 1 = noche; para "glow"): multiplican el color base de los
+   * materiales registrados según su TintMode.
    */
-  setTint(dim: number, night: number): void {
-    if (dim === this.dim && night === this.night) return;
+  setTint(dim: number, night: number, nightFactor = this.nightFactor): void {
+    if (dim === this.dim && night === this.night && nightFactor === this.nightFactor) return;
     this.dim = dim;
     this.night = night;
+    this.nightFactor = nightFactor;
     for (let i = 0; i < this.tints.length; i++) {
       const t = this.tints[i];
       if (t) this.applyTint(t);

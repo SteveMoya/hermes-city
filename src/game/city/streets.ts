@@ -7,7 +7,17 @@
 // - ningún objeto alto tapa un edificio servidor desde la cámara (~19° de elevación).
 import type { CityLayout, Rect2 } from "../layout";
 import { seededRandom } from "../sprite-catalog";
+import {
+  archetypeHeight,
+  chooseArchetype,
+  facingSide,
+  shrinkSide,
+  type DecoArchetype,
+  type FacingSide,
+} from "./decor/archetypes";
 import { LoopPath, type PathRect } from "./paths";
+
+export type { DecoArchetype, FacingSide } from "./decor/archetypes";
 
 /* ------------------------------------------------------------------ */
 /* Medidas                                                              */
@@ -88,10 +98,20 @@ export interface Road {
 }
 
 export interface DecoBuilding {
+  /** Cuerpo construido (volumen principal). */
   rect: Rect2;
+  /** Altura del cuerpo, tejado incluido (≤ maxPropHeight a su distancia). */
   height: number;
   /** Semilla estable (ventanas encendidas, color, azotea). */
   seed: number;
+  /** Arquetipo (tienda, café, bloque de pisos, torre de oficinas…). */
+  archetype: DecoArchetype;
+  /** Lado que da a la calle (escaparate, toldo, rótulo, marquesina). */
+  front: FacingSide;
+  /** Solar completo (jardín, terraza, explanada de la gasolinera…). */
+  lot: Rect2;
+  /** Altura extra permitida sobre `height` (depósitos, antenas): height + roofExtra ≤ tope. */
+  roofExtra: number;
 }
 
 export type TreeSpecies = "round" | "conifer" | "poplar" | "palm";
@@ -449,6 +469,7 @@ export function buildCityPlan(input: CityPlanInput): CityPlan {
   let park: ParkPlan | null = null;
   let plaza: PlazaPlan | null = null;
   let parking: ParkingPlan | null = null;
+  const archetypeCounts: Partial<Record<DecoArchetype, number>> = {};
 
   for (const block of blocks) {
     const interior = inset(block.rect, SIDEWALK_W);
@@ -475,7 +496,7 @@ export function buildCityPlan(input: CityPlanInput): CityPlan {
         edgeFurniture(block, true);
         break;
       case "buildings":
-        planLots(block, interior, random, fps, sbRect, deco, scatterTrees);
+        planLots(block, interior, random, fps, sbRect, deco, archetypeCounts, scatterTrees);
         edgeFurniture(block, true);
         break;
     }
@@ -524,6 +545,17 @@ export function buildCityPlan(input: CityPlanInput): CityPlan {
 /* Manzanas decorativas                                                 */
 /* ------------------------------------------------------------------ */
 
+/** Reparto de una manzana en solares. */
+type LotLayout = "pair" | "quad" | "row" | "single";
+
+/** Arquetipos que favorece cada reparto (fila estrecha → adosados, solar único → grandes). */
+const LAYOUT_FAVOR: Readonly<Record<LotLayout, readonly DecoArchetype[]>> = {
+  pair: ["apartments", "office", "artdeco"],
+  quad: ["shop", "cafe", "house", "townhouse"],
+  row: ["townhouse", "shop", "cafe", "house"],
+  single: ["warehouse", "hotel", "office", "artdeco", "garage", "cinema", "gas"],
+};
+
 function planLots(
   block: CityBlock,
   interior: Rect2,
@@ -531,13 +563,23 @@ function planLots(
   fps: readonly Rect2[],
   sbRect: Rect2,
   deco: DecoBuilding[],
+  counts: Partial<Record<DecoArchetype, number>>,
   scatterTrees: (area: Rect2, count: number, avoid: readonly Rect2[], weights: readonly [TreeSpecies, number][]) => void,
 ): void {
   const longX = width(interior) >= depth(interior);
   const along = longX ? width(interior) : depth(interior);
   const across = longX ? depth(interior) : width(interior);
-  const n = Math.max(1, Math.round(along / LOT_TARGET));
-  const m = across > 6.2 ? 2 : 1;
+  const distOf = (r: Rect2): number => (fps.length > 0 ? nearestFootprint(fps, r) : rectDistance(r, sbRect) + 4);
+  // Cerca, solares pequeños y variados; lejos, pares y solares únicos (torres del horizonte).
+  const dBlock = distOf(interior);
+  const roll = random();
+  let layout: LotLayout;
+  if (dBlock > 34) layout = roll < 0.55 ? "pair" : roll < 0.85 ? "single" : "quad";
+  else if (dBlock > 20) layout = roll < 0.3 ? "pair" : roll < 0.6 ? "quad" : roll < 0.75 ? "row" : "single";
+  else layout = roll < 0.2 ? "pair" : roll < 0.55 ? "quad" : roll < 0.8 ? "row" : "single";
+  const splitAcross = across > 4.8;
+  const n = layout === "single" ? 1 : layout === "row" ? 3 : Math.max(1, Math.round(along / LOT_TARGET));
+  const m = (layout === "quad" || layout === "row") && splitAcross ? 2 : 1;
   for (let a = 0; a < n; a++) {
     for (let c = 0; c < m; c++) {
       const a0 = (along * a) / n;
@@ -547,19 +589,49 @@ function planLots(
       const lot = longX
         ? rect(interior.minX + a0, interior.minX + a1, interior.minZ + c0, interior.minZ + c1)
         : rect(interior.minX + c0, interior.minX + c1, interior.minZ + a0, interior.minZ + a1);
-      if (random() < 0.1) {
-        scatterTrees(inset(lot, 0.3), 2, [], [["round", 3], ["conifer", 2], ["poplar", 2]]);
+      const front = facingSide(lot, interior);
+      const seed = Math.floor(random() * 1e6) + block.index * 7919;
+      if (random() < 0.08) {
+        // Solar sin edificio: obra (vallas, conos, materiales) o arbolado.
+        const site = inset(lot, 0.18);
+        if (dBlock < 30 && (counts.construction ?? 0) < 3 && random() < 0.6) {
+          counts.construction = (counts.construction ?? 0) + 1;
+          deco.push({ rect: site, lot, height: 0.55, seed, archetype: "construction", front, roofExtra: 0 });
+        } else {
+          scatterTrees(inset(lot, 0.3), 2, [], [["round", 3], ["conifer", 2], ["poplar", 2]]);
+        }
         continue;
       }
-      const pad = (): number => 0.18 + random() * 0.32;
-      const body = rect(lot.minX + pad(), lot.maxX - pad(), lot.minZ + pad(), lot.maxZ - pad());
-      const d = fps.length > 0 ? nearestFootprint(fps, body) : rectDistance(body, sbRect) + 4;
-      const r = random();
-      // Más altos cuanto más lejos: el horizonte se llena de torres que la niebla difumina.
-      const desired = d < 12 ? 1.2 + r * 1.4 : d < 22 ? 1.8 + r * 2.4 : d < 34 ? 2.6 + r * 4.4 : 3.5 + r * 6.5;
-      const height = Math.min(desired, maxPropHeight(d));
-      if (height < 0.9) continue;
-      deco.push({ rect: body, height, seed: Math.floor(random() * 1e6) + block.index * 7919 });
+      const pad = (): number => 0.18 + random() * 0.28;
+      const body0 = rect(lot.minX + pad(), lot.maxX - pad(), lot.minZ + pad(), lot.maxZ - pad());
+      const d = distOf(body0);
+      const cap = maxPropHeight(d);
+      const archetype = chooseArchetype({
+        w: width(body0),
+        d: depth(body0),
+        cap,
+        distance: d,
+        counts,
+        favor: LAYOUT_FAVOR[layout],
+        roll: random(),
+      });
+      const hRoll = random();
+      if (!archetype) {
+        if (cap >= 0.9) scatterTrees(inset(lot, 0.3), 2, [], [["round", 3], ["conifer", 2]]);
+        continue;
+      }
+      // Cuerpo según el arquetipo: el café deja sitio a la terraza; la casa, al jardín.
+      let body = body0;
+      const frontDepth = front === "+x" || front === "-x" ? width(body0) : depth(body0);
+      if (archetype === "cafe") body = shrinkSide(body0, front, Math.min(0.7, frontDepth * 0.28));
+      else if (archetype === "house") body = inset(lot, Math.min(0.75, Math.min(width(lot), depth(lot)) * 0.2));
+      else if (archetype === "gas") body = inset(lot, 0.16);
+      // El tope se recalcula con el cuerpo definitivo (la gasolinera se acerca un poco al bordillo).
+      const dBody = distOf(body);
+      const capBody = maxPropHeight(dBody);
+      const height = archetypeHeight(archetype, capBody, dBody, hRoll);
+      counts[archetype] = (counts[archetype] ?? 0) + 1;
+      deco.push({ rect: body, lot, height, seed, archetype, front, roofExtra: Math.max(0, Math.min(0.9, capBody - height)) });
     }
   }
 }
@@ -634,7 +706,8 @@ function planPark(
   }
 
   // Árboles en el césped, fuera de paseos, fuente y parque infantil.
-  const avoid: Rect2[] = [...paths.map((p) => inset(p, -0.25)), fountainZone];
+  // La fuente queda despejada: ninguna copa la tapa desde la cámara.
+  const avoid: Rect2[] = [...paths.map((p) => inset(p, -0.25)), inset(fountainZone, -0.9)];
   if (playground) avoid.push(inset(playground, -0.35));
   const area = width(lawn) * depth(lawn);
   scatterTrees(inset(lawn, 0.35), Math.round(area / 5.5), avoid, [["round", 5], ["conifer", 2], ["poplar", 2], ["palm", 3]]);

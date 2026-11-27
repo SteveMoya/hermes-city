@@ -1,21 +1,19 @@
-// Elementos estáticos de la ciudad: edificios de fondo (una geometría fusionada con ventanas
-// que se encienden de noche), árboles de cuatro especies, farolas y balizas con halo y charco de
-// luz (sin PointLights), bancos, papeleras, fuente, parque infantil, estatua y quiosco.
-// Todo instanciado o fusionado; los edificios de fondo y los árboles proyectan sombra (estáticos:
-// el mapa de sombras solo se rehace cuando se mueve el sol).
+// Elementos estáticos de la ciudad: edificios de fondo por arquetipo (decor/buildings.ts),
+// árboles de cuatro especies, farolas y balizas con halo y charco de luz (sin PointLights),
+// bancos, papeleras, fuente (decor/fountain.ts), parque infantil, estatua y quiosco.
+// Todo instanciado o fusionado en pocas mallas: los detalles estáticos van a constructores de
+// geometría fusionada con colores de vértice (un draw call por material). Los edificios de fondo
+// y los árboles proyectan sombra (estáticos: el mapa de sombras solo se rehace con el sol).
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { seededRandom } from "../sprite-catalog";
+import { buildDecoBuildings } from "./decor/buildings";
+import { buildFountain } from "./decor/fountain";
+import { MergeBuilder } from "./decor/merge";
+import type { DecorPlan } from "./decor/placement";
+import { buildStreetDecor } from "./decor/street";
 import { EnvKit, finishInstances, setInstance, setInstanceColor, varyColor } from "./kit";
-import { BOLLARD_H, LAMP_H, type CityPlan, type DecoBuilding, type TreeSpecies } from "./streets";
-import { WINDOW_CELLS, createPoolTexture, createWindowTextures } from "./textures";
-
-/** Fachadas apagadas y poco saturadas: nunca compiten con los edificios servidores. */
-const DECO_COLORS = ["#454B59", "#4B5260", "#514D57", "#48514F", "#544F4A", "#434957", "#4E5462", "#55515C"];
-const ROOF_COLORS = ["#2A2F39", "#30353F", "#35333B"];
-/** Paso horizontal y vertical de las ventanas de fondo (unidades de mundo). */
-const WIN_U = 0.78;
-const WIN_V = 0.82;
+import { BOLLARD_H, LAMP_H, type CityPlan, type TreeSpecies } from "./streets";
+import { createPoolTexture } from "./textures";
 
 const CANOPY_COLORS: Readonly<Record<TreeSpecies, readonly string[]>> = {
   round: ["#3E8E4F", "#4C9A52", "#367F46", "#5AA45A"],
@@ -36,18 +34,34 @@ export interface PropsHandle {
   rest(): void;
 }
 
-export function buildProps(kit: EnvKit, plan: CityPlan, unitBox: THREE.BoxGeometry): PropsHandle {
-  const windows = buildDecoBuildings(kit, plan.deco, unitBox);
+export function buildProps(kit: EnvKit, plan: CityPlan, unitBox: THREE.BoxGeometry, decor: DecorPlan | null = null): PropsHandle {
+  // Geometría fusionada compartida: cuerpos y detalles de los edificios de fondo (gradación
+  // nocturna suave), mobiliario estático (gradación del entorno) y rótulos/bombillas ("glow").
+  const buildingSolid = new MergeBuilder();
+  const statics = new MergeBuilder();
+  const glow = new MergeBuilder();
+  const buildings = buildDecoBuildings(kit, plan.deco, buildingSolid, glow);
+  if (decor) buildStreetDecor(statics, glow, decor);
   buildTrees(kit, plan);
   const lights = buildLamps(kit, plan, unitBox);
   buildFurniture(kit, plan, unitBox);
-  const fountain = buildFountain(kit, plan);
+  const fountain = buildFountain(kit, plan, statics);
   buildPlayground(kit, plan, unitBox);
   buildPlaza(kit, plan, unitBox);
+  if (!buildingSolid.isEmpty) {
+    kit.mesh(kit.geometry(buildingSolid.build()), kit.lambert("#FFFFFF", { vertexColors: true }, "soft"), { castShadow: true, name: "deco-solid" });
+  }
+  if (!statics.isEmpty) {
+    kit.mesh(kit.geometry(statics.build()), kit.lambert("#FFFFFF", { vertexColors: true }), { castShadow: true, name: "decor-static" });
+  }
+  if (!glow.isEmpty) {
+    const glowMat = kit.material(new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }), "glow");
+    kit.mesh(kit.geometry(glow.build()), glowMat, { receiveShadow: false, name: "decor-glow" });
+  }
 
   return {
     setNight(night: number) {
-      windows.emissiveIntensity = 0.62 * night;
+      buildings.setNight(night);
       lights.head.emissiveIntensity = 1.7 * night;
       lights.bollardTop.emissiveIntensity = 1.4 * night;
       lights.halo.opacity = 0.2 * night;
@@ -55,136 +69,15 @@ export function buildProps(kit: EnvKit, plan: CityPlan, unitBox: THREE.BoxGeomet
       lights.bollardPool.opacity = 0.26 * night;
       const visible = night > 0.01;
       for (const m of lights.glowMeshes) m.visible = visible;
-      if (fountain) fountain.water.emissiveIntensity = 0.15 + 0.45 * night;
+      fountain?.setNight(night);
     },
     update(elapsed: number) {
-      if (!fountain) return;
-      const s = 1 + Math.sin(elapsed * 3.1) * 0.12;
-      fountain.jet.scale.set(1 / Math.sqrt(s), s, 1 / Math.sqrt(s));
+      fountain?.update(elapsed);
     },
     rest() {
-      if (fountain) fountain.jet.scale.set(1, 1, 1);
+      fountain?.rest();
     },
   };
-}
-
-/* ------------------------------------------------------------------ */
-/* Edificios de fondo                                                   */
-/* ------------------------------------------------------------------ */
-
-interface GeoArrays {
-  pos: number[];
-  nor: number[];
-  uv: number[];
-  col: number[];
-  idx: number[];
-}
-
-function quad(g: GeoArrays, a: readonly number[], b: readonly number[], c: readonly number[], d: readonly number[], n: readonly number[], uvs: readonly number[], color: THREE.Color, shadeBottom: number): void {
-  const base = g.pos.length / 3;
-  const verts = [a, b, c, d];
-  verts.forEach((v, i) => {
-    g.pos.push(v[0] ?? 0, v[1] ?? 0, v[2] ?? 0);
-    g.nor.push(n[0] ?? 0, n[1] ?? 0, n[2] ?? 0);
-    g.uv.push(uvs[i * 2] ?? 0, uvs[i * 2 + 1] ?? 0);
-    // Oscurece la base de la fachada: falsa oclusión ambiental contra el suelo.
-    const k = i < 2 ? shadeBottom : 1;
-    g.col.push(color.r * k, color.g * k, color.b * k);
-  });
-  g.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
-}
-
-/** Caja sin base: 4 fachadas con ventanas (UV en unidades de mundo) + azotea aparte. */
-function addBox(walls: GeoArrays, roofs: GeoArrays, x0: number, x1: number, z0: number, z1: number, y0: number, y1: number, facade: THREE.Color, roof: THREE.Color, uOff: number, vOff: number): void {
-  const U = (s: number): number => (s / WIN_U + uOff) / WINDOW_CELLS;
-  const V = (y: number): number => (y / WIN_V + vOff) / WINDOW_CELLS;
-  // Cada cara: de BL a BR (vista desde fuera), normal = (−dz, dx) del recorrido.
-  const faces: [number, number, number, number][] = [
-    [x0, z1, x1, z1],
-    [x1, z1, x1, z0],
-    [x1, z0, x0, z0],
-    [x0, z0, x0, z1],
-  ];
-  let s0 = 0;
-  for (const [ax, az, bx, bz] of faces) {
-    const len = Math.hypot(bx - ax, bz - az);
-    const nx = -(bz - az) / len;
-    const nz = (bx - ax) / len;
-    const shade = y0 > 0.01 ? 1 : 0.72;
-    quad(
-      walls,
-      [ax, y0, az],
-      [bx, y0, bz],
-      [bx, y1, bz],
-      [ax, y1, az],
-      [nx, 0, nz],
-      [U(s0), V(y0), U(s0 + len), V(y0), U(s0 + len), V(y1), U(s0), V(y1)],
-      facade,
-      shade,
-    );
-    s0 += len;
-  }
-  quad(roofs, [x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], [0, 1, 0], [0, 0, 1, 0, 1, 1, 0, 1], roof, 1);
-}
-
-function toGeometry(g: GeoArrays, withUv: boolean): THREE.BufferGeometry {
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(g.pos, 3));
-  geo.setAttribute("normal", new THREE.Float32BufferAttribute(g.nor, 3));
-  if (withUv) geo.setAttribute("uv", new THREE.Float32BufferAttribute(g.uv, 2));
-  geo.setAttribute("color", new THREE.Float32BufferAttribute(g.col, 3));
-  geo.setIndex(g.idx);
-  geo.computeBoundingSphere();
-  geo.computeBoundingBox();
-  return geo;
-}
-
-function buildDecoBuildings(kit: EnvKit, deco: readonly DecoBuilding[], unitBox: THREE.BoxGeometry): THREE.MeshLambertMaterial {
-  const walls: GeoArrays = { pos: [], nor: [], uv: [], col: [], idx: [] };
-  const roofs: GeoArrays = { pos: [], nor: [], uv: [], col: [], idx: [] };
-  const facade = new THREE.Color();
-  const roof = new THREE.Color();
-  const units: { x: number; y: number; z: number; w: number; h: number; d: number }[] = [];
-  for (const b of deco) {
-    const random = seededRandom(b.seed);
-    facade.setHex(varyColor(DECO_COLORS[Math.floor(random() * DECO_COLORS.length)] ?? "#4A5163", 0.04, random()));
-    roof.set(ROOF_COLORS[Math.floor(random() * ROOF_COLORS.length)] ?? "#2E333E");
-    const uOff = Math.floor(random() * WINDOW_CELLS);
-    const vOff = Math.floor(random() * WINDOW_CELLS);
-    const { minX, maxX, minZ, maxZ } = b.rect;
-    // Los altos a veces escalonados: cuerpo + torre retranqueada (misma altura total).
-    if (b.height > 3.5 && random() < 0.4 && maxX - minX > 1.6 && maxZ - minZ > 1.6) {
-      const split = b.height * (0.55 + random() * 0.2);
-      addBox(walls, roofs, minX, maxX, minZ, maxZ, 0, split, facade, roof, uOff, vOff);
-      const inX = (maxX - minX) * 0.2;
-      const inZ = (maxZ - minZ) * 0.2;
-      addBox(walls, roofs, minX + inX, maxX - inX, minZ + inZ, maxZ - inZ, split, b.height, facade, roof, uOff + 3, vOff);
-    } else {
-      addBox(walls, roofs, minX, maxX, minZ, maxZ, 0, b.height, facade, roof, uOff, vOff);
-    }
-    // Equipos en la azotea (climatización, depósitos).
-    const nUnits = Math.floor(random() * 3);
-    for (let k = 0; k < nUnits; k++) {
-      const w = 0.25 + random() * 0.35;
-      const d = 0.25 + random() * 0.3;
-      const h = 0.15 + random() * 0.25;
-      const cx = minX + w / 2 + 0.15 + random() * Math.max(0, maxX - minX - w - 0.3);
-      const cz = minZ + d / 2 + 0.15 + random() * Math.max(0, maxZ - minZ - d - 0.3);
-      // Solo sobre cuerpos simples: en los escalonados quedaría flotando.
-      if (b.height <= 3.5) units.push({ x: cx, y: b.height + h / 2, z: cz, w, h, d });
-    }
-  }
-  const { map, emissiveMap } = createWindowTextures();
-  kit.texture(map);
-  kit.texture(emissiveMap);
-  const wallMaterial = kit.lambert("#FFFFFF", { map, emissiveMap, emissive: "#FFFFFF", emissiveIntensity: 0, vertexColors: true });
-  const roofMaterial = kit.lambert("#FFFFFF", { vertexColors: true });
-  kit.mesh(kit.geometry(toGeometry(walls, true)), wallMaterial, { castShadow: true, name: "deco-walls" });
-  kit.mesh(kit.geometry(toGeometry(roofs, false)), roofMaterial, { castShadow: true, name: "deco-roofs" });
-  const unitMesh = kit.instanced(unitBox, kit.lambert("#7C8494"), units.length, { name: "deco-rooftop" });
-  units.forEach((u, i) => setInstance(unitMesh, i, u.x, u.y, u.z, 0, u.w, u.h, u.d));
-  finishInstances(unitMesh, units.length);
-  return wallMaterial;
 }
 
 /* ------------------------------------------------------------------ */
@@ -310,7 +203,18 @@ function buildLamps(kit: EnvKit, plan: CityPlan, unitBox: THREE.BoxGeometry): La
   const pools = kit.instanced(flat, pool, n, { receiveShadow: false, name: "lamp-pools" });
   const bPools = kit.instanced(flat, bollardPool, nb, { receiveShadow: false, name: "bollard-pools" });
 
+  // Variedad: en el parque y la plaza, farol clásico sobre el poste (sin brazo).
+  const classicAreas = plan.blocks.filter((b) => b.kind === "park" || b.kind === "plaza").map((b) => b.rect);
   plan.lamps.forEach((l, i) => {
+    if (classicAreas.some((r) => l.x > r.minX && l.x < r.maxX && l.z > r.minZ && l.z < r.maxZ)) {
+      setInstance(poles, i, l.x, 0, l.z, 0, 0.06, LAMP_H - 0.12, 0.06);
+      // El brazo hace de capitel y la cabeza de farol (más alto que ancho).
+      setInstance(arms, i, l.x, LAMP_H - 0.13, l.z, l.rotation, 0.1, 0.03, 0.1);
+      setInstance(heads, i, l.x, LAMP_H - 0.02, l.z, l.rotation + Math.PI / 4, 0.13, 0.2, 0.13);
+      setInstance(halos, i, l.x, LAMP_H - 0.02, l.z, 0, 0.5, 0.42, 0.5);
+      setInstance(pools, i, l.x, 0.02, l.z, 0, 2.1, 1, 2.1);
+      return;
+    }
     const c = Math.cos(l.rotation);
     const s = -Math.sin(l.rotation);
     const reach = 0.36;
@@ -375,25 +279,6 @@ function buildFurniture(kit: EnvKit, plan: CityPlan, unitBox: THREE.BoxGeometry)
 /* Parque: fuente y parque infantil                                     */
 /* ------------------------------------------------------------------ */
 
-function buildFountain(kit: EnvKit, plan: CityPlan): { water: THREE.MeshLambertMaterial; jet: THREE.Mesh } | null {
-  if (!plan.park) return null;
-  const f = plan.park.fountain;
-  const stone = kit.lambert("#B9B2A5");
-  const basin = kit.mesh(kit.geometry(new THREE.CylinderGeometry(f.radius, f.radius + 0.05, 0.26, 24)), stone, { name: "fountain-basin" });
-  basin.position.set(f.x, 0.13, f.z);
-  const water = kit.lambert("#3B82C4", { emissive: "#60A5FA", emissiveIntensity: 0.15 });
-  const pool = kit.mesh(kit.geometry(new THREE.CylinderGeometry(f.radius - 0.09, f.radius - 0.09, 0.02, 24)), water, { name: "fountain-water" });
-  pool.position.set(f.x, 0.25, f.z);
-  const pillar = kit.mesh(kit.geometry(new THREE.CylinderGeometry(0.1, 0.14, 0.55, 10)), stone, { name: "fountain-pillar" });
-  pillar.position.set(f.x, 0.5, f.z);
-  const bowl = kit.mesh(kit.geometry(new THREE.CylinderGeometry(0.38, 0.22, 0.1, 16)), stone, { name: "fountain-bowl" });
-  bowl.position.set(f.x, 0.78, f.z);
-  const jetMat = kit.material(new THREE.MeshBasicMaterial({ color: "#D6ECFF", transparent: true, opacity: 0.65, depthWrite: false }));
-  const jet = kit.mesh(kit.geometry(new THREE.ConeGeometry(0.1, 0.4, 8).translate(0, 0.2, 0)), jetMat, { receiveShadow: false, name: "fountain-jet" });
-  jet.position.set(f.x, 0.82, f.z);
-  return { water, jet };
-}
-
 /** Caja con giro sobre y y una inclinación sobre su eje x local (rampa del tobogán). */
 function tiltedBox(mesh: THREE.InstancedMesh, i: number, x: number, y: number, z: number, rotY: number, tilt: number, w: number, h: number, d: number): void {
   const m = new THREE.Matrix4().makeRotationY(rotY).multiply(new THREE.Matrix4().makeRotationX(tilt)).scale(new THREE.Vector3(w, h, d));
@@ -430,6 +315,26 @@ function buildPlayground(kit: EnvKit, plan: CityPlan, unitBox: THREE.BoxGeometry
   for (const ox of [-0.12, 0.12]) parts.push({ x: tx + ox, y: 0.3, z: tz, w: 0.04, h: 0.6, d: 0.04, color: "#16A34A" });
   parts.push({ x: tx, y: 0.6, z: tz, w: 0.32, h: 0.04, d: 0.3, color: "#16A34A" });
   parts.push({ x: tx, y: 0.34, z: tz + 0.42, w: 0.22, h: 0.03, d: 0.75, color: "#EF4444", tilt: 0.75 });
+  // Balancines de muelle entre el arenero y el columpio.
+  const rx = pg.minX + w * 0.42;
+  for (const [side, color] of [[-1, "#F59E0B"], [1, "#22C55E"]] as const) {
+    const rz = cz + side * d * 0.3;
+    parts.push({ x: rx, y: 0.09, z: rz, w: 0.03, h: 0.14, d: 0.03, color: "#475569" });
+    parts.push({ x: rx, y: 0.19, z: rz, w: 0.16, h: 0.08, d: 0.07, color });
+    parts.push({ x: rx + 0.06, y: 0.25, z: rz, w: 0.05, h: 0.07, d: 0.06, color });
+  }
+  // Balancín de tabla y tiovivo junto al tobogán.
+  if (d > 1.3) {
+    const kz = cz + d * 0.3;
+    parts.push({ x: tx - 0.05, y: 0.08, z: kz, w: 0.06, h: 0.1, d: 0.06, color: "#475569" });
+    parts.push({ x: tx - 0.05, y: 0.16, z: kz, w: 0.08, h: 0.03, d: 0.7, color: "#3B82F6", tilt: 0.18 });
+    const mx = pg.minX + w * 0.62;
+    const mz = cz - d * 0.3;
+    parts.push({ x: mx, y: 0.07, z: mz, w: 0.36, h: 0.035, d: 0.36, color: "#FACC15" });
+    parts.push({ x: mx, y: 0.12, z: mz, w: 0.03, h: 0.12, d: 0.03, color: "#EF4444" });
+    parts.push({ x: mx, y: 0.18, z: mz, w: 0.3, h: 0.02, d: 0.02, color: "#EF4444" });
+    parts.push({ x: mx, y: 0.18, z: mz, w: 0.02, h: 0.02, d: 0.3, color: "#EF4444" });
+  }
 
   const mesh = kit.instanced(unitBox, kit.lambert("#FFFFFF"), parts.length, { castShadow: true, name: "playground" });
   parts.forEach((p, i) => {
@@ -464,10 +369,18 @@ function buildPlaza(kit: EnvKit, plan: CityPlan, unitBox: THREE.BoxGeometry): vo
     const kz = (k.minZ + k.maxZ) / 2;
     const kw = k.maxX - k.minX;
     const kd = k.maxZ - k.minZ;
-    parts.push({ x: kx, y: 0.36, z: kz, w: kw, h: 0.72, d: kd, color: "#E7E1D6" });
+    // Quiosco de prensa: cuerpo verde, tejadillo volado, mostrador y revistas de colores.
+    parts.push({ x: kx, y: 0.36, z: kz, w: kw, h: 0.72, d: kd, color: "#2E6B4F" });
     parts.push({ x: kx, y: 0.76, z: kz, w: kw + 0.2, h: 0.06, d: kd + 0.2, color: "#DC2626" });
+    parts.push({ x: kx, y: 0.81, z: kz, w: kw * 0.6, h: 0.05, d: kd * 0.6, color: "#B91C1C" });
     parts.push({ x: kx + kw / 2 + 0.03, y: 0.45, z: kz, w: 0.06, h: 0.08, d: kd * 0.8, color: "#7C5A3A" });
     parts.push({ x: kx + kw / 2 + 0.01, y: 0.62, z: kz, w: 0.02, h: 0.2, d: kd * 0.7, color: "#FDE68A" });
+    const mags = ["#F59E0B", "#3B82F6", "#EF4444", "#22C55E", "#A855F7", "#F4F1EA"];
+    for (let row = 0; row < 2; row++) {
+      for (let j = 0; j < 5; j++) {
+        parts.push({ x: kx + (j - 2) * (kw / 5.5), y: 0.2 + row * 0.13, z: kz + kd / 2 + 0.015, w: kw / 7, h: 0.1, d: 0.02, color: mags[(j + row * 2) % mags.length] ?? "#F59E0B" });
+      }
+    }
   }
   const mesh = kit.instanced(unitBox, kit.lambert("#FFFFFF"), parts.length, { castShadow: true, name: "plaza-props" });
   parts.forEach((p, i) => {
