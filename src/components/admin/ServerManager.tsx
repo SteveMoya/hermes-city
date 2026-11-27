@@ -8,10 +8,11 @@ import { CONNECTOR_STATUS_INFO, ConfirmDialog, StatusChip, errorText, labelClass
 import EditServer from "./EditServer";
 import InstallStep from "./InstallStep";
 import Wizard from "./Wizard";
+import ServerAdminView from "./views/ServerAdminView";
 import { ErrorLine, inputClass, useAction } from "./parts";
 import { deleteConfirmMatches } from "./model";
 
-export type ManagerView = { kind: "list" } | { kind: "wizard" } | { kind: "edit"; buildingId: string } | { kind: "install"; buildingId: string } | { kind: "audit" };
+export type ManagerView = { kind: "list" } | { kind: "wizard" } | { kind: "edit"; buildingId: string } | { kind: "install"; buildingId: string } | { kind: "audit" } | { kind: "admin"; buildingId: string };
 
 export interface ServerManagerProps {
   world: World;
@@ -140,16 +141,16 @@ export default function ServerManager({ world, sourceKind, initialView = { kind:
   const find = (id: string): Building | undefined => world.buildings.find((b) => b.id === id);
   // Si el servidor abierto desaparece (p. ej. se borró), se vuelve a la lista.
   useEffect(() => {
-    if ((view.kind === "edit" || view.kind === "install") && !find(view.buildingId) && world.buildings.length >= 0) {
+    if ((view.kind === "edit" || view.kind === "install" || view.kind === "admin") && !find(view.buildingId) && world.buildings.length >= 0) {
       // En "install" el edificio recién creado puede tardar en llegar por WebSocket: no se sale.
-      if (view.kind === "edit") setView({ kind: "list" });
+      if (view.kind === "edit" || view.kind === "admin") setView({ kind: "list" });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- depende solo del mundo y la vista
   }, [world, view]);
 
   const title =
-    view.kind === "wizard" ? "Nuevo servidor" : view.kind === "edit" ? "Editar servidor" : view.kind === "install" ? "Instalar connector" : view.kind === "audit" ? "Auditoría" : "Servidores";
-  const editing = view.kind === "edit" || view.kind === "install" ? find(view.buildingId) : undefined;
+    view.kind === "wizard" ? "Nuevo servidor" : view.kind === "edit" ? "Editar servidor" : view.kind === "install" ? "Instalar connector" : view.kind === "audit" ? "Auditoría" : view.kind === "admin" ? "Administrar" : "Servidores";
+  const editing = view.kind === "edit" || view.kind === "install" || view.kind === "admin" ? find(view.buildingId) : undefined;
 
   return (
     <div className="fixed inset-0 z-40 flex items-end justify-center bg-night/70 p-0 min-[861px]:items-center min-[861px]:p-4" data-testid="server-manager-backdrop">
@@ -161,7 +162,7 @@ export default function ServerManager({ world, sourceKind, initialView = { kind:
         tabIndex={-1}
         data-testid="server-manager"
         onKeyDown={onKeyDown}
-        className="flex max-h-[92dvh] w-full max-w-3xl flex-col border border-line bg-panel text-ink shadow-[0_12px_40px_rgba(0,0,0,0.55)]"
+        className={`flex max-h-[92dvh] w-full ${view.kind === "admin" ? "max-w-4xl" : "max-w-3xl"} flex-col border border-line bg-panel text-ink shadow-[0_12px_40px_rgba(0,0,0,0.55)]`}
       >
         <header className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-3">
           <div className="min-w-0">
@@ -226,6 +227,9 @@ export default function ServerManager({ world, sourceKind, initialView = { kind:
                           )}
                         </p>
                         <div className="mt-2 flex flex-wrap gap-1.5">
+                          <button type="button" data-testid="server-admin" className={smallButton} onClick={() => setView({ kind: "admin", buildingId: building.id })} disabled={!isApi}>
+                            Administrar
+                          </button>
                           <button type="button" data-testid="server-edit" className={smallButton} onClick={() => setView({ kind: "edit", buildingId: building.id })} disabled={!isApi}>
                             Editar
                           </button>
@@ -269,6 +273,8 @@ export default function ServerManager({ world, sourceKind, initialView = { kind:
           )}
 
           {view.kind === "audit" && <AuditView world={world} />}
+
+          {view.kind === "admin" && editing && <ServerAdminView key={editing.id} building={editing} />}
         </div>
       </div>
 

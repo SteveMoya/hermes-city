@@ -74,6 +74,9 @@ const AUDIT_KINDS: readonly AuditEntry["kind"][] = [
   "auth.logout",
   "auth.lockout",
   "building.delete",
+  "action.request",
+  "action.result",
+  "settings.update",
 ];
 
 export function parseAuditEntry(value: unknown): AuditEntry | null {
@@ -155,7 +158,7 @@ export function describeHttpError(status: number, serverMessage: string | null =
 /* Petición base                                                        */
 /* ------------------------------------------------------------------ */
 
-type Method = "GET" | "POST" | "PATCH" | "DELETE";
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 type UnauthorizedHandler = () => void;
 let unauthorizedHandler: UnauthorizedHandler | null = null;

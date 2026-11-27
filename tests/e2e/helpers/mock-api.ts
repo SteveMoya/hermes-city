@@ -1,6 +1,7 @@
 // API y WebSockets simulados para las pruebas E2E de la Fase 4: no hace falta Worker.
 // Guarda todo lo que el navegador pide (rutas y cuerpos) para comprobar qué toca cada rol.
 import type { Page, Route, WebSocketRoute } from "@playwright/test";
+import type { ActionRecord, AppNotification, ServerAdminBundle, ServerSettings } from "../../../src/lib/admin-protocol";
 
 const AT = "2026-11-26T12:00:00.000Z";
 
@@ -31,6 +32,81 @@ export interface MockApi {
   /** Respuestas forzadas del login (p. ej. 429), consumidas en orden. */
   loginOverrides: Array<{ status: number; retryAfter?: string }>;
   pushToAdminSockets: (message: unknown) => void;
+  /** Fase 5: estado simulado de administración por servidor y notificaciones. */
+  admin: MockAdmin;
+}
+
+export interface MockAdmin {
+  /** Por id de edificio; los no sembrados usan `defaultBundle`. */
+  bundles: Map<string, ServerAdminBundle>;
+  notifications: AppNotification[];
+  /** Acciones aceptadas (para comprobar qué se pidió y con qué `confirm`). */
+  actionRequests: Array<{ buildingId: string; body: unknown }>;
+  settingsSaved: Array<{ buildingId: string; settings: ServerSettings }>;
+  /** Cuántas consultas devuelven «running» antes de pasar a «ok». */
+  runningPolls: number;
+}
+
+const ago = (ms: number): string => new Date(Date.now() - ms).toISOString();
+
+export function defaultBundle(buildingId: string, over: Partial<ServerAdminBundle> = {}): ServerAdminBundle {
+  return {
+    buildingId,
+    capabilities: { allowActions: true, packageManager: "apt", clamav: true },
+    settings: { autoUpdate: false, autoUpdateHour: 4 },
+    updates: {
+      manager: "apt",
+      pending: [
+        { name: "openssl", from: "3.0.11", to: "3.0.13" },
+        { name: "curl", from: "8.5.0", to: "8.6.0" },
+        { name: "tzdata", from: null, to: "2026b" },
+      ],
+      count: 3,
+      securityCount: 2,
+      rebootRequired: true,
+      measuredAt: ago(2 * 60_000),
+    },
+    security: {
+      engine: "clamav",
+      available: true,
+      lastScan: {
+        startedAt: ago(3 * 3600_000 + 120_000),
+        finishedAt: ago(3 * 3600_000),
+        scannedFiles: 48213,
+        infected: [{ path: "/var/tmp/sample/eicar.com", signature: "Eicar-Test-Signature" }],
+        paths: ["/var/www", "/var/tmp"],
+      },
+      measuredAt: ago(3 * 3600_000),
+    },
+    processes: {
+      processes: [
+        { pid: 812, name: "node", user: "app", cpuPercent: 42.5, memBytes: 310 * 1024 * 1024, cmd: "node /srv/app/server.js --port 3000" },
+        { pid: 301, name: "postgres", user: "postgres", cpuPercent: 7.2, memBytes: 520 * 1024 * 1024, cmd: "postgres: main: writer process" },
+        { pid: 95, name: "nginx", user: "www-data", cpuPercent: 0.4, memBytes: 24 * 1024 * 1024, cmd: "nginx: worker process" },
+        { pid: 1204, name: "sshd", user: "root", cpuPercent: null, memBytes: 8 * 1024 * 1024, cmd: "sshd: usuario@pts/0" },
+      ],
+      measuredAt: ago(20_000),
+    },
+    actions: [
+      { id: "act-0", buildingId, action: "updates.check", args: null, status: "ok", requestedAt: ago(2 * 60_000), finishedAt: ago(110_000), summary: "3 paquetes pendientes (2 de seguridad)" },
+    ],
+    ...over,
+  };
+}
+
+export function makeNotification(index: number, over: Partial<AppNotification> = {}): AppNotification {
+  return {
+    id: `n-${index}`,
+    buildingId: "srv-1",
+    buildingName: "server-1",
+    kind: "updates.available",
+    severity: "info",
+    title: "Actualizaciones disponibles",
+    body: "3 paquetes pendientes (2 de seguridad)",
+    createdAt: ago(index * 5 * 60_000),
+    readAt: null,
+    ...over,
+  };
 }
 
 export function makeBuilding(index: number, overrides: Partial<MockBuilding> = {}): MockBuilding {
@@ -119,11 +195,42 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
     sockets: [],
     credentials: { username: "steve", password: "pw-ok" },
     loginOverrides: [],
+    admin: { bundles: new Map(), notifications: [], actionRequests: [], settingsSaved: [], runningPolls: 1 },
     pushToAdminSockets: (message) => {
       for (const s of api.sockets) if (s.path === "/ws/world") s.ws.send(JSON.stringify(message));
     },
   };
+  const admin: MockAdmin = { bundles: new Map(), notifications: [], actionRequests: [], settingsSaved: [], runningPolls: 1 };
+  api.admin = admin;
   let counter = 100;
+  const pollsLeft = new Map<string, number>();
+  const bundleOf = (id: string): ServerAdminBundle => {
+    let bundle = admin.bundles.get(id);
+    if (!bundle) {
+      bundle = defaultBundle(id);
+      admin.bundles.set(id, bundle);
+    }
+    return bundle;
+  };
+  const finish = (bundle: ServerAdminBundle, record: ActionRecord): void => {
+    record.status = "ok";
+    record.finishedAt = new Date().toISOString();
+    const at = record.finishedAt;
+    if (record.action === "updates.check" && bundle.updates) {
+      bundle.updates = { ...bundle.updates, measuredAt: at };
+      record.summary = `${bundle.updates.count} paquetes pendientes`;
+    } else if (record.action === "updates.apply" && bundle.updates) {
+      bundle.updates = { ...bundle.updates, pending: [], count: 0, securityCount: 0, measuredAt: at };
+      record.summary = "Actualizaciones aplicadas";
+    } else if (record.action === "av.scan" && bundle.security) {
+      bundle.security = { ...bundle.security, measuredAt: at };
+      record.summary = "Escaneo terminado";
+    } else if (record.action === "proc.list" && bundle.processes) {
+      bundle.processes = { ...bundle.processes, measuredAt: at };
+      record.summary = "Procesos listados";
+    } else if (record.action === "reboot") record.summary = "Reinicio programado";
+    else if (record.action === "proc.signal") record.summary = `Señal ${record.args?.signal ?? "TERM"} enviada al PID ${record.args?.pid ?? 0}`;
+  };
 
   await page.route("**/api/**", async (route) => {
     const request = route.request();
@@ -182,6 +289,64 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
     if (del && method === "DELETE") {
       api.buildings = api.buildings.filter((b) => b.id !== decodeURIComponent(del[1] ?? ""));
       return route.fulfill({ status: 204 });
+    }
+    // --- Fase 5: administración por servidor y notificaciones ---
+    const adminGet = /^\/api\/buildings\/([^/]+)\/admin$/.exec(path);
+    if (adminGet && method === "GET") {
+      const id = decodeURIComponent(adminGet[1] ?? "");
+      if (!api.buildings.some((b) => b.id === id)) return json(route, 404, { error: "No encontrado" });
+      return json(route, 200, bundleOf(id));
+    }
+    const actPost = /^\/api\/buildings\/([^/]+)\/actions$/.exec(path);
+    if (actPost && method === "POST") {
+      const id = decodeURIComponent(actPost[1] ?? "");
+      const building = api.buildings.find((b) => b.id === id);
+      const input = body as { action?: ActionRecord["action"]; args?: ActionRecord["args"]; confirm?: string } | null;
+      admin.actionRequests.push({ buildingId: id, body });
+      if (!building || !input?.action) return json(route, 422, { error: "Argumentos no válidos" });
+      const bundle = bundleOf(id);
+      if (!bundle.capabilities.allowActions || building.connector?.status !== "online") return json(route, 409, { error: "Connector sin conexión o sin acciones" });
+      if (bundle.actions.some((a) => a.status === "pending" || a.status === "running")) return json(route, 429, { error: "Hay una acción en curso" });
+      if (["updates.apply", "reboot", "proc.signal"].includes(input.action) && input.confirm !== building.name) {
+        return json(route, 422, { error: "El nombre escrito no coincide con el del servidor" });
+      }
+      const record: ActionRecord = { id: `act-${++counter}`, buildingId: id, action: input.action, args: input.args ?? null, status: "pending", requestedAt: new Date().toISOString(), finishedAt: null, summary: null };
+      bundle.actions.unshift(record);
+      pollsLeft.set(record.id, admin.runningPolls);
+      return json(route, 202, { action: record });
+    }
+    const actGet = /^\/api\/buildings\/([^/]+)\/actions\/([^/]+)$/.exec(path);
+    if (actGet && method === "GET") {
+      const bundle = bundleOf(decodeURIComponent(actGet[1] ?? ""));
+      const record = bundle.actions.find((a) => a.id === decodeURIComponent(actGet[2] ?? ""));
+      if (!record) return json(route, 404, { error: "No encontrado" });
+      const left = pollsLeft.get(record.id) ?? 0;
+      if (record.status === "pending" || record.status === "running") {
+        if (left > 0) {
+          record.status = "running";
+          pollsLeft.set(record.id, left - 1);
+        } else finish(bundle, record);
+      }
+      return json(route, 200, record);
+    }
+    const settingsPut = /^\/api\/buildings\/([^/]+)\/settings$/.exec(path);
+    if (settingsPut && method === "PUT") {
+      const id = decodeURIComponent(settingsPut[1] ?? "");
+      const settings = body as ServerSettings;
+      bundleOf(id).settings = settings;
+      admin.settingsSaved.push({ buildingId: id, settings });
+      return json(route, 200, settings);
+    }
+    if (path === "/api/notifications" && method === "GET") {
+      const onlyUnread = url.searchParams.get("unread") === "1";
+      const list = admin.notifications.filter((n) => !onlyUnread || n.readAt === null);
+      return json(route, 200, { notifications: list, unreadCount: admin.notifications.filter((n) => n.readAt === null).length });
+    }
+    if (path === "/api/notifications/read" && method === "POST") {
+      const input = body as { ids?: string[]; all?: boolean } | null;
+      const at = new Date().toISOString();
+      for (const n of admin.notifications) if (n.readAt === null && (input?.all || input?.ids?.includes(n.id))) n.readAt = at;
+      return json(route, 200, { notifications: admin.notifications, unreadCount: admin.notifications.filter((n) => n.readAt === null).length });
     }
     if (path === "/api/connectors/token" && method === "POST") {
       return json(route, 201, { token: "tok_E2E_123", expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(), installCommand: "unused" });

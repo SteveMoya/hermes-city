@@ -407,6 +407,7 @@ export default function CityView({ source, role, auth = null, demo = false, onRe
         onOpenServers={() => setManager({ kind: "list" })}
         onOpenConnectors={() => setManager({ kind: "list" })}
         onOpenAudit={() => setManager({ kind: "audit" })}
+        onOpenServerAdmin={(buildingId) => setManager({ kind: "admin", buildingId })}
         onLogout={() => onLogout?.()}
       />
       {/* Contenedor del canvas: la escena inserta aquí su <canvas> y el chip del piso. */}

@@ -2,6 +2,7 @@
 // Auditoría, usuario y Cerrar sesión, más el aviso de caducidad de la sesión a 5 min.
 import { useEffect, useState } from "react";
 import DayNightSelect from "../DayNightSelect";
+import NotificationBell from "../NotificationBell";
 import type { DayNightChoice } from "../../lib/day-night-pref";
 import { sessionExpiry } from "./model";
 
@@ -15,13 +16,15 @@ export interface AdminBarProps {
   onOpenServers: () => void;
   onOpenConnectors: () => void;
   onOpenAudit: () => void;
+  /** Abre la vista de administración de un servidor (desde una notificación). */
+  onOpenServerAdmin: (buildingId: string) => void;
   onLogout: () => void;
 }
 
 const barButton =
   "inline-flex h-8 shrink-0 items-center border border-line bg-panel px-1.5 text-[10px] uppercase tracking-[0.04em] min-[480px]:px-2.5 min-[480px]:text-[11px] min-[480px]:tracking-[0.12em] text-ink hover:border-accent hover:text-accent motion-safe:transition-colors";
 
-export default function AdminBar({ username, expiresAt, demo, dayNight, onDayNight, onOpenServers, onOpenConnectors, onOpenAudit, onLogout }: AdminBarProps) {
+export default function AdminBar({ username, expiresAt, demo, dayNight, onDayNight, onOpenServers, onOpenConnectors, onOpenAudit, onOpenServerAdmin, onLogout }: AdminBarProps) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!expiresAt) return;
@@ -53,12 +56,15 @@ export default function AdminBar({ username, expiresAt, demo, dayNight, onDayNig
           </span>
         )}
         <DayNightSelect value={dayNight} onChange={onDayNight} />
+        {/* Sin API (modo demo) no hay notificaciones que pedir. */}
+        {!demo && <NotificationBell onOpenServer={onOpenServerAdmin} />}
         <span data-testid="admin-user" className="hidden max-w-32 truncate text-[11px] text-ink-dim min-[480px]:inline">
           {demo ? "demo" : username}
         </span>
         {!demo && (
           <button type="button" data-testid="admin-logout" className={barButton} onClick={onLogout}>
-            Cerrar sesión
+            <span aria-hidden="true" className="min-[480px]:hidden">Salir</span>
+            <span className="sr-only min-[480px]:not-sr-only">Cerrar sesión</span>
           </button>
         )}
       </span>

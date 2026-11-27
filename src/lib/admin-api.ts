@@ -1,0 +1,282 @@
+// Cliente tipado de los endpoints de administración de la Fase 5 (contrato: admin-protocol.ts).
+// Reutiliza `requestJson` de api-client (cabecera X-AC-Client, cookie, 401 → onUnauthorized) y valida
+// las respuestas: llegan como unknown y nada se inventa si la forma no cuadra.
+import {
+  ACTION_STATUSES,
+  NOTIFICATION_KINDS,
+  SERVER_ACTIONS,
+  type ActionArgs,
+  type ActionRecord,
+  type AppNotification,
+  type NotificationList,
+  type NotificationSeverity,
+  type ProcessesState,
+  type ScanResult,
+  type SecurityState,
+  type ServerAction,
+  type ServerAdminBundle,
+  type ServerSettings,
+  type UpdatesState,
+} from "./admin-protocol";
+import { ApiError, requestJson, type ApiOptions } from "./api-client";
+
+const UNEXPECTED = "Respuesta inesperada del servidor";
+const enc = encodeURIComponent;
+type JsonRecord = Record<string, unknown>;
+type Method = Parameters<typeof requestJson>[0];
+
+/* ------------------------------------------------------------------ */
+/* Validación                                                           */
+/* ------------------------------------------------------------------ */
+
+function isRecord(v: unknown): v is JsonRecord {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+const isString = (v: unknown): v is string => typeof v === "string";
+const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const isIso = (v: unknown): v is string => isString(v) && !Number.isNaN(Date.parse(v));
+const strOrNull = (v: unknown): string | null | undefined => (v === null ? null : isString(v) ? v : undefined);
+
+function parseCapabilities(v: unknown): ServerAdminBundle["capabilities"] | null {
+  if (!isRecord(v)) return null;
+  const { allowActions, packageManager, clamav } = v;
+  const pm = packageManager === null ? null : packageManager === "apt" || packageManager === "dnf" || packageManager === "pacman" ? packageManager : undefined;
+  if (typeof allowActions !== "boolean" || pm === undefined || typeof clamav !== "boolean") return null;
+  return { allowActions, packageManager: pm, clamav };
+}
+
+export function parseSettings(v: unknown): ServerSettings | null {
+  if (!isRecord(v)) return null;
+  const { autoUpdate, autoUpdateHour } = v;
+  if (typeof autoUpdate !== "boolean" || !isNumber(autoUpdateHour) || !Number.isInteger(autoUpdateHour) || autoUpdateHour < 0 || autoUpdateHour > 23) return null;
+  return { autoUpdate, autoUpdateHour };
+}
+
+function parseUpdates(v: unknown): UpdatesState | null {
+  if (!isRecord(v)) return null;
+  const { manager, pending, count, securityCount, rebootRequired, measuredAt } = v;
+  if ((manager !== "apt" && manager !== "dnf" && manager !== "pacman") || !Array.isArray(pending)) return null;
+  if (!isNumber(count) || !(securityCount === null || isNumber(securityCount)) || typeof rebootRequired !== "boolean" || !isIso(measuredAt)) return null;
+  const list: UpdatesState["pending"] = [];
+  for (const raw of pending) {
+    if (!isRecord(raw) || !isString(raw["name"]) || !isString(raw["to"])) continue;
+    const from = strOrNull(raw["from"]);
+    if (from === undefined) continue;
+    list.push({ name: raw["name"], from, to: raw["to"] });
+  }
+  return { manager, pending: list, count, securityCount, rebootRequired, measuredAt };
+}
+
+function parseSecurity(v: unknown): SecurityState | null {
+  if (!isRecord(v)) return null;
+  const { engine, available, lastScan, measuredAt } = v;
+  if (engine !== "clamav" || typeof available !== "boolean" || !isIso(measuredAt)) return null;
+  if (lastScan === null) return { engine, available, lastScan: null, measuredAt };
+  if (!isRecord(lastScan)) return null;
+  const { startedAt, finishedAt, scannedFiles, infected, paths } = lastScan;
+  if (!isIso(startedAt) || !isIso(finishedAt) || !isNumber(scannedFiles) || !Array.isArray(infected) || !Array.isArray(paths)) return null;
+  const found: ScanResult["infected"] = [];
+  for (const raw of infected) {
+    if (isRecord(raw) && isString(raw["path"]) && isString(raw["signature"])) found.push({ path: raw["path"], signature: raw["signature"] });
+  }
+  return { engine, available, lastScan: { startedAt, finishedAt, scannedFiles, infected: found, paths: paths.filter(isString) }, measuredAt };
+}
+
+function parseProcesses(v: unknown): ProcessesState | null {
+  if (!isRecord(v) || !Array.isArray(v["processes"]) || !isIso(v["measuredAt"])) return null;
+  const processes: ProcessesState["processes"] = [];
+  for (const raw of v["processes"]) {
+    if (!isRecord(raw)) continue;
+    const { pid, name, user, cpuPercent, memBytes, cmd } = raw;
+    if (!isNumber(pid) || !isString(name) || !isString(user) || !(cpuPercent === null || isNumber(cpuPercent)) || !isNumber(memBytes) || !isString(cmd)) continue;
+    processes.push({ pid, name, user, cpuPercent, memBytes, cmd });
+  }
+  return { processes, measuredAt: v["measuredAt"] };
+}
+
+function parseArgs(v: unknown): ActionArgs | null {
+  if (!isRecord(v)) return null;
+  const args: ActionArgs = {};
+  if (isNumber(v["pid"])) args.pid = v["pid"];
+  if (v["signal"] === "TERM" || v["signal"] === "KILL" || v["signal"] === "HUP") args.signal = v["signal"];
+  if (Array.isArray(v["paths"])) args.paths = v["paths"].filter(isString);
+  return args;
+}
+
+export function parseActionRecord(v: unknown): ActionRecord | null {
+  if (!isRecord(v)) return null;
+  const { id, buildingId, action, args, status, requestedAt, finishedAt, summary } = v;
+  const knownAction: ServerAction | undefined = SERVER_ACTIONS.find((a) => a === action);
+  const knownStatus = ACTION_STATUSES.find((s) => s === status);
+  const finished = finishedAt === null ? null : isIso(finishedAt) ? finishedAt : undefined;
+  const sum = strOrNull(summary);
+  if (!isString(id) || !isString(buildingId) || !knownAction || !knownStatus || !isIso(requestedAt) || finished === undefined || sum === undefined) return null;
+  return { id, buildingId, action: knownAction, args: args === null || args === undefined ? null : parseArgs(args), status: knownStatus, requestedAt, finishedAt: finished, summary: sum };
+}
+
+function parseBundle(v: unknown): ServerAdminBundle | null {
+  if (!isRecord(v) || !isString(v["buildingId"]) || !Array.isArray(v["actions"])) return null;
+  const capabilities = parseCapabilities(v["capabilities"]);
+  const settings = parseSettings(v["settings"]);
+  if (!capabilities || !settings) return null;
+  const updates = v["updates"] == null ? null : parseUpdates(v["updates"]);
+  const security = v["security"] == null ? null : parseSecurity(v["security"]);
+  const processes = v["processes"] == null ? null : parseProcesses(v["processes"]);
+  if (updates === null && v["updates"] != null) return null;
+  if (security === null && v["security"] != null) return null;
+  if (processes === null && v["processes"] != null) return null;
+  const actions: ActionRecord[] = [];
+  for (const raw of v["actions"]) {
+    const parsed = parseActionRecord(raw);
+    if (parsed) actions.push(parsed);
+  }
+  return { buildingId: v["buildingId"], capabilities, settings, updates, security, processes, actions };
+}
+
+function parseNotification(v: unknown): AppNotification | null {
+  if (!isRecord(v)) return null;
+  const { id, buildingId, buildingName, kind, severity, title, body, createdAt, readAt } = v;
+  const knownKind = NOTIFICATION_KINDS.find((k) => k === kind);
+  const knownSeverity: NotificationSeverity | undefined = severity === "info" || severity === "warn" || severity === "critical" ? severity : undefined;
+  const read = readAt === null ? null : isIso(readAt) ? readAt : undefined;
+  if (!isString(id) || !isString(buildingId) || !isString(buildingName) || !knownKind || !knownSeverity || !isString(title) || !isString(body) || !isIso(createdAt) || read === undefined) return null;
+  return { id, buildingId, buildingName, kind: knownKind, severity: knownSeverity, title, body, createdAt, readAt: read };
+}
+
+export function parseNotificationList(v: unknown): NotificationList | null {
+  if (!isRecord(v) || !Array.isArray(v["notifications"]) || !isNumber(v["unreadCount"])) return null;
+  const notifications: AppNotification[] = [];
+  for (const raw of v["notifications"]) {
+    const parsed = parseNotification(raw);
+    if (parsed) notifications.push(parsed);
+  }
+  return { notifications, unreadCount: v["unreadCount"] };
+}
+
+/* ------------------------------------------------------------------ */
+/* Errores: mensajes específicos de acciones (409 / 422 / 429)          */
+/* ------------------------------------------------------------------ */
+
+function actionError(error: unknown): unknown {
+  if (!(error instanceof ApiError)) return error;
+  if (error.status === 409) {
+    return new ApiError("El servidor no está conectado o no permite acciones: reinstala el connector con --allow-actions", 409);
+  }
+  if (error.status === 422) {
+    const generic = error.message.startsWith("Solicitud rechazada") || error.message.startsWith("Conflicto");
+    return new ApiError(generic ? "Datos no válidos: revisa los argumentos y el nombre escrito" : error.message, 422);
+  }
+  if (error.status === 429) return new ApiError("Ya hay una acción en curso en este servidor: espera a que termine", 429);
+  return error;
+}
+
+async function call(method: Method, path: string, body: unknown, options: ApiOptions): Promise<unknown> {
+  try {
+    return await requestJson(method, path, body, options);
+  } catch (error) {
+    throw actionError(error);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Endpoints                                                            */
+/* ------------------------------------------------------------------ */
+
+/** GET /api/buildings/:id/admin → capacidades, ajustes, último estado medido y acciones recientes. */
+export async function getServerAdmin(buildingId: string, options: ApiOptions = {}): Promise<ServerAdminBundle> {
+  const parsed = parseBundle(await call("GET", `/api/buildings/${enc(buildingId)}/admin`, undefined, options));
+  if (!parsed) throw new ApiError(UNEXPECTED, 200);
+  return parsed;
+}
+
+export interface ActionRequest {
+  action: ServerAction;
+  args?: ActionArgs;
+  /** Nombre del servidor, en las acciones que exigen confirmación. */
+  confirm?: string;
+}
+
+/** POST /api/buildings/:id/actions → 202 con el registro de la acción. */
+export async function requestAction(buildingId: string, request: ActionRequest, options: ApiOptions = {}): Promise<ActionRecord> {
+  const data = await call("POST", `/api/buildings/${enc(buildingId)}/actions`, request, options);
+  const parsed = parseActionRecord(isRecord(data) && "action" in data && isRecord(data["action"]) ? data["action"] : data);
+  if (!parsed) throw new ApiError(UNEXPECTED, 200);
+  return parsed;
+}
+
+export async function getAction(buildingId: string, actionId: string, options: ApiOptions = {}): Promise<ActionRecord> {
+  const data = await call("GET", `/api/buildings/${enc(buildingId)}/actions/${enc(actionId)}`, undefined, options);
+  const parsed = parseActionRecord(isRecord(data) && isRecord(data["action"]) ? data["action"] : data);
+  if (!parsed) throw new ApiError(UNEXPECTED, 200);
+  return parsed;
+}
+
+/** PUT /api/buildings/:id/settings → ajustes guardados. */
+export async function saveSettings(buildingId: string, settings: ServerSettings, options: ApiOptions = {}): Promise<ServerSettings> {
+  const data = await call("PUT", `/api/buildings/${enc(buildingId)}/settings`, settings, options);
+  const parsed = parseSettings(data);
+  if (!parsed) throw new ApiError(UNEXPECTED, 200);
+  return parsed;
+}
+
+/** GET /api/notifications?unread=1&limit=50. */
+export async function listNotifications(query: { unread?: boolean; limit?: number } = {}, options: ApiOptions = {}): Promise<NotificationList> {
+  const params = new URLSearchParams();
+  if (query.unread) params.set("unread", "1");
+  if (query.limit !== undefined) params.set("limit", String(Math.max(1, Math.min(200, Math.round(query.limit)))));
+  const qs = params.toString();
+  const parsed = parseNotificationList(await call("GET", `/api/notifications${qs ? `?${qs}` : ""}`, undefined, options));
+  if (!parsed) throw new ApiError(UNEXPECTED, 200);
+  return parsed;
+}
+
+/** POST /api/notifications/read {ids?, all?} → lista actualizada. */
+export async function markNotificationsRead(target: { ids?: string[]; all?: boolean }, options: ApiOptions = {}): Promise<NotificationList> {
+  const parsed = parseNotificationList(await call("POST", "/api/notifications/read", target, options));
+  if (!parsed) throw new ApiError(UNEXPECTED, 200);
+  return parsed;
+}
+
+/* ------------------------------------------------------------------ */
+/* Sondeo de acciones                                                   */
+/* ------------------------------------------------------------------ */
+
+const FINAL: readonly ActionRecord["status"][] = ["ok", "failed", "timeout", "rejected"];
+const POLL_BASE_MS = 1000;
+const POLL_CAP_MS = 10_000;
+
+/** Espera entre sondeos: 1 s, ×1,5 por intento, tope 10 s. */
+export function backoffDelay(attempt: number): number {
+  return Math.min(POLL_CAP_MS, Math.round(POLL_BASE_MS * 1.5 ** Math.max(0, attempt)));
+}
+
+export interface PollOptions extends ApiOptions {
+  sleep?: (ms: number) => Promise<void>;
+  onUpdate?: (record: ActionRecord) => void;
+  /** Tope de sondeos por seguridad (el Worker marca `timeout` por su cuenta). */
+  maxPolls?: number;
+}
+
+function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const id = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => {
+      clearTimeout(id);
+      resolve();
+    });
+  });
+}
+
+/** Consulta la acción con backoff hasta un estado final (ok/failed/timeout/rejected). */
+export async function pollAction(buildingId: string, actionId: string, options: PollOptions = {}): Promise<ActionRecord> {
+  const { sleep, onUpdate, maxPolls = 600, ...api } = options;
+  const wait = sleep ?? ((ms: number) => defaultSleep(ms, api.signal));
+  for (let attempt = 0; attempt < maxPolls; attempt++) {
+    const record = await getAction(buildingId, actionId, api);
+    onUpdate?.(record);
+    if (FINAL.includes(record.status)) return record;
+    await wait(backoffDelay(attempt));
+    if (api.signal?.aborted) throw new DOMException("Sondeo cancelado", "AbortError");
+  }
+  throw new ApiError("La acción sigue sin terminar: revisa el historial más tarde", 0);
+}

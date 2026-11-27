@@ -164,7 +164,11 @@ export interface AuditEntry {
     | "auth.fail"
     | "auth.logout"
     | "auth.lockout"
-    | "building.delete";
+    | "building.delete"
+    // Fase 5: acciones de administración y ajustes por servidor.
+    | "action.request"
+    | "action.result"
+    | "settings.update";
   mode: TerminalMode | null;
   /** Comando o línea enviada (descifrado al servirse; en D1 se guarda cifrado con AES-GCM). */
   detail: string | null;

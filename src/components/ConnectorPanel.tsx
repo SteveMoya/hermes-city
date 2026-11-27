@@ -214,6 +214,9 @@ const AUDIT_KIND_LABELS: Record<AuditEntry["kind"], string> = {
   "auth.logout": "Cierre de sesión",
   "auth.lockout": "IP bloqueada",
   "building.delete": "Servidor eliminado",
+  "action.request": "Acción solicitada",
+  "action.result": "Resultado de acción",
+  "settings.update": "Ajustes actualizados",
 };
 
 const MODE_LABELS: Record<TerminalMode, string> = { readonly: "Solo lectura", pty: "Completa" };
