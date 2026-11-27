@@ -1,0 +1,55 @@
+# Worker de agents.city: sirve la web estática (dist/), la API, /ws/world, /ws/terminal y
+# /ws/connector. Despliegue: `pnpm cf:deploy` (ver docs/DEPLOY.md).
+name = "agents-city"
+main = "src/index.ts"
+compatibility_date = "2026-11-20"
+
+# Web estática generada por `pnpm build` (Astro). La API y los WebSocket pasan antes por el
+# Worker; todo lo demás se sirve como archivo estático.
+[assets]
+directory = "../dist"
+run_worker_first = ["/api/*", "/ws/*"]
+
+# Variables públicas (nada secreto aquí).
+#
+# Fase 4 — acceso. Públicas SIN login (lista blanca exacta): GET /api/health, GET /api/auth/me,
+# POST /api/auth/login, POST /api/auth/logout, GET /api/public/world (proyección sin datos) y
+# WS /ws/public. Todo lo demás exige administrador (cookie de sesión `ac_session`).
+# Secretos del administrador (wrangler secret put …, NUNCA aquí ni en el repo):
+#   ADMIN_USERNAME          usuario
+#   ADMIN_PASSWORD_HASH     recomendado: pnpm worker:hash-password (PBKDF2-SHA256, 100 000 iter.)
+#   ADMIN_PASSWORD          alternativa en claro (≥ 8 caracteres); si hay hash, manda el hash
+#   SESSION_SECRET          ≥ 32 bytes aleatorios en base64 o hex: head -c 32 /dev/urandom | base64
+# Si falta alguno o es débil, el login responde 503 "Administración no configurada" (la vista
+# pública sigue funcionando; nunca hay una puerta abierta). Cloudflare Access pasa a ser OPCIONAL:
+# con ACCESS_TEAM_DOMAIN + ACCESS_AUD un JWT de Access válido también concede acceso de administrador.
+# DEV_AUTH_BYPASS=true (solo worker/.dev.vars) se ignora en cuanto exista cualquier ADMIN_*.
+#
+# Fase 3 — secretos (wrangler secret put …, nunca aquí): AES_KEY (32 bytes en base64, AES-GCM
+# de la auditoría; sin ella la terminal responde 503).
+# Cloudflare Access: el connector no tiene sesión de navegador. Hay que añadir una aplicación
+# de Access con política BYPASS SOLO para estas dos rutas (se autentican con credenciales
+# propias: token de un solo uso y secreto Bearer):
+#   POST /api/connectors/register   ·   GET /ws/connector
+# Todo lo demás (/api/*, /ws/world, /ws/terminal) sigue exigiendo Access.
+[vars]
+WORLD_ID = "demo"
+ACCESS_TEAM_DOMAIN = ""
+ACCESS_AUD = ""
+
+[[d1_databases]]
+binding = "DB"
+database_name = "agents-city"
+# Marcador: crea tu base con `wrangler d1 create agents-city` y exporta su id como D1_DATABASE_ID;
+# scripts/deploy.mjs lo sustituye al desplegar (docs/DEPLOY.md). En local wrangler usa su propia
+# copia en worker/.wrangler: `pnpm worker:migrate` antes de `pnpm worker:dev`.
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[durable_objects.bindings]]
+name = "WORLD_ROOM"
+class_name = "WorldRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["WorldRoom"]
