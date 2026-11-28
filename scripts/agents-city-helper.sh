@@ -58,6 +58,9 @@ ppid_of() {
   while IFS= read -r l; do
     case $l in
       PPid:*)
+        # Sin comillas a propósito: la separación de palabras recorta el tabulador de /proc y el globbing
+        # está desactivado (set -f al inicio).
+        # shellcheck disable=SC2086
         set -- ${l#PPid:}
         echo "$1"
         return 0
