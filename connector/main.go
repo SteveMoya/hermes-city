@@ -13,6 +13,7 @@ package main
 // (actualizar, reiniciar, escanear, señalar procesos) se rechaza con action.result «rejected».
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -32,7 +33,7 @@ import (
 )
 
 // version se puede fijar al compilar: -ldflags "-X main.version=…".
-var version = "0.4.0"
+var version = "0.4.1"
 
 const (
 	exitOK      = 0
@@ -76,7 +77,7 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 func usage(w io.Writer) {
 	fmt.Fprint(w, `agents-city-connector — conecta este servidor con agents.city
 
-  register --url https://… --token <token> [--config ruta] [--allow-actions]
+  register --url https://… (--token <token> | --token-stdin) [--config ruta] [--allow-actions]
                                                              registra con un token de un solo uso
   run [--config ruta] [--hermes-home ruta] [--allow-pty] [--allow-actions]
                                                              conecta y envía métricas y agentes
@@ -136,11 +137,15 @@ func osName() string {
 	return runtime.GOOS
 }
 
+// registerStdin es de dónde se lee el token con --token-stdin (las pruebas lo sustituyen).
+var registerStdin io.Reader = os.Stdin
+
 func cmdRegister(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("register", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	baseURL := fs.String("url", "", "URL base de agents.city (https://…)")
 	token := fs.String("token", "", "token de un solo uso generado en la UI")
+	tokenStdin := fs.Bool("token-stdin", false, "lee el token de la entrada estándar (no queda en la lista de procesos)")
 	configFlag := fs.String("config", "", "archivo de configuración (por defecto ~/.config/agents-city/connector.json)")
 	allowRoot := fs.Bool("allow-root", false, "permite ejecutar como root (desaconsejado)")
 	allowActions := fs.Bool("allow-actions", false, "habilita las acciones de administración (se guarda en la configuración)")
@@ -154,6 +159,14 @@ func cmdRegister(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitUsage
+	}
+	if *tokenStdin {
+		if strings.TrimSpace(*token) != "" {
+			fmt.Fprintln(stderr, "usa --token o --token-stdin, no los dos")
+			return exitUsage
+		}
+		line, _ := bufio.NewReader(io.LimitReader(registerStdin, 4096)).ReadString('\n')
+		*token = strings.TrimSpace(line)
 	}
 	if strings.TrimSpace(*token) == "" {
 		fmt.Fprintln(stderr, "falta --token (genéralo en agents.city: Inspector → servidor → connector)")

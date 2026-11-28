@@ -5,6 +5,7 @@ package main
 // 10 s de límite, salida ≤ 64 KB en trozos base64 y después el código de salida.
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -75,10 +76,13 @@ func runCommand(ctx context.Context, command string, timeout time.Duration, emit
 	if home, err := os.UserHomeDir(); err == nil {
 		cmd.Dir = home
 	}
-	out := &cappedWriter{limit: execMaxOutput, emit: emit, onLimit: cancel}
+	// La salida sale de esta máquina: se redacta por líneas completas antes de emitirla.
+	redactor := &lineRedactor{emit: emit}
+	out := &cappedWriter{limit: execMaxOutput, emit: redactor.write, onLimit: cancel}
 	cmd.Stdout = out
 	cmd.Stderr = out
 	err := cmd.Run()
+	redactor.flush()
 	switch {
 	case out.truncated:
 		return ExecResult{Reason: "salida truncada a 64 KB"}
@@ -231,4 +235,42 @@ func (m *ExecManager) CancelAll() {
 			cancel()
 		}
 	}
+}
+
+// lineRedactor agrupa la salida en líneas completas y redacta credenciales (flags tipo --password=…
+// y secretos con formato conocido) antes de emitirla; una credencial partida entre dos trozos no se
+// reconocería. Una línea sin salto que supere maxRedactLine se emite tal cual redactada (acotado).
+type lineRedactor struct {
+	emit func([]byte)
+	buf  []byte
+}
+
+const maxRedactLine = 8 * 1024
+
+func (r *lineRedactor) write(p []byte) {
+	r.buf = append(r.buf, p...)
+	for {
+		i := bytes.IndexByte(r.buf, '\n')
+		if i < 0 {
+			break
+		}
+		r.emitRedacted(r.buf[:i+1])
+		r.buf = r.buf[i+1:]
+	}
+	if len(r.buf) >= maxRedactLine {
+		r.emitRedacted(r.buf)
+		r.buf = nil
+	}
+}
+
+func (r *lineRedactor) flush() {
+	if len(r.buf) > 0 {
+		r.emitRedacted(r.buf)
+		r.buf = nil
+	}
+}
+
+func (r *lineRedactor) emitRedacted(line []byte) {
+	text := secretFlagPattern.ReplaceAllString(string(line), "${1}"+redactedMark)
+	r.emit([]byte(redactSecrets(text)))
 }

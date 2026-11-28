@@ -121,3 +121,23 @@ func TestCappedWriterChunks(t *testing.T) {
 		t.Fatalf("total=%d truncated=%v limited=%v", total, w.truncated, limited)
 	}
 }
+
+// La salida de un comando sale de la máquina: las credenciales conocidas se redactan antes de enviarla.
+func TestRunCommandRedactsSecrets(t *testing.T) {
+	var out collector
+	secret := "sk-abcdefghijklmnopqrstuvwxyz123456"
+	cmd := "printf 'clave " + secret + " y --password=hunter2 fin\\nsin salto sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ654321'"
+	res := runCommand(context.Background(), cmd, 5*time.Second, out.emit)
+	got := out.String()
+	if res.Code == nil || *res.Code != 0 {
+		t.Fatalf("el comando debía terminar bien: %+v", res)
+	}
+	for _, leaked := range []string{secret, "hunter2", "ABCDEFGHIJKLMNOPQRSTUVWXYZ654321"} {
+		if strings.Contains(got, leaked) {
+			t.Fatalf("la salida filtra %q: %q", leaked, got)
+		}
+	}
+	if !strings.Contains(got, "fin\n") || strings.Count(got, redactedMark) < 3 {
+		t.Fatalf("salida inesperada: %q", got)
+	}
+}

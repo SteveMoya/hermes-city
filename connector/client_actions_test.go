@@ -165,7 +165,7 @@ func TestSettingsMessageStartsSchedulerState(t *testing.T) {
 }
 
 func TestVersionAndHelpMentionActions(t *testing.T) {
-	if version != "0.4.0" {
+	if version != "0.4.1" {
 		t.Fatalf("version = %s", version)
 	}
 	var b strings.Builder

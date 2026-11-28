@@ -109,10 +109,11 @@ describe("public/install.sh", () => {
     expect(r.calls).toContain("https://github.com/SteveMoya/hermes-city/releases/download/v1.2.3/agents-city-connector-linux-amd64");
     expect(r.calls).toContain("useradd");
     expect(r.calls).toContain("systemctl enable --now agents-city-connector.service");
-    // register: el token solo viaja como argumento de register.
+    // register: el token entra por stdin (--token-stdin), nunca por argv (visible en `ps`).
     const register = r.calls.split("\n").filter((l) => l.startsWith("runuser"));
     expect(register).toHaveLength(1);
-    expect(register[0]).toContain("register --url https://vps-demo.example --token");
+    expect(register[0]).toContain("register --url https://vps-demo.example --token-stdin");
+    expect(register[0]).not.toContain(SECRET);
     expect(register[0]).toContain("--config /var/lib/agents-city/connector.json".replace("/var", join(root, "var")));
     expect(statSync(join(root, "usr/local/bin/agents-city-connector")).mode & 0o777).toBe(0o755);
   });
@@ -164,7 +165,10 @@ describe("public/install.sh", () => {
     expect(statSync(sudoersPath).mode & 0o777).toBe(0o440);
     const sudoers = readFileSync(sudoersPath, "utf8");
     const rules = sudoers.split("\n").filter((l) => l.trim() && !l.startsWith("#"));
-    expect(rules.some((l) => /^agentscity\s+ALL=\(root\)\s+NOPASSWD:\s+\S*agents-city-helper\s*\*?$/.test(l))).toBe(true);
+    // Subcomandos explícitos: ninguna regla da al servicio el helper con argumentos arbitrarios.
+    const rule = rules.find((l) => /^agentscity\s+ALL=\(root\)\s+NOPASSWD:/.test(l)) ?? "";
+    const grants = rule.replace(/^.*NOPASSWD:\s*/, "").split(",").map((g) => g.trim());
+    expect(grants.map((g) => g.replace(/^\S*agents-city-helper\s*/, ""))).toEqual(["updates-apply", "reboot", "kill *"]);
     expect(sudoers).not.toMatch(/ALL=\(ALL\)|NOPASSWD:\s*ALL/);
     expect(r.calls).toContain("visudo -cf");
     const unit = readFileSync(join(root, "etc/systemd/system/agents-city-connector.service"), "utf8");

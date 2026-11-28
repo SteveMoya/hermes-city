@@ -302,3 +302,59 @@ func TestMain(m *testing.M) {
 	_ = os.Unsetenv("HERMES_HOME")
 	os.Exit(m.Run())
 }
+
+// El token de registro puede leerse de stdin (--token-stdin) para que no aparezca en `ps`.
+func TestRegisterTokenFromStdin(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Token string `json:"token"`
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body.Token != "tok-stdin" {
+			http.Error(w, `{"error":"token"}`, http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"connectorId":"c-1","secret":"s3cret","buildingId":"b"}`))
+	}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "connector.json")
+	registerStdin = strings.NewReader("tok-stdin\n")
+	defer func() { registerStdin = os.Stdin }()
+	var stdout, stderr bytes.Buffer
+	if code := runCLI([]string{"register", "--url", srv.URL, "--token-stdin", "--config", path}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if cfg, err := loadConfig(path); err != nil || cfg.Secret != "s3cret" {
+		t.Fatalf("config: %+v %v", cfg, err)
+	}
+}
+
+func TestRegisterTokenStdinRejectsEmptyAndBothSources(t *testing.T) {
+	for name, tc := range map[string]struct {
+		in   string
+		args []string
+	}{
+		"stdin vacío":   {"\n", []string{"register", "--url", "https://x.example", "--token-stdin"}},
+		"token y stdin": {"tok\n", []string{"register", "--url", "https://x.example", "--token", "a", "--token-stdin"}},
+	} {
+		registerStdin = strings.NewReader(tc.in)
+		var stdout, stderr bytes.Buffer
+		if code := runCLI(tc.args, &stdout, &stderr); code != exitUsage {
+			t.Fatalf("%s: se esperaba exitUsage, salió %d (%s)", name, code, stderr.String())
+		}
+	}
+	registerStdin = os.Stdin
+}
+
+// Un latido normal no repite el snapshot de Hermes (ya viaja en `agents` al cambiar): solo el primero
+// de la sesión y un resync cada heartbeatHermesResync latidos.
+func TestHeartbeatCarriesHermesOnlyOnResync(t *testing.T) {
+	s := &wsSession{hermesLast: HermesSnapshot{Available: true}}
+	for i := 0; i < 2*heartbeatHermesResync+1; i++ {
+		got := s.heartbeatSnapshot()
+		want := i%heartbeatHermesResync == 0
+		if (got != nil) != want {
+			t.Fatalf("latido %d: snapshot presente=%v, esperado %v", i, got != nil, want)
+		}
+	}
+}

@@ -69,6 +69,10 @@ Opciones: `--version vX.Y.Z` (por defecto la última Release), `--allow-pty` (te
 `--allow-actions` (acciones de administración), `--with-clamav` (instala ClamAV con apt, dnf o pacman),
 `--run-as-current` (sin usuario dedicado).
 
+El token (un solo uso, caduca a los 10 min) sí aparece en la línea de comandos del propio instalador mientras
+corre; el registro interno lo recibe por stdin. Con `--allow-actions`, sudoers solo permite al servicio
+`agents-city-helper updates-apply`, `reboot` y `kill <pid> <señal>`; el helper valida además sus argumentos.
+
 Qué hace: detecta la arquitectura (amd64/arm64), descarga el binario, el helper y `SHA256SUMS` de la
 Release de GitHub y **verifica el checksum antes de instalar nada** (si no coincide, aborta sin tocar el
 sistema), crea el usuario de sistema `agentscity`, registra el connector con el token (solo como argumento

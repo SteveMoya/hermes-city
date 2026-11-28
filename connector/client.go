@@ -25,6 +25,9 @@ var errRevoked = errors.New("connector revocado")
 
 const (
 	heartbeatInterval = 30 * time.Second
+	// El snapshot de Hermes ya viaja en `agents` cada vez que cambia: el latido solo lo repite en el primero
+	// de la sesión y como resincronización cada heartbeatHermesResync latidos (≈5 min), para ahorrar tráfico.
+	heartbeatHermesResync = 10
 	// Ping/pong del WebSocket: detecta un socket "medio abierto" (la conexión TCP sigue pero el
 	// otro lado ya no contesta) para reconectar en vez de quedarse mudo con el servidor offline.
 	pingInterval   = 20 * time.Second
@@ -227,8 +230,7 @@ func (c *connector) heartbeatLoop(s *wsSession, cancel context.CancelFunc) {
 		case <-s.ctx.Done():
 			return
 		case <-ticker.C:
-			snapshot := s.hermesSnapshot()
-			if err := s.send(c.heartbeat(&snapshot)); err != nil {
+			if err := s.send(c.heartbeat(s.heartbeatSnapshot())); err != nil {
 				c.log.Warn("heartbeat fallido", "error", err)
 				cancel()
 				return
@@ -271,6 +273,7 @@ type wsSession struct {
 	mu         sync.Mutex
 	hermesLast HermesSnapshot
 	hermesJSON []byte
+	beats      int
 }
 
 // setHermes guarda la instantánea y devuelve true si cambió respecto a la anterior.
@@ -284,6 +287,19 @@ func (s *wsSession) setHermes(snapshot HermesSnapshot) bool {
 	changed := !bytes.Equal(data, s.hermesJSON)
 	s.hermesLast, s.hermesJSON = snapshot, data
 	return changed
+}
+
+// heartbeatSnapshot devuelve el snapshot a incluir en este latido, o nil si no toca (ver heartbeatHermesResync).
+func (s *wsSession) heartbeatSnapshot() *HermesSnapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := s.beats
+	s.beats++
+	if n%heartbeatHermesResync != 0 {
+		return nil
+	}
+	snapshot := s.hermesLast
+	return &snapshot
 }
 
 func (s *wsSession) hermesSnapshot() HermesSnapshot {
