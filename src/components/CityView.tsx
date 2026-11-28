@@ -410,6 +410,15 @@ export default function CityView({ source, role, auth = null, demo = false, onRe
         onOpenServerAdmin={(buildingId) => setManager({ kind: "admin", buildingId })}
         onLogout={() => onLogout?.()}
       />
+      {world?.storageLimited && (
+        <p
+          role="status"
+          data-testid="storage-limited"
+          className="pointer-events-none absolute inset-x-0 top-11 z-20 border-b border-alert/60 bg-panel/95 px-3 py-1 text-center text-[10px] uppercase tracking-[0.04em] text-alert"
+        >
+          Base de datos en modo limitado: se muestra la última copia local y los cambios no se guardan hasta que se recupere.
+        </p>
+      )}
       {/* Contenedor del canvas: la escena inserta aquí su <canvas> y el chip del piso. */}
       <div
         ref={containerRef}

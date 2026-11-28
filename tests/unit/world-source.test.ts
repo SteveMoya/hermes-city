@@ -295,3 +295,12 @@ describe("fuente demo y utilidades", () => {
     expect(backoffDelay(20, 0.5)).toBe(30000);
   });
 });
+
+describe("parseWorldSnapshot conserva el aviso de modo limitado", () => {
+  it("storageLimited: true se conserva; ausente o con otro valor se descarta", () => {
+    const base = JSON.parse(JSON.stringify({ ...demoWorld, alerts: [] })) as Record<string, unknown>;
+    expect(parseWorldSnapshot(base)).not.toHaveProperty("storageLimited");
+    expect(parseWorldSnapshot({ ...base, storageLimited: true })?.storageLimited).toBe(true);
+    expect(parseWorldSnapshot({ ...base, storageLimited: "sí" })).not.toHaveProperty("storageLimited");
+  });
+});

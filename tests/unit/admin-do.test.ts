@@ -622,6 +622,11 @@ function countD1(r: Rig): { reads: () => number; writes: () => number; statement
 const metricsAt = (at: number, cpu: number) => ({ cpu, ram: 40, disk: 50, load: 0.5, uptimeSec: 86_400 * 3, measuredAt: new Date(at).toISOString() });
 const heartbeat = (at: number, cpu = 12) => ({ type: "heartbeat", metrics: metricsAt(at, cpu), hermes: null });
 
+// Límite de frecuencia del connector (mismos valores que worker/src/world-do.ts).
+const CONNECTOR_CONTROL_LIMIT = 30;
+const CONNECTOR_FLOOD_CLOSE = 90;
+const CONNECTOR_RATE_WINDOW_MS = 10_000;
+
 describe("presupuesto del plan gratuito", () => {
   async function online(): Promise<{ r: Rig; ws: FakeSocket }> {
     const r = await rig();
@@ -725,5 +730,25 @@ describe("presupuesto del plan gratuito", () => {
     const snapshot = await restarted.room.getSnapshot();
     expect(snapshot?.buildings.map((b) => b.id).sort()).toEqual(["dokploy-01", "hermes-local", "workers-edge"]);
     expect(await restarted.room.getPublicWorld()).not.toBeNull();
+  });
+
+  it("un connector que inunda el socket: los mensajes de control se descartan por encima del límite y, si insiste, se le corta", async () => {
+    const { r, ws } = await online();
+    const d1 = countD1(r);
+    for (let i = 0; i < 40; i += 1) await send(r, ws, heartbeat(Date.now(), i % 100));
+    // Dentro de la misma ventana solo se procesan CONNECTOR_CONTROL_LIMIT mensajes de control (el hello cuenta uno).
+    expect((await r.room.getSnapshot())?.buildings.find((b) => b.id === BUILDING)?.metrics?.cpu).toBe(CONNECTOR_CONTROL_LIMIT - 2);
+    expect(ws.closed).toBeNull();
+    for (let i = 0; i < CONNECTOR_FLOOD_CLOSE; i += 1) await send(r, ws, heartbeat(Date.now(), 1));
+    expect(ws.closed?.code).toBe(4008);
+    expect(d1.reads()).toBe(0);
+  });
+
+  it("pasada la ventana el connector vuelve a ser atendido", async () => {
+    const { r, ws } = await online();
+    for (let i = 0; i < 40; i += 1) await send(r, ws, heartbeat(Date.now(), 5));
+    vi.setSystemTime(new Date(Date.now() + CONNECTOR_RATE_WINDOW_MS + 1));
+    await send(r, ws, heartbeat(Date.now(), 88));
+    expect((await r.room.getSnapshot())?.buildings.find((b) => b.id === BUILDING)?.metrics?.cpu).toBe(88);
   });
 });

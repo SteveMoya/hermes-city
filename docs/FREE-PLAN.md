@@ -32,6 +32,18 @@ local del último mundo leído y la vista pública no devuelve 500.
 - Latido del connector: 30 s (se da por caído tras 90 s).
 - Sondeo de notificaciones del administrador: 60 s y solo con la pestaña visible.
 
+## Límite de frecuencia del connector
+
+Cada mensaje de un connector cuesta cuota aunque se descarte pronto. El Durable Object admite como máximo
+30 mensajes de control y 1 500 de datos de terminal por ventana de 10 s y connector; lo que excede se
+descarta sin tocar D1, y a partir de 90 descartes en una ventana se cierra el socket (código 4008). Un
+connector sano manda ~1 latido cada 30 s.
+
+## Modo limitado
+
+Si D1 no responde (p. ej. cupo agotado), el objeto sirve la copia local del mundo y el panel de
+administración muestra el aviso «Base de datos en modo limitado».
+
 ## Guardas
 
 `tests/unit/admin-do.test.ts` («presupuesto del plan gratuito») cuenta las sentencias que llegan a D1:

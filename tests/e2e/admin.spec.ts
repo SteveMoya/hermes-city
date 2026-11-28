@@ -269,3 +269,14 @@ test("móvil 414×896: administración y asistente caben en pantalla", async ({ 
   expect(box && box.width <= 414 && box.height <= 896).toBe(true);
   expect(errors).toEqual([]);
 });
+
+test("modo limitado: el aviso solo aparece si el servidor sirve la copia local", async ({ page }) => {
+  const mock = await openApi(page, { authed: true });
+  await ready(page);
+  await expect(page.getByTestId("admin-bar")).toBeVisible();
+  await expect(page.getByTestId("storage-limited")).toHaveCount(0);
+  mock.storageLimited = true;
+  await page.reload();
+  await ready(page);
+  await expect(page.getByTestId("storage-limited")).toContainText("modo limitado");
+});

@@ -225,7 +225,15 @@ export function parseWorldSnapshot(value: unknown): WorldSnapshot | null {
   }
   const rawAlerts = value["alerts"];
   const alerts = Array.isArray(rawAlerts) ? rawAlerts.filter(isAlert) : [];
-  return { id: value["id"], name: value["name"], ownerId: value["ownerId"], buildings, alerts };
+  return {
+    id: value["id"],
+    name: value["name"],
+    ownerId: value["ownerId"],
+    buildings,
+    alerts,
+    // Solo `true` cuenta: el servidor sirve una copia local porque la base de datos no responde.
+    ...(value["storageLimited"] === true ? { storageLimited: true } : {}),
+  };
 }
 
 /** Mensaje del servidor validado; tipos desconocidos o mal formados → null (se ignoran). */

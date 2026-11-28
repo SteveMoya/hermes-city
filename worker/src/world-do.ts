@@ -105,6 +105,17 @@ export const CONNECTOR_HEARTBEAT_TIMEOUT_MS = 90_000;
  * agente) se guarda en memoria y solo se persiste en D1 como mucho una vez en este intervalo.
  */
 export const PERSIST_REFRESH_MS = 5 * 60_000;
+/**
+ * Límite de frecuencia por connector (ventana fija). Un connector sano manda ~1 latido cada 30 s, los
+ * cambios de agentes y resultados de acciones: muy por debajo. Lo que excede se descarta SIN tocar D1 y,
+ * si insiste, se corta el socket (cada mensaje cuesta cuota del plan gratuito aunque se descarte pronto).
+ */
+export const CONNECTOR_RATE_WINDOW_MS = 10_000;
+export const CONNECTOR_CONTROL_LIMIT = 30;
+/** Datos de terminal (pty.data / exec.output): más holgado porque la salida llega fragmentada. */
+export const CONNECTOR_DATA_LIMIT = 1_500;
+/** Mensajes descartados dentro de una ventana a partir de los cuales se cierra el socket (4008). */
+export const CONNECTOR_FLOOD_CLOSE = 90;
 /** Espera máxima de una lista de procesos pedida al connector. */
 export const PROCESS_LIST_TIMEOUT_MS = 5_000;
 /** Filas de `pending` por batch de D1. */
@@ -206,6 +217,7 @@ export class WorldRoom extends DurableObject<Env> {
   /** ids de acciones efímeras (proc.list): su resultado no toca D1. */
   private readonly ephemeralActions = new Set<string>();
   private readonly capsMemo = new Map<string, ServerCapabilities>();
+  private readonly connectorRate = new Map<string, { start: number; control: number; data: number; dropped: number }>();
   /** D1 no respondió (p. ej. cupo diario agotado): se sirve la copia local del mundo. */
   private storageLimited = false;
 
@@ -949,11 +961,29 @@ export class WorldRoom extends DurableObject<Env> {
     return next;
   }
 
+  /** Ventana fija por connector: false = descartar el mensaje (y cortar el socket si el exceso es grande). */
+  private admitConnectorMessage(ws: WebSocket, connectorId: string, type: string, now: number): boolean {
+    let slot = this.connectorRate.get(connectorId);
+    if (!slot || now - slot.start >= CONNECTOR_RATE_WINDOW_MS) {
+      slot = { start: now, control: 0, data: 0, dropped: 0 };
+      this.connectorRate.set(connectorId, slot);
+    }
+    const isData = type === "pty.data" || type === "exec.output";
+    if (isData ? ++slot.data <= CONNECTOR_DATA_LIMIT : ++slot.control <= CONNECTOR_CONTROL_LIMIT) return true;
+    slot.dropped += 1;
+    if (slot.dropped >= CONNECTOR_FLOOD_CLOSE) {
+      this.connectorRate.delete(connectorId);
+      closeQuietly(ws, 4008, "demasiado tráfico");
+    }
+    return false;
+  }
+
   private async onConnectorMessage(ws: WebSocket, att: ConnectorAttachment, raw: string | ArrayBuffer): Promise<void> {
     if (typeof raw !== "string") return;
     const now = Date.now();
     const message = parseConnectorMessage(raw, now);
     if (!message) return;
+    if (!this.admitConnectorMessage(ws, att.connectorId, message.type, now)) return;
     const world = await this.ensureLoaded();
     const building = world?.buildings.find((b) => b.id === att.buildingId);
     // Un connector que ya no es el vigente (revocado o sustituido) no puede hablar.

@@ -31,6 +31,8 @@ export interface MockApi {
   credentials: { username: string; password: string };
   /** Respuestas forzadas del login (p. ej. 429), consumidas en orden. */
   loginOverrides: Array<{ status: number; retryAfter?: string }>;
+  /** El servidor sirve una copia local porque D1 no responde (aviso de modo limitado). */
+  storageLimited: boolean;
   pushToAdminSockets: (message: unknown) => void;
   /** Fase 5: estado simulado de administración por servidor y notificaciones. */
   admin: MockAdmin;
@@ -195,6 +197,7 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
     sockets: [],
     credentials: { username: "steve", password: "pw-ok" },
     loginOverrides: [],
+    storageLimited: false,
     admin: { bundles: new Map(), notifications: [], actionRequests: [], settingsSaved: [], runningPolls: 1 },
     pushToAdminSockets: (message) => {
       for (const s of api.sockets) if (s.path === "/ws/world") s.ws.send(JSON.stringify(message));
@@ -270,7 +273,7 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
     if (!api.authed) return json(route, 401, { error: "No autorizado" });
 
     if (path === "/api/world") {
-      return json(route, 200, { id: "w", name: "Mi ciudad", ownerId: "o", buildings: api.buildings.map(fullBuilding), alerts: [] });
+      return json(route, 200, { id: "w", name: "Mi ciudad", ownerId: "o", buildings: api.buildings.map(fullBuilding), alerts: [], ...(api.storageLimited ? { storageLimited: true } : {}) });
     }
     if (path === "/api/buildings" && method === "POST") {
       const input = body as { name: string; host?: string; provider?: string; skin?: { style?: string } };
