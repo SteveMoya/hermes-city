@@ -1,7 +1,8 @@
 name: Release
 
 # Al empujar un tag vX.Y.Z se compila el connector (linux amd64/arm64), se calcula SHA256SUMS y se publica
-# una GitHub Release. public/install.sh descarga y VERIFICA estos ficheros.
+# una GitHub Release. SHA256SUMS se firma con la clave de releases (SHA256SUMS.sig). public/install.sh
+# descarga y VERIFICA la firma y los checksums.
 on:
   push:
     tags: ["v*"]
@@ -42,6 +43,19 @@ jobs:
           set -eu
           sha256sum agents-city-connector-linux-amd64 agents-city-connector-linux-arm64 agents-city-helper.sh > SHA256SUMS
           sha256sum -c SHA256SUMS
+      - name: Firmar SHA256SUMS
+        working-directory: dist-release
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -eu
+          [ -n "$RELEASE_SIGNING_KEY" ] || { echo "falta el secreto RELEASE_SIGNING_KEY"; exit 1; }
+          key="$(mktemp)"
+          trap 'rm -f "$key"' EXIT
+          umask 077
+          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key"
+          ssh-keygen -Y sign -q -f "$key" -n agents-city-release SHA256SUMS
+          test -s SHA256SUMS.sig
       - name: Publicar la Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

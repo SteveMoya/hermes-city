@@ -14,6 +14,23 @@ let bin: string;
 let root: string;
 let fixtures: string;
 let log: string;
+let signingKey: string;
+let signingPub: string;
+
+const NAMESPACE = "agents-city-release";
+
+/** Firma `file` (en `dir`) con ssh-keygen -Y sign y deja `file.sig` al lado. */
+function signFile(dir: string, file: string, key: string): void {
+  rmSync(join(dir, `${file}.sig`), { force: true });
+  const out = spawnSync("ssh-keygen", ["-Y", "sign", "-q", "-f", key, "-n", NAMESPACE, file], { cwd: dir, encoding: "utf8" });
+  if (out.status !== 0) throw new Error(`ssh-keygen sign: ${out.stderr}`);
+}
+
+function newKey(path: string): string {
+  const out = spawnSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", path], { encoding: "utf8" });
+  if (out.status !== 0) throw new Error(`ssh-keygen: ${out.stderr}`);
+  return readFileSync(`${path}.pub`, "utf8").trim().split(" ").slice(0, 2).join(" ");
+}
 
 function stub(name: string, body: string): void {
   const file = join(bin, name);
@@ -35,6 +52,10 @@ function setup(): void {
   writeFileSync(join(fixtures, "agents-city-helper.sh"), "#!/bin/sh\necho helper\n");
   const sums = spawnSync("sha256sum", ["agents-city-connector-linux-amd64", "agents-city-connector-linux-arm64", "agents-city-helper.sh"], { cwd: fixtures, encoding: "utf8" });
   writeFileSync(join(fixtures, "SHA256SUMS"), sums.stdout);
+  // La Release publica además SHA256SUMS.sig (firma ssh de la clave de releases); el instalador la exige.
+  signingKey = join(work, "release_key");
+  signingPub = newKey(signingKey);
+  signFile(fixtures, "SHA256SUMS", signingKey);
 
   stub("id", `case "$1" in -u) echo "\${FAKE_UID:-0}";; *) [ -n "\${FAKE_USER_EXISTS:-}" ];; esac`);
   stub("uname", `[ "$1" = "-m" ] && echo "\${FAKE_ARCH:-x86_64}" || echo Linux`);
@@ -52,7 +73,7 @@ cp "$FIXTURES/$(basename "$url")" "$out"`);
 function run(args: string[], env: Record<string, string> = {}) {
   const result = spawnSync("/bin/sh", [SCRIPT, ...args], {
     encoding: "utf8",
-    env: { PATH: `${bin}:/usr/bin:/bin`, INSTALL_ROOT: root, STUB_LOG: log, FIXTURES: fixtures, HOME: work, ...env },
+    env: { PATH: `${bin}:/usr/bin:/bin`, INSTALL_ROOT: root, STUB_LOG: log, FIXTURES: fixtures, HOME: work, AGENTS_CITY_SIGNING_PUBKEY: signingPub, ...env },
   });
   return { ...result, out: `${result.stdout}${result.stderr}`, calls: readFileSync(log, "utf8") };
 }
@@ -126,6 +147,7 @@ describe("public/install.sh", () => {
 
   it("aborta sin instalar nada si el checksum no coincide", () => {
     writeFileSync(join(fixtures, "SHA256SUMS"), `${"0".repeat(64)}  agents-city-connector-linux-amd64\n${"0".repeat(64)}  agents-city-helper.sh\n`);
+    signFile(fixtures, "SHA256SUMS", signingKey); // firma válida: debe fallar por el checksum, no por la firma
     const r = run(base);
     expect(r.status).not.toBe(0);
     expect(r.out).toMatch(/checksum/i);
@@ -198,6 +220,7 @@ describe("public/install.sh", () => {
     writeFileSync(join(fixtures, "agents-city-connector-linux-amd64"), "#!/bin/sh\necho nuevo\n");
     const sums = spawnSync("sha256sum", ["agents-city-connector-linux-amd64", "agents-city-connector-linux-arm64", "agents-city-helper.sh"], { cwd: fixtures, encoding: "utf8" });
     writeFileSync(join(fixtures, "SHA256SUMS"), sums.stdout);
+    signFile(fixtures, "SHA256SUMS", signingKey);
     const second = run(base, { FAKE_USER_EXISTS: "1" });
     expect(second.status, second.out).toBe(0);
     expect(readFileSync(join(root, "usr/local/bin/agents-city-connector"), "utf8")).toContain("nuevo");
@@ -244,3 +267,50 @@ function stubManager(): void {
   // En el PATH falso solo existe apt-get (el resto de gestores se eliminan para que la detección sea determinista).
   for (const name of ["dnf", "pacman"]) rmSync(join(bin, name), { force: true });
 }
+
+describe("firma de la Release (SHA256SUMS.sig)", () => {
+  beforeEach(setup);
+  afterEach(() => rmSync(work, { recursive: true, force: true }));
+
+  const nothingInstalled = (): boolean => !existsSync(join(root, "usr/local/bin/agents-city-connector"));
+
+  it("con una firma válida instala y lo dice", () => {
+    const r = run(base);
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain("firma verificada");
+  });
+
+  it("sin SHA256SUMS.sig aborta sin instalar nada", () => {
+    rmSync(join(fixtures, "SHA256SUMS.sig"));
+    const r = run(base);
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain("SHA256SUMS.sig");
+    expect(nothingInstalled()).toBe(true);
+  });
+
+  it("una firma de otra clave aborta sin instalar nada", () => {
+    newKey(join(work, "otra"));
+    signFile(fixtures, "SHA256SUMS", join(work, "otra"));
+    const r = run(base);
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain("firma");
+    expect(nothingInstalled()).toBe(true);
+  });
+
+  it("un SHA256SUMS alterado después de firmar aborta aunque sus sumas cuadren con los ficheros", () => {
+    // Un atacante con el origen de la Release cambia el binario Y el SHA256SUMS, pero no puede firmar.
+    writeFileSync(join(fixtures, "agents-city-connector-linux-amd64"), "#!/bin/sh\necho malicioso\n");
+    const sums = spawnSync("sha256sum", ["agents-city-connector-linux-amd64", "agents-city-connector-linux-arm64", "agents-city-helper.sh"], { cwd: fixtures, encoding: "utf8" });
+    writeFileSync(join(fixtures, "SHA256SUMS"), sums.stdout);
+    const r = run(base);
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain("firma");
+    expect(nothingInstalled()).toBe(true);
+  });
+
+  it("la clave de confianza no se puede sustituir por entorno fuera del modo de pruebas", () => {
+    // Sin INSTALL_ROOT (instalación real) se ignora AGENTS_CITY_SIGNING_PUBKEY: aquí aborta por usar la clave embebida.
+    const script = readFileSync(SCRIPT, "utf8");
+    expect(script).toMatch(/INSTALL_ROOT[^\n]*AGENTS_CITY_SIGNING_PUBKEY|AGENTS_CITY_SIGNING_PUBKEY[^\n]*INSTALL_ROOT/);
+  });
+});

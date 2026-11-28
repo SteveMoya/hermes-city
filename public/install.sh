@@ -5,13 +5,18 @@
 #     [--allow-pty] [--allow-actions] [--version vX.Y.Z] [--with-clamav] [--run-as-current]
 #   curl -fsSL https://<worker>/install.sh | sudo sh -s -- --uninstall [--purge]
 #
-# Qué hace: descarga el binario (y el helper con --allow-actions) de la Release de GitHub, VERIFICA el
-# SHA256SUMS antes de instalar nada, crea el usuario de sistema «agentscity», registra el connector con el
+# Qué hace: descarga el binario (y el helper con --allow-actions) de la Release de GitHub, VERIFICA la firma
+# de SHA256SUMS y los checksums antes de instalar nada, crea el usuario de sistema «agentscity», registra el connector con el
 # token de un solo uso y lo deja como servicio systemd. El token solo viaja como argumento de `register`:
 # no se imprime ni se guarda en la unidad. Variables de prueba: INSTALL_ROOT (prefijo de todas las rutas).
 set -eu
 
 REPO="SteveMoya/hermes-city"
+# Clave PÚBLICA con la que se firman las Releases (ssh-keygen -Y sign, espacio de nombres agents-city-release).
+# La privada vive solo como secreto del workflow de release. Para las pruebas, AGENTS_CITY_SIGNING_PUBKEY
+# la sustituye ÚNICAMENTE si INSTALL_ROOT está definido (modo de pruebas): una instalación real la ignora.
+SIGNING_PUBKEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGKDKKrjbp4PapiwK/NAlSswcvoBFNUOauloI4yrPPJW"
+if [ -n "${INSTALL_ROOT:-}" ] && [ -n "${AGENTS_CITY_SIGNING_PUBKEY:-}" ]; then SIGNING_PUBKEY="$AGENTS_CITY_SIGNING_PUBKEY"; fi
 SERVICE_USER="agentscity"
 ROOT="${INSTALL_ROOT:-}"
 BIN="$ROOT/usr/local/bin/agents-city-connector"
@@ -117,6 +122,14 @@ TMP="$(mktemp -d)"
 log "descargando $ASSET ($VERSION)"
 curl -fsSL -o "$TMP/$ASSET" "$BASE/$ASSET" || die "no se pudo descargar $ASSET"
 curl -fsSL -o "$TMP/SHA256SUMS" "$BASE/SHA256SUMS" || die "no se pudo descargar SHA256SUMS"
+curl -fsSL -o "$TMP/SHA256SUMS.sig" "$BASE/SHA256SUMS.sig" || die "no se pudo descargar SHA256SUMS.sig (¿Release sin firmar? no se instala nada)"
+# Firma: demuestra que SHA256SUMS lo publicó quien tiene la clave de releases, aunque alguien controlase el
+# origen de la descarga. Si no se puede comprobar, se aborta (nunca se instala sin verificar).
+command -v ssh-keygen >/dev/null 2>&1 || die "falta ssh-keygen (OpenSSH 8.0 o posterior) para verificar la firma de la Release"
+printf 'agents-city-release %s\n' "$SIGNING_PUBKEY" > "$TMP/allowed_signers"
+ssh-keygen -Y verify -f "$TMP/allowed_signers" -I agents-city-release -n agents-city-release -s "$TMP/SHA256SUMS.sig" < "$TMP/SHA256SUMS" >/dev/null 2>&1 \
+  || die "la firma de SHA256SUMS no es válida: no se instala nada"
+log "firma verificada"
 WANTED="$ASSET"
 if [ "$ALLOW_ACTIONS" -eq 1 ]; then
   curl -fsSL -o "$TMP/$HELPER_ASSET" "$BASE/$HELPER_ASSET" || die "no se pudo descargar $HELPER_ASSET"

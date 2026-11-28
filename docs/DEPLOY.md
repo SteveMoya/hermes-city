@@ -69,6 +69,16 @@ Opciones: `--version vX.Y.Z` (por defecto la última Release), `--allow-pty` (te
 `--allow-actions` (acciones de administración), `--with-clamav` (instala ClamAV con apt, dnf o pacman),
 `--run-as-current` (sin usuario dedicado).
 
+**Firma de las Releases.** El instalador exige `SHA256SUMS.sig` (firma `ssh-keygen -Y`, espacio de nombres
+`agents-city-release`) y la verifica con la clave pública embebida en `install.sh`; sin firma válida, o sin
+`ssh-keygen` (OpenSSH 8.0+), no instala nada. La clave privada solo existe como secreto `RELEASE_SIGNING_KEY`
+del repositorio y en una copia de seguridad fuera del repo; el workflow `release.yml` firma al publicar un tag.
+
+**Docker.** El instalador NO añade el usuario del servicio al grupo `docker` (equivaldría a darle root).
+Por eso `docker ps` y `docker stats` de la terminal de solo lectura darán «permission denied» con el usuario
+dedicado. Con `--run-as-current` el servicio corre como tu usuario y usa sus grupos: añade al grupo `docker`
+solo si aceptas esa equivalencia.
+
 El token (un solo uso, caduca a los 10 min) sí aparece en la línea de comandos del propio instalador mientras
 corre; el registro interno lo recibe por stdin. Con `--allow-actions`, sudoers solo permite al servicio
 `agents-city-helper updates-apply`, `reboot` y `kill <pid> <señal>`; el helper valida además sus argumentos.
