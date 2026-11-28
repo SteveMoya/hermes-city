@@ -2,7 +2,7 @@
 # Instalador del connector de Agents City (POSIX sh). Revisa este script antes de ejecutarlo.
 #
 #   curl -fsSL https://<worker>/install.sh | sudo sh -s -- --url https://<worker> --token <token> \
-#     [--allow-pty] [--allow-actions] [--version vX.Y.Z] [--with-clamav] [--run-as-current]
+#     [--allow-pty] [--allow-actions] [--version vX.Y.Z] [--with-clamav] [--run-as-current] [--no-docker-group]
 #   curl -fsSL https://<worker>/install.sh | sudo sh -s -- --uninstall [--purge]
 #
 # Qué hace: descarga el binario (y el helper con --allow-actions) de la Release de GitHub, VERIFICA la firma
@@ -34,6 +34,7 @@ ALLOW_PTY=0
 ALLOW_ACTIONS=0
 WITH_CLAMAV=0
 RUN_AS_CURRENT=0
+DOCKER_GROUP=1
 UNINSTALL=0
 PURGE=0
 TMP=""
@@ -57,9 +58,10 @@ while [ $# -gt 0 ]; do
     --allow-actions) ALLOW_ACTIONS=1; shift ;;
     --with-clamav) WITH_CLAMAV=1; shift ;;
     --run-as-current) RUN_AS_CURRENT=1; shift ;;
+    --no-docker-group) DOCKER_GROUP=0; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --purge) PURGE=1; shift ;;
-    -h|--help) log "uso: ... | sudo sh -s -- --url https://<worker> --token <token> [--allow-pty] [--allow-actions] [--version vX.Y.Z] [--with-clamav] | --uninstall [--purge]"; exit 0 ;;
+    -h|--help) log "uso: ... | sudo sh -s -- --url https://<worker> --token <token> [--allow-pty] [--allow-actions] [--version vX.Y.Z] [--with-clamav] [--run-as-current] [--no-docker-group] | --uninstall [--purge]"; exit 0 ;;
     *) die "opción desconocida: $1" ;;
   esac
 done
@@ -154,6 +156,17 @@ else
     [ -x "$NOLOGIN" ] || NOLOGIN="/bin/false"
     useradd --system --home-dir /var/lib/agents-city --no-create-home --shell "$NOLOGIN" "$SERVICE_USER"
     log "usuario de sistema $SERVICE_USER creado"
+  fi
+  # Grupo docker: permite `docker ps` / `docker stats` en la terminal de solo lectura. OJO: quien pertenece al
+  # grupo docker puede obtener root en la máquina (montando / en un contenedor), así que el servicio queda con
+  # ese poder. Solo si Docker está instalado; --no-docker-group lo evita y retira una pertenencia anterior.
+  if command -v getent >/dev/null 2>&1 && getent group docker >/dev/null 2>&1; then
+    if [ "$DOCKER_GROUP" -eq 1 ]; then
+      usermod -aG docker "$SERVICE_USER"
+      log "AVISO: $SERVICE_USER pertenece al grupo docker (equivale a root en esta máquina); usa --no-docker-group para evitarlo"
+    else
+      gpasswd -d "$SERVICE_USER" docker >/dev/null 2>&1 || true
+    fi
   fi
 fi
 

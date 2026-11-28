@@ -65,6 +65,9 @@ while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; -*) shift;; *) url="
 echo "$url" >> "$STUB_LOG"
 [ -n "\${FAKE_CURL_FAIL:-}" ] && exit 22
 cp "$FIXTURES/$(basename "$url")" "$out"`);
+  // getent group docker: existe solo si FAKE_DOCKER_GROUP está definida (Docker instalado en el servidor).
+  stub("getent", `[ "$1" = group ] && [ "$2" = docker ] && [ -n "\${FAKE_DOCKER_GROUP:-}" ]`);
+  for (const name of ["usermod", "gpasswd"]) stub(name, `echo "${name} $*" >> "$STUB_LOG"\nexit 0`);
   for (const name of ["systemctl", "useradd", "userdel", "groupdel", "chown", "runuser", "visudo", "apt-get", "dnf", "pacman"]) {
     stub(name, `echo "${name} $*" >> "$STUB_LOG"\n[ "${name}" = visudo ] && [ -n "\${FAKE_VISUDO_FAIL:-}" ] && exit 1\nexit 0`);
   }
@@ -312,5 +315,38 @@ describe("firma de la Release (SHA256SUMS.sig)", () => {
     // Sin INSTALL_ROOT (instalación real) se ignora AGENTS_CITY_SIGNING_PUBKEY: aquí aborta por usar la clave embebida.
     const script = readFileSync(SCRIPT, "utf8");
     expect(script).toMatch(/INSTALL_ROOT[^\n]*AGENTS_CITY_SIGNING_PUBKEY|AGENTS_CITY_SIGNING_PUBKEY[^\n]*INSTALL_ROOT/);
+  });
+});
+
+describe("grupo docker del usuario de servicio", () => {
+  beforeEach(setup);
+  afterEach(() => rmSync(work, { recursive: true, force: true }));
+
+  it("con Docker instalado añade al usuario de servicio al grupo docker y avisa de lo que implica", () => {
+    const r = run(base, { FAKE_DOCKER_GROUP: "1" });
+    expect(r.status, r.out).toBe(0);
+    expect(r.calls).toContain("usermod -aG docker agentscity");
+    expect(r.out).toMatch(/docker/i);
+    expect(r.out).toContain("--no-docker-group");
+  });
+
+  it("sin grupo docker (Docker no instalado) no toca grupos", () => {
+    const r = run(base);
+    expect(r.status, r.out).toBe(0);
+    expect(r.calls).not.toContain("usermod");
+    expect(r.calls).not.toContain("gpasswd");
+  });
+
+  it("--no-docker-group no lo añade y retira una pertenencia anterior", () => {
+    const r = run([...base, "--no-docker-group"], { FAKE_DOCKER_GROUP: "1" });
+    expect(r.status, r.out).toBe(0);
+    expect(r.calls).not.toContain("usermod -aG docker");
+    expect(r.calls).toContain("gpasswd -d agentscity docker");
+  });
+
+  it("--run-as-current usa los grupos de ese usuario: no se modifica ninguno", () => {
+    const r = run([...base, "--run-as-current"], { FAKE_DOCKER_GROUP: "1", SUDO_USER: "steve" });
+    expect(r.status, r.out).toBe(0);
+    expect(r.calls).not.toContain("usermod");
   });
 });
