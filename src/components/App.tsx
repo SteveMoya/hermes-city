@@ -7,6 +7,7 @@ import { setUnauthorizedHandler } from "../lib/api-client";
 import { fetchAuthState, logout } from "../lib/auth-client";
 import type { AuthState } from "../lib/protocol";
 import { SESSION_INVALID_MESSAGE } from "../lib/api-client";
+import { PRESETS, presetFromSearch, worldForPreset } from "../data/presets";
 import { createApiSource, createDemoSource, createPublicSource, resolveSourceKind } from "../lib/world-source";
 import CityView from "./CityView";
 import LoginDialog from "./LoginDialog";
@@ -103,8 +104,30 @@ function ApiApp() {
 }
 
 function DemoApp() {
-  const source = useMemo(() => createDemoSource(), []);
-  return <CityView source={source} role="admin" auth={DEMO_AUTH} demo />;
+  const preset = useMemo(() => presetFromSearch(window.location.search), []);
+  const source = useMemo(() => createDemoSource(worldForPreset(preset)), [preset]);
+  return (
+    <>
+      <CityView source={source} role="admin" auth={DEMO_AUTH} demo />
+      <label className="fixed bottom-2 right-2 z-30 border border-line bg-night/90 px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-ink-dim">
+        Ciudad
+        <select
+          value={preset}
+          data-testid="demo-preset"
+          onChange={(event) => {
+            const url = new URL(window.location.href);
+            url.searchParams.set("preset", event.target.value);
+            window.location.assign(url);
+          }}
+          className="ml-2 border border-line bg-night px-1 py-0.5 text-xs normal-case tracking-normal text-ink"
+        >
+          {PRESETS.map((p) => (
+            <option key={p.id} value={p.id}>{p.label}</option>
+          ))}
+        </select>
+      </label>
+    </>
+  );
 }
 
 export default function App() {
