@@ -7,11 +7,12 @@
 // a su puesto lo suelta y el núcleo sigue animando su estado. Sin reservas de memoria por frame:
 // rutas, vectores y hojas de sprites se reutilizan.
 import * as THREE from "three";
-import type { AgentState, FloorKind } from "../../lib/types";
+import type { AgentState, FloorKind, SpriteRef } from "../../lib/types";
 import type { ActorFacing, AgentActor } from "../actors";
 import type { ActivitySpot } from "../interiors/spots";
 import { CABIN_H, type BuildingLayout, type FacingEdge } from "../layout";
-import { PALETTES, createCharacterTexture, hashString, plainLook, seededRandom, type CharacterAction, type CharacterTexture } from "../sprites";
+import { activeLook, spriteKey } from "../sprite-packs";
+import { createCharacterTexture, hashString, seededRandom, type CharacterAction, type CharacterTexture } from "../sprites";
 import { BAR_SPOT_KINDS, SpotBook, activityAction, chatAction, matchPairs, type SocialCandidate } from "./activities";
 import { AgentBrain, LOBBY_LEVEL, type BrainOptions, type Place, type Step, type Whereabouts } from "./behavior";
 import { ElevatorController, type ElevatorListener } from "./elevator";
@@ -86,11 +87,11 @@ const tmpTarget = new THREE.Vector3();
 export class SheetCache {
   private readonly map = new Map<string, CharacterTexture>();
 
-  get(palette: keyof typeof PALETTES, action: CharacterAction): CharacterTexture {
-    const key = `${palette}:${action}`;
+  get(sprite: SpriteRef, action: CharacterAction): CharacterTexture {
+    const key = `${spriteKey(sprite)}:${action}`;
     let entry = this.map.get(key);
     if (!entry) {
-      entry = createCharacterTexture(plainLook(PALETTES[palette]), action);
+      entry = createCharacterTexture(activeLook(sprite), action);
       this.map.set(key, entry);
     }
     return entry;
@@ -824,7 +825,7 @@ export class Mover {
   private useSheet(action: CharacterAction): void {
     if (this.actionKey === action) return;
     this.actionKey = action;
-    this.actor.setAction(this.sheets.get(this.actor.agent.sprite.palette, action));
+    this.actor.setAction(this.sheets.get(this.actor.agent.sprite, action));
   }
 
   private useState(state: AgentState): void {

@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "packs": [
+    { "id": "core", "label": "Núcleo" },
+    {
+      "id": "bots",
+      "label": "Bots",
+      "look": { "hair": "bald", "headwear": "none", "top": "uniform", "bottom": "pants", "glasses": false, "beard": false },
+      "base": { "skin": "#A8B2C1" },
+      "palettes": {
+        "cobalt": { "accent": "#67E8F9" },
+        "ember": { "accent": "#FDBA74" },
+        "moss": { "accent": "#86EFAC" },
+        "violet": { "accent": "#C4B5FD" },
+        "amber": { "accent": "#FDE047" },
+        "rose": { "accent": "#F9A8D4" },
+        "teal": { "accent": "#5EEAD4" },
+        "slate": { "accent": "#E2E8F0" }
+      }
+    },
+    {
+      "id": "critters",
+      "label": "Mascotas",
+      "look": { "hair": "afro", "headwear": "beanie", "top": "tee", "bottom": "shorts", "glasses": false, "beard": false },
+      "base": { "skin": "#D6A15E" },
+      "palettes": {
+        "cobalt": { "hair": "#8B5E34" },
+        "ember": { "hair": "#B45309" },
+        "moss": { "hair": "#6B4423" },
+        "violet": { "hair": "#E7E5E4" },
+        "amber": { "hair": "#92400E" },
+        "rose": { "hair": "#F5D0B0" },
+        "teal": { "hair": "#57534E" },
+        "slate": { "hair": "#292524" }
+      }
+    }
+  ]
+}
