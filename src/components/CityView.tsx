@@ -7,6 +7,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { allAgents, allFloors } from "../data/demo-world";
 import { createCityScene } from "../game/scene";
+import { loadSpriteRegistry } from "../game/sprite-packs";
 import type { AuthState, ConnectionStatus, Role, TerminalMode, WorldSnapshot } from "../lib/protocol";
 import { REPO_URL } from "../lib/site";
 import {
@@ -293,7 +294,14 @@ export default function CityView({ source, role, auth = null, demo = false, onRe
     [source],
   );
 
-  const ready = world !== null;
+  // Los packs de sprites se descargan antes de crear la escena (si falla, quedan los de serie).
+  const [packsReady, setPacksReady] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void loadSpriteRegistry().then(() => { if (alive) setPacksReady(true); });
+    return () => { alive = false; };
+  }, []);
+  const ready = world !== null && packsReady;
 
   const counts = useMemo(
     () =>

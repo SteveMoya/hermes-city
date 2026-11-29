@@ -4,7 +4,8 @@
 import * as THREE from "three";
 import type { Agent, AgentState, Selection, World } from "../lib/types";
 import { FACING_EDGES, type CityLayout, type FacingEdge, type FloorLayout } from "./layout";
-import { ANIMATIONS, createAgentTexture } from "./sprites";
+import { activeLook, spriteKey } from "./sprite-packs";
+import { ANIMATIONS, createCharacterTexture } from "./sprites";
 
 export const AGENT_W = 0.6;
 export const AGENT_H = 0.9; // 16×24 px → proporción 2:3
@@ -158,7 +159,7 @@ class Actor implements AgentActor {
     this.agent = agent;
     if (this.mode === "sheet") return;
     const state = this.mode === "auto" ? agent.state : this.animState;
-    if (prev.sprite.palette !== agent.sprite.palette || state !== this.animState) {
+    if (spriteKey(prev.sprite) !== spriteKey(agent.sprite) || state !== this.animState) {
       this.sheetBase = null;
       this.useState(state);
     }
@@ -167,7 +168,7 @@ class Actor implements AgentActor {
   private useState(state: AgentState): void {
     this.animState = state;
     const anim = ANIMATIONS[state];
-    this.useSheet(createAgentTexture(this.agent.sprite.palette, state), anim.frames, anim.fps);
+    this.useSheet(createCharacterTexture(activeLook(this.agent.sprite), state).texture, anim.frames, anim.fps);
   }
 
   /** Clon por actor: comparte la imagen en GPU pero tiene su propio offset de frame. */
