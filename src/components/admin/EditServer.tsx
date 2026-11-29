@@ -6,7 +6,7 @@ import { createFloor, deleteFloor, moveAgent, patchAgent, patchBuilding, patchFl
 import { DEPARTMENTS, FLOOR_KINDS, type Agent, type Building, type BuildingStyle, type ConnectorInfo, type Floor, type FloorKind, type TimeOfDay } from "../../lib/types";
 import type { TerminalMode, WorldSourceKind } from "../../lib/protocol";
 import ConnectorPanel, { ConfirmDialog, primaryButton } from "../ConnectorPanel";
-import { ColorField, ErrorLine, Field, Section, StylePicker, inputClass, useAction } from "./parts";
+import { ColorField, ErrorLine, Field, Section, SkinPalettePicker, StylePicker, inputClass, useAction } from "./parts";
 import { isHexColor, moveFloor, nextFloorPosition } from "./model";
 import { formatRelative } from "./format";
 
@@ -79,6 +79,7 @@ function SkinForm({ building, onMutated }: { building: Building; onMutated: () =
   return (
     <div className="space-y-2">
       <StylePicker value={style} onChange={touch(setStyle)} facade={facade} accent={accent} disabled={action.pending} />
+      <SkinPalettePicker facade={facade} accent={accent} disabled={action.pending} onPick={(f, a) => { touch(setFacade)(f); touch(setAccent)(a); }} />
       <div className="grid gap-2 min-[480px]:grid-cols-2">
         <ColorField label="Color de fachada" value={facade} onChange={touch(setFacade)} disabled={action.pending} testId="edit-facade" />
         <ColorField label="Color de acento" value={accent} onChange={touch(setAccent)} disabled={action.pending} testId="edit-accent" />
