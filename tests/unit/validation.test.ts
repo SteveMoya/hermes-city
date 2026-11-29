@@ -11,6 +11,7 @@ import {
   parsePatchAgent,
   parsePatchBuilding,
   parsePatchFloor,
+  touchesHermesManaged,
 } from "../../worker/src/validation";
 
 const NOW = Date.parse("2026-11-26T12:00:00.000Z");
@@ -127,5 +128,19 @@ describe("agentes", () => {
   it("move exige floorId válido", () => {
     expect(parseMoveAgent({}).ok).toBe(false);
     expect(parseMoveAgent({ floorId: "dokploy-01-bar" })).toEqual({ ok: true, value: { floorId: "dokploy-01-bar" } });
+  });
+});
+
+describe("agentes de Hermes: solo sprite", () => {
+  it("detecta campos que el connector sobrescribe en la siguiente sincronización", () => {
+    for (const body of [{ name: "x" }, { role: "x" }, { model: "x" }, { state: "idle" }, { task: null }, { tokensToday: 1 }]) {
+      const parsed = parsePatchAgent(body);
+      expect(parsed.ok && touchesHermesManaged(parsed.value), JSON.stringify(body)).toBe(true);
+    }
+  });
+
+  it("el sprite sí se puede cambiar", () => {
+    const parsed = parsePatchAgent({ sprite: { pack: "bots", palette: "teal" } });
+    expect(parsed.ok && touchesHermesManaged(parsed.value)).toBe(false);
   });
 });

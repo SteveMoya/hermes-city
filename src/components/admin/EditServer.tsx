@@ -3,7 +3,8 @@
 // Nada se pinta antes de que el servidor confirme: tras cada PATCH se pide el mundo de nuevo.
 import { useEffect, useState } from "react";
 import { createFloor, deleteFloor, moveAgent, patchAgent, patchBuilding, patchFloor } from "../../lib/api-client";
-import { DEPARTMENTS, FLOOR_KINDS, type Agent, type Building, type BuildingStyle, type ConnectorInfo, type Floor, type FloorKind, type TimeOfDay } from "../../lib/types";
+import { getSpriteRegistry } from "../../game/sprite-packs";
+import { DEPARTMENTS, FLOOR_KINDS, SPRITE_PALETTES, type Agent, type Building, type BuildingStyle, type ConnectorInfo, type Floor, type FloorKind, type TimeOfDay } from "../../lib/types";
 import type { TerminalMode, WorldSourceKind } from "../../lib/protocol";
 import ConnectorPanel, { ConfirmDialog, primaryButton } from "../ConnectorPanel";
 import { ColorField, ErrorLine, Field, Section, SkinPalettePicker, StylePicker, inputClass, useAction } from "./parts";
@@ -191,21 +192,25 @@ function AgentRow({ agent, floor, floors, onMutated }: { agent: Agent; floor: Fl
   const action = useAction();
   const [name, setName] = useState(agent.name);
   useEffect(() => setName(agent.name), [agent.name]);
+  const [role, setRole] = useState(agent.role);
+  useEffect(() => setRole(agent.role), [agent.role]);
+  const packs = getSpriteRegistry().packs;
   // Los agentes de Hermes los descubre el connector: solo se pueden mover de piso.
   const readOnly = agent.source === "hermes";
-  const dirty = name.trim() !== agent.name && name.trim().length > 0;
+  const dirty = (name.trim() !== agent.name && name.trim().length > 0) || role.trim() !== agent.role;
   return (
     <li className="space-y-1 border border-line p-2" data-testid="edit-agent">
       <div className="flex flex-wrap items-center gap-1.5">
         {readOnly ? (
           <span className="min-w-0 flex-1 truncate text-xs text-ink">
-            {agent.name} <span className="text-[10px] uppercase text-ink-dim">· Hermes (solo mover)</span>
+            {agent.name} <span className="text-[10px] uppercase text-ink-dim">· Hermes (solo mover y sprite)</span>
           </span>
         ) : (
           <>
             <input aria-label={`Nombre del agente ${agent.name}`} value={name} maxLength={64} disabled={action.pending} onChange={(event) => setName(event.target.value)} className={`${inputClass} mt-0 min-w-0 flex-1 py-1 text-xs`} />
-            <button type="button" className={smallButton} disabled={action.pending || !dirty} onClick={() => void action.run(async () => { await patchAgent(agent.id, { name: name.trim() }); onMutated(); })}>
-              Renombrar
+            <input aria-label={`Rol del agente ${agent.name}`} value={role} maxLength={64} disabled={action.pending} onChange={(event) => setRole(event.target.value)} className={`${inputClass} mt-0 w-32 py-1 text-xs`} />
+            <button type="button" className={smallButton} disabled={action.pending || !dirty} onClick={() => void action.run(async () => { await patchAgent(agent.id, { name: name.trim(), role: role.trim() }); onMutated(); })}>
+              Guardar
             </button>
           </>
         )}
@@ -220,7 +225,36 @@ function AgentRow({ agent, floor, floors, onMutated }: { agent: Agent; floor: Fl
           className={`${inputClass} mt-0 w-auto max-w-40 py-1 text-xs`}
         >
           {floors.map((f) => (
-            <option key={f.id} value={f.id}>{f.name}</option>
+            <option key={f.id} value={f.id}>{f.name} · {DEPARTMENTS[f.kind].label}{f.agents.length >= f.capacity && f.id !== floor.id ? " (lleno)" : ""}</option>
+          ))}
+        </select>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <select
+          aria-label={`Pack de sprites de ${agent.name}`}
+          value={packs.some((p) => p.id === agent.sprite.pack) ? agent.sprite.pack : "core"}
+          disabled={action.pending}
+          onChange={(event) => void action.run(async () => { await patchAgent(agent.id, { sprite: { pack: event.target.value, palette: agent.sprite.palette } }); onMutated(); })}
+          className={`${inputClass} mt-0 w-auto py-1 text-xs`}
+          data-testid="agent-pack"
+        >
+          {packs.map((p) => (
+            <option key={p.id} value={p.id}>{p.label}</option>
+          ))}
+        </select>
+        <select
+          aria-label={`Paleta de ${agent.name}`}
+          value={agent.sprite.palette}
+          disabled={action.pending}
+          onChange={(event) => {
+            const palette = SPRITE_PALETTES.find((p) => p === event.target.value);
+            if (palette) void action.run(async () => { await patchAgent(agent.id, { sprite: { pack: agent.sprite.pack, palette } }); onMutated(); });
+          }}
+          className={`${inputClass} mt-0 w-auto py-1 text-xs`}
+          data-testid="agent-palette"
+        >
+          {SPRITE_PALETTES.map((p) => (
+            <option key={p} value={p}>{p}</option>
           ))}
         </select>
       </div>
