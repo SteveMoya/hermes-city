@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { ApiError } from "../../lib/api-client";
 import { BUILDING_STYLES, BUILDING_STYLE_LABELS, type BuildingStyle } from "../../lib/types";
 import { labelClass } from "../ConnectorPanel";
+import { SKIN_PALETTES, matchSkinPalette } from "./model";
 
 export const inputClass =
   "mt-1 block w-full border border-line bg-night px-2.5 py-1.5 text-sm text-ink placeholder:text-ink-dim/60 focus:border-accent disabled:opacity-50";
@@ -212,5 +213,40 @@ export function Section({ title, children }: { title: string; children: ReactNod
       <h3 className={labelClass}>{title}</h3>
       {children}
     </section>
+  );
+}
+
+/** Paletas predefinidas del aspecto; elegir una rellena fachada y acento, que luego se pueden ajustar a mano. */
+export function SkinPalettePicker({
+  facade,
+  accent,
+  onPick,
+  disabled = false,
+}: {
+  facade: string;
+  accent: string;
+  onPick: (facadeColor: string, accentColor: string) => void;
+  disabled?: boolean;
+}) {
+  const current = matchSkinPalette(facade, accent);
+  return (
+    <div role="group" aria-label="Paletas predefinidas" className="flex flex-wrap items-center gap-1.5" data-testid="skin-palettes">
+      {SKIN_PALETTES.map((palette) => (
+        <button
+          key={palette.id}
+          type="button"
+          disabled={disabled}
+          aria-pressed={current?.id === palette.id}
+          title={palette.label}
+          data-testid={`skin-palette-${palette.id}`}
+          onClick={() => onPick(palette.facadeColor, palette.accentColor)}
+          className={`flex items-center gap-1.5 border px-2 py-1 text-[11px] uppercase tracking-[0.1em] focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50 ${current?.id === palette.id ? "border-accent text-accent" : "border-line text-ink"}`}
+        >
+          <span aria-hidden="true" className="inline-block size-3 border border-black/30" style={{ background: `linear-gradient(135deg, ${palette.facadeColor} 55%, ${palette.accentColor} 55%)` }} />
+          {palette.label}
+        </button>
+      ))}
+      {current === null && <span className="text-[11px] text-ink-dim">Colores personalizados</span>}
+    </div>
   );
 }

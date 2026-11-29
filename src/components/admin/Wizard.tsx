@@ -5,7 +5,7 @@ import { createBuilding, createFloor } from "../../lib/api-client";
 import { DEPARTMENTS, type ConnectorInfo } from "../../lib/types";
 import { primaryButton, secondaryButton } from "../ConnectorPanel";
 import InstallStep from "./InstallStep";
-import { ColorField, ErrorLine, Field, Section, StylePicker, messageOf, useAction } from "./parts";
+import { ColorField, ErrorLine, Field, Section, SkinPalettePicker, StylePicker, messageOf, useAction } from "./parts";
 import { DEFAULT_DRAFT, FLOOR_TEMPLATES, buildingPayload, floorPayloads, validateServerStep, type ServerDraft } from "./model";
 
 type Step = 1 | 2 | 3 | "install";
@@ -127,6 +127,7 @@ export default function Wizard({ connectorOf, isVisible, onMutated, onCancel, on
             <StylePicker value={draft.style} onChange={(style) => patch({ style })} facade={draft.facadeColor} accent={draft.accentColor} />
           </Section>
           <div className="grid gap-3 min-[480px]:grid-cols-2">
+            <SkinPalettePicker facade={draft.facadeColor} accent={draft.accentColor} onPick={(facadeColor, accentColor) => patch({ facadeColor, accentColor })} />
             <ColorField label="Color de fachada" value={draft.facadeColor} onChange={(facadeColor) => patch({ facadeColor })} testId="wizard-facade" />
             <ColorField label="Color de acento" value={draft.accentColor} onChange={(accentColor) => patch({ accentColor })} testId="wizard-accent" />
           </div>

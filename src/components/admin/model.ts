@@ -84,6 +84,31 @@ export const DEFAULT_DRAFT: ServerDraft = {
   templateId: "full",
 };
 
+/** Paletas predefinidas del aspecto del edificio; los colores libres siguen permitidos. */
+export interface SkinPalette {
+  id: string;
+  label: string;
+  facadeColor: string;
+  accentColor: string;
+}
+
+export const SKIN_PALETTES: readonly SkinPalette[] = [
+  { id: "azul-noche", label: "Azul noche", facadeColor: "#35435F", accentColor: "#38BDF8" },
+  { id: "grafito", label: "Grafito", facadeColor: "#2B2F3A", accentColor: "#A3E635" },
+  { id: "ladrillo", label: "Ladrillo", facadeColor: "#7C3A2D", accentColor: "#FBBF24" },
+  { id: "bosque", label: "Bosque", facadeColor: "#1F4D3A", accentColor: "#34D399" },
+  { id: "violeta", label: "Violeta", facadeColor: "#4C3A7A", accentColor: "#F472B6" },
+  { id: "arena", label: "Arena", facadeColor: "#B8A589", accentColor: "#0EA5E9" },
+  { id: "hielo", label: "Hielo", facadeColor: "#8FA6BF", accentColor: "#1D4ED8" },
+];
+
+/** Paleta que coincide con ambos colores (sin distinguir mayúsculas), o null si son colores libres. */
+export function matchSkinPalette(facadeColor: string, accentColor: string): SkinPalette | null {
+  const f = facadeColor.toUpperCase();
+  const a = accentColor.toUpperCase();
+  return SKIN_PALETTES.find((p) => p.facadeColor.toUpperCase() === f && p.accentColor.toUpperCase() === a) ?? null;
+}
+
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 
 export function isHexColor(value: string): boolean {

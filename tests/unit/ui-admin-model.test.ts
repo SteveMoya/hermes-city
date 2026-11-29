@@ -5,7 +5,10 @@ import {
   DEFAULT_DRAFT,
   FLOOR_TEMPLATES,
   buildingPayload,
+  SKIN_PALETTES,
   deleteConfirmMatches,
+  isHexColor,
+  matchSkinPalette,
   floorPayloads,
   installCommands,
   moveFloor,
@@ -141,5 +144,27 @@ describe("pisos: orden", () => {
     ]);
     expect(moveFloor(floors, "c", "up")).toBeNull();
     expect(moveFloor(floors, "a", "down")).toBeNull();
+  });
+});
+
+describe("paletas de aspecto del edificio", () => {
+  it("hay paletas predefinidas con ids únicos y colores #RRGGBB válidos", () => {
+    expect(SKIN_PALETTES.length).toBeGreaterThanOrEqual(6);
+    expect(new Set(SKIN_PALETTES.map((p) => p.id)).size).toBe(SKIN_PALETTES.length);
+    for (const p of SKIN_PALETTES) {
+      expect(isHexColor(p.facadeColor)).toBe(true);
+      expect(isHexColor(p.accentColor)).toBe(true);
+    }
+  });
+
+  it("matchSkinPalette reconoce una paleta (sin importar mayúsculas) y devuelve null con colores libres", () => {
+    const first = SKIN_PALETTES[0];
+    if (!first) throw new Error("sin paletas");
+    expect(matchSkinPalette(first.facadeColor.toLowerCase(), first.accentColor)?.id).toBe(first.id);
+    expect(matchSkinPalette("#123456", "#654321")).toBeNull();
+  });
+
+  it("la paleta por defecto del asistente es una de las predefinidas", () => {
+    expect(matchSkinPalette(DEFAULT_DRAFT.facadeColor, DEFAULT_DRAFT.accentColor)).not.toBeNull();
   });
 });
