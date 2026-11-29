@@ -23,6 +23,7 @@ import { loadDayNightPref, saveDayNightPref, type DayNightChoice } from "../lib/
 import AdminBar from "./admin/AdminBar";
 import DayNightSelect from "./DayNightSelect";
 import ServerManager, { type ManagerView } from "./admin/ServerManager";
+import { baseButton } from "./ConnectorPanel";
 import Inspector, { resolveSelection } from "./Inspector";
 import type { TerminalProps } from "./Terminal";
 
@@ -184,6 +185,14 @@ function GitHubMark({ className }: { className: string }) {
 
 /** Alto de la barra de administración (px): el resto de la interfaz se desplaza debajo. */
 const ADMIN_BAR_HEIGHT = 44;
+
+/**
+ * Acciones del pie público: la misma forma de botón que el resto del producto
+ * (`baseButton`), con el tinte de panel que necesita una pieza que flota sobre el canvas.
+ * La primaria es la baliza; la secundaria solo enciende el borde al pasar.
+ */
+const publicCta = `${baseButton} border-accent bg-panel/90 text-accent hover:bg-accent/10`;
+const publicSecondary = `${baseButton} gap-1.5 border-line bg-panel/70 text-ink hover:border-accent`;
 
 export interface CityViewProps {
   source: WorldSource;
@@ -377,6 +386,15 @@ export default function CityView({ source, role, auth = null, demo = false, onRe
   );
 
   if (isPublic) {
+    const online = world.buildings.filter((building) => building.state !== "offline").length;
+    const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+    // Resumen público: solo conteos que ya vienen en el snapshot público (sin hosts, nombres,
+    // métricas ni alertas). Vive en texto accesible; no ocupa un píxel sobre la ciudad.
+    const summary =
+      counts.servers === 0
+        ? "La ciudad todavía no tiene servidores."
+        : `Ahora mismo: ${plural(counts.servers, "servidor", "servidores")}, ${plural(counts.floors, "departamento", "departamentos")} y ${plural(counts.agents, "agente", "agentes")} · ${plural(online, "servidor en línea", "servidores en línea")}.`;
+
     return (
       <div className="fixed inset-0 overflow-hidden bg-night font-mono text-ink" data-role="public">
         <div ref={containerRef} className="absolute inset-0" aria-label="Ciudad isométrica de servidores" role="img" />
@@ -388,18 +406,60 @@ export default function CityView({ source, role, auth = null, demo = false, onRe
             </div>
             <DayNightSelect value={dayNight} onChange={changeDayNight} className="mt-0" />
           </header>
+
+          {/*
+           * Capa semántica: la explicación del producto y el resumen agregado viven aquí, solo
+           * para lectores de pantalla. El visitante vidente entiende el producto por lo que puede
+           * hacer —mirar la ciudad y montar la suya—, así que no se añade nada visible encima.
+           */}
+          <section className="sr-only" aria-labelledby="public-explain-title">
+            <h2 id="public-explain-title">Qué muestra la ciudad</h2>
+            <p>
+              Hermes City es un panel de operaciones con forma de city builder. Cada edificio es un servidor, cada
+              piso un departamento y cada sprite un agente de Hermes con su estado real. La ciudad se actualiza con
+              lo que mide el connector instalado en cada servidor; si un dato no se mide, no se muestra.
+            </p>
+            <p data-testid="public-summary">
+              {summary}
+            </p>
+          </section>
+
           {noBuildings && (
             <div className="absolute inset-0 flex items-center justify-center p-6">
-              <p data-testid="empty-city" className="border border-line bg-panel/85 px-4 py-3 text-center text-xs text-ink-dim">
-                La ciudad está vacía por ahora.
-              </p>
+              <div data-testid="empty-city" className="pointer-events-auto max-w-xs border border-line bg-panel/90 px-4 py-4">
+                <h2 className="text-sm font-semibold uppercase tracking-[0.14em] text-ink">Aquí aparecerá la ciudad</h2>
+                <p className="mt-2 text-[11px] leading-relaxed text-ink-dim">
+                  Cada edificio es un servidor, cada piso un departamento y cada sprite un agente.
+                </p>
+                <p className="mt-2 text-[11px] leading-relaxed text-ink-dim">
+                  Sirve para ver de un vistazo qué servidor está sano y quién trabaja en qué, sin abrir una tabla.
+                </p>
+                <a
+                  href={REPO_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-3 inline-flex text-[11px] tracking-[0.08em] text-accent underline underline-offset-4 hover:text-ink motion-safe:transition-colors"
+                >
+                  Abre el repositorio
+                </a>
+              </div>
             </div>
           )}
-          <footer className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 p-3 min-[861px]:p-4">
+          <footer className="absolute inset-x-0 bottom-0 flex flex-wrap items-end justify-between gap-2 p-3 min-[861px]:p-4">
             <p className="hidden border border-line bg-panel/70 px-2.5 py-1.5 text-[11px] uppercase tracking-[0.14em] text-ink-dim min-[861px]:block">
               Rueda: zoom · Arrastrar: mover
             </p>
-            <div className="pointer-events-auto ml-auto flex items-center gap-2">
+            <div className="pointer-events-auto ml-auto flex flex-wrap items-center justify-end gap-2">
+              <a
+                href={REPO_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="install-cta"
+                title="Monta tu propia instancia desde el repositorio"
+                className={publicCta}
+              >
+                Monta tu ciudad →
+              </a>
               <a
                 href={REPO_URL}
                 target="_blank"
@@ -407,7 +467,7 @@ export default function CityView({ source, role, auth = null, demo = false, onRe
                 data-testid="github-link"
                 aria-label="Ver el código de Hermes City en GitHub"
                 title="Repositorio en GitHub"
-                className="inline-flex items-center gap-1.5 border border-line bg-panel/70 px-2.5 py-1.5 text-[10px] uppercase tracking-[0.18em] text-ink-dim hover:border-accent hover:text-accent motion-safe:transition-colors"
+                className={publicSecondary}
               >
                 <GitHubMark className="size-4 shrink-0" />
                 GitHub
@@ -416,7 +476,8 @@ export default function CityView({ source, role, auth = null, demo = false, onRe
                 type="button"
                 data-testid="access-button"
                 onClick={(event) => onRequestLogin?.(event.currentTarget)}
-                className="border border-line bg-panel/70 px-2.5 py-1.5 text-[10px] uppercase tracking-[0.18em] text-ink-dim hover:border-accent hover:text-accent motion-safe:transition-colors"
+                title="Acceso de administración"
+                className="inline-flex min-h-8 items-center bg-panel/90 px-2 text-[10px] uppercase tracking-[0.16em] text-ink-dim underline underline-offset-4 hover:text-ink motion-safe:transition-colors"
               >
                 Acceso
               </button>

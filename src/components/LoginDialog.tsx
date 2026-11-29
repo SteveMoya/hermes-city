@@ -5,6 +5,7 @@ import { ApiError } from "../lib/api-client";
 import { login } from "../lib/auth-client";
 import type { AuthState } from "../lib/protocol";
 import { primaryButton, secondaryButton, useModalDialog } from "./ConnectorPanel";
+import { inputClass } from "./admin/parts";
 
 export interface LoginDialogProps {
   /** Mensaje previo (p. ej. "Tu sesión caducó"). */
@@ -15,8 +16,7 @@ export interface LoginDialogProps {
   returnFocusTo?: HTMLElement | null;
 }
 
-const inputClass =
-  "mt-1 block w-full border border-line bg-night px-2.5 py-2 text-sm text-ink placeholder:text-ink-dim/60 focus:border-accent disabled:opacity-50";
+const dialogInputClass = `${inputClass} py-2`;
 
 export default function LoginDialog({ notice = null, onSuccess, onClose, returnFocusTo = null }: LoginDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -96,7 +96,7 @@ export default function LoginDialog({ notice = null, onSuccess, onClose, returnF
               autoCapitalize="none"
               autoCorrect="off"
               spellCheck={false}
-              className={inputClass}
+              className={dialogInputClass}
             />
           </div>
           <div>
@@ -112,7 +112,7 @@ export default function LoginDialog({ notice = null, onSuccess, onClose, returnF
               onChange={(event) => setPassword(event.target.value)}
               disabled={busy}
               autoComplete="off"
-              className={inputClass}
+              className={dialogInputClass}
             />
           </div>
 
