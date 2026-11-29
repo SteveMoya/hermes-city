@@ -5,7 +5,7 @@ import { BUILDING_STYLES, BUILDING_STYLE_LABELS, type BuildingStyle } from "../.
 import { labelClass } from "../ConnectorPanel";
 
 export const inputClass =
-  "mt-1 block w-full border border-line bg-night px-2.5 py-1.5 text-sm text-ink placeholder:text-ink-dim/60 focus:border-accent disabled:opacity-50";
+  "mt-1 block w-full border border-line bg-night px-2.5 py-1.5 text-sm text-ink placeholder:text-ink-dim/70 focus:border-accent disabled:opacity-50";
 
 export function messageOf(error: unknown): string {
   return error instanceof ApiError ? error.message : "Error inesperado: inténtalo de nuevo";
