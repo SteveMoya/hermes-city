@@ -17,7 +17,7 @@ import type {
   TimeOfDay,
   World,
 } from "../../src/lib/types";
-import type { AgentInput, BuildingInput, FloorInput } from "./validation";
+import { touchesHermesManaged, type AgentInput, type BuildingInput, type FloorInput } from "./validation";
 
 /** Error de dominio con código HTTP sugerido (404 inexistente, 409 conflicto). */
 export class RepoError extends Error {
@@ -519,6 +519,13 @@ export class D1WorldRepository implements WorldRepository {
   }
 
   async updateAgent(worldId: string, id: string, input: AgentInput, now: string): Promise<void> {
+    if (touchesHermesManaged(input)) {
+      const row = await this.db
+        .prepare(`SELECT source FROM agents WHERE id = ? AND floor_id IN (${FLOOR_IN_WORLD})`)
+        .bind(id, worldId)
+        .first<{ source: string | null }>();
+      if (row?.source === "hermes") throw new RepoError(409, "Los agentes de Hermes solo admiten cambiar de sprite o de piso");
+    }
     const scope = `id = ? AND floor_id IN (${FLOOR_IN_WORLD})`;
     const sets: string[] = [];
     const values: Array<string | number | null> = [];

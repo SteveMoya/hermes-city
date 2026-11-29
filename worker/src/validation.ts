@@ -347,6 +347,21 @@ export function parsePatchAgent(body: unknown): Result<AgentInput> {
   return result;
 }
 
+/**
+ * Campos de un agente de Hermes que el connector reescribe en cada sincronización (nombre, rol,
+ * modelo) o que vienen de su estado en vivo. Cambiarlos por REST se perdería sin avisar: se rechaza.
+ */
+export function touchesHermesManaged(input: AgentInput): boolean {
+  return (
+    input.name !== undefined ||
+    input.role !== undefined ||
+    input.model !== undefined ||
+    input.state !== undefined ||
+    input.task !== undefined ||
+    input.tokensToday !== undefined
+  );
+}
+
 export function parseMoveAgent(body: unknown): Result<{ floorId: string }> {
   if (!isObject(body)) return fail("El cuerpo debe ser un objeto JSON");
   const floorId = idField(body, "floorId", true);
