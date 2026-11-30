@@ -1,0 +1,169 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-27T15:53:02-04:00",
+  "title": "Design System: Hermes City",
+  "extensions": {
+    "colorMeta": {
+      "night": {
+        "role": "neutral",
+        "displayName": "Asfalto Nocturno",
+        "canonical": "oklch(17.9% 0.033 264.3)",
+        "tonalRamp": ["#080B12", "#20252F", "#3B4250", "#596173", "#798395", "#9DA5B5", "#C3C9D7", "#E9EFF9"]
+      },
+      "panel": {
+        "role": "neutral",
+        "displayName": "Panel de Turno",
+        "canonical": "oklch(21.9% 0.043 261.6)",
+        "tonalRamp": ["#070B13", "#1E2532", "#384254", "#556278", "#75839A", "#9AA6BA", "#C0CADB", "#E7EFFC"]
+      },
+      "panel-2": {
+        "role": "neutral",
+        "displayName": "Panel Elevado",
+        "canonical": "oklch(25.7% 0.049 261.9)",
+        "tonalRamp": ["#060B14", "#1D2534", "#374256", "#53627B", "#74839E", "#98A6BD", "#BFCADD", "#E6EFFE"]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "Línea de Trazo",
+        "canonical": "oklch(35.4% 0.062 262.8)",
+        "tonalRamp": ["#060B17", "#1B2537", "#35425B", "#506182", "#7083A5", "#95A6C4", "#BCCAE2", "#E6EFFE"]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Tinta",
+        "canonical": "oklch(92.9% 0.013 255.5)",
+        "tonalRamp": ["#0A0B0E", "#232529", "#3F4247", "#5D6268", "#7E8389", "#A1A5AB", "#C6C9CE", "#ECEFF2"]
+      },
+      "ink-dim": {
+        "role": "neutral",
+        "displayName": "Tinta Atenuada",
+        "canonical": "oklch(76.3% 0.040 259.3)",
+        "tonalRamp": ["#070B13", "#1E2531", "#384353", "#556277", "#758399", "#9AA6B9", "#C0CAD9", "#E7EFFB"]
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "Baliza de Cielo",
+        "canonical": "oklch(75.4% 0.139 232.7)",
+        "tonalRamp": ["#010D15", "#02293A", "#044863", "#016A91", "#068EC0", "#58B0DD", "#90D3F7", "#DDF2FE"]
+      },
+      "alert": {
+        "role": "tertiary",
+        "displayName": "Rojo de Alerta",
+        "canonical": "oklch(71.1% 0.166 22.2)",
+        "tonalRamp": ["#1E0102", "#4B040C", "#771A21", "#A73137", "#CE5657", "#EA8380", "#FEB3AF", "#FEE9E7"]
+      }
+    },
+    "typographyMeta": {
+      "micro": { "displayName": "Micro", "purpose": "Leyendas del HUD, chips de conexión y metadatos. Límite inferior del sistema: 10 px." },
+      "label": { "displayName": "Label", "purpose": "Etiquetas de campo, botones y acciones de barra. El tamaño de trabajo de la interfaz." },
+      "detail": { "displayName": "Detail", "purpose": "Mensajes de estado, errores y ayudas cortas." },
+      "body": { "displayName": "Body", "purpose": "Texto corrido de diálogos, campos y la portada sin JavaScript." },
+      "heading": { "displayName": "Heading", "purpose": "Título de diálogo o de bloque destacado, en mayúsculas con tracking." },
+      "value": { "displayName": "Value", "purpose": "La cifra de cada contador del HUD, en semibold y cifras tabulares." },
+      "title": { "displayName": "Title", "purpose": "Nombre del elemento seleccionado en el inspector y glifo de los botones de herramienta." },
+      "compact": { "displayName": "Compact", "purpose": "Excepción única de 9 px: el selector de momento del día del rail." },
+      "fallback-display": { "displayName": "Fallback Display", "purpose": "Solo en el <noscript>: la portada estática para rastreadores." }
+    },
+    "shadows": [
+      { "name": "dialog-float", "value": "0 12px 40px rgba(0,0,0,0.55)", "purpose": "Diálogo de login y cualquier modal centrado sobre el canvas." },
+      { "name": "sheet-up", "value": "0 -8px 24px rgba(0,0,0,0.45)", "purpose": "Inspector como hoja inferior en móvil." }
+    ],
+    "motion": [
+      { "name": "ease-standard", "value": "cubic-bezier(0.4, 0, 0.2, 1)", "purpose": "Curva por defecto de Tailwind para transiciones de estado." },
+      { "name": "duration-state", "value": "150ms", "purpose": "Duración de transition-colors en botones, filas y chips." },
+      { "name": "reduced-motion", "value": "0.01ms !important", "purpose": "Con prefers-reduced-motion se anula toda animación y transición del chrome." }
+    ],
+    "breakpoints": [
+      { "name": "sm-compact", "value": "480px" },
+      { "name": "rail-sheet", "value": "861px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Botón primario",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "La acción que hace avanzar la tarea: guardar, enviar, entrar.",
+      "html": "<button class=\"ds-btn-primary\">Entrar</button>",
+      "css": ".ds-btn-primary { display: inline-flex; min-height: 32px; align-items: center; justify-content: center; border: 1px solid var(--color-accent, #38bdf8); background: transparent; padding: 4px 10px; font-family: ui-monospace, monospace; font-size: 11px; line-height: 1; letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-accent, #38bdf8); cursor: pointer; transition: background-color 150ms cubic-bezier(0.4,0,0.2,1), color 150ms cubic-bezier(0.4,0,0.2,1); } .ds-btn-primary:hover { background-color: rgb(56 189 248 / 0.10); } .ds-btn-primary:focus-visible { outline: 2px solid var(--color-accent, #38bdf8); outline-offset: 2px; } .ds-btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }"
+    },
+    {
+      "name": "Botón secundario",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "La acción por defecto del panel: cancelar, volver, revocar.",
+      "html": "<button class=\"ds-btn-secondary\">Cancelar</button>",
+      "css": ".ds-btn-secondary { display: inline-flex; min-height: 32px; align-items: center; justify-content: center; border: 1px solid var(--color-line, #2a3b5c); background: transparent; padding: 4px 10px; font-family: ui-monospace, monospace; font-size: 11px; line-height: 1; letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-ink, #e2e8f0); cursor: pointer; transition: border-color 150ms cubic-bezier(0.4,0,0.2,1); } .ds-btn-secondary:hover { border-color: var(--color-accent, #38bdf8); } .ds-btn-secondary:focus-visible { outline: 2px solid var(--color-accent, #38bdf8); outline-offset: 2px; } .ds-btn-secondary:disabled { opacity: 0.45; cursor: not-allowed; }"
+    },
+    {
+      "name": "Campo de texto",
+      "kind": "input",
+      "refersTo": "input-field",
+      "description": "Entrada de una línea sobre panel: más oscura que el contenedor, borde de 1 px.",
+      "html": "<div class=\"ds-field\"><label class=\"ds-field-label\" for=\"ds-input\">Usuario</label><input id=\"ds-input\" class=\"ds-field-input\" type=\"text\" placeholder=\"admin\" value=\"\" /></div>",
+      "css": ".ds-field { display: block; } .ds-field-label { display: block; font-family: ui-monospace, monospace; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--color-ink-dim, #a3b3cc); } .ds-field-input { display: block; width: 100%; margin-top: 4px; border: 1px solid var(--color-line, #2a3b5c); background: var(--color-night, #0a1120); padding: 6px 10px; font-family: ui-monospace, monospace; font-size: 14px; color: var(--color-ink, #e2e8f0); } .ds-field-input::placeholder { color: rgb(163 179 204 / 0.60); } .ds-field-input:focus { border-color: var(--color-accent, #38bdf8); } .ds-field-input:focus-visible { outline: 2px solid var(--color-accent, #38bdf8); outline-offset: 2px; } .ds-field-input:disabled { opacity: 0.5; }"
+    },
+    {
+      "name": "Chip de conexión",
+      "kind": "chip",
+      "refersTo": "chip-status",
+      "description": "Estado del enlace en vivo: borde, punto y texto del mismo color.",
+      "html": "<span class=\"ds-chip-live\"><span class=\"ds-chip-dot\" aria-hidden=\"true\"></span>En vivo</span>",
+      "css": ".ds-chip-live { display: inline-flex; flex-shrink: 0; align-items: center; gap: 6px; border: 1px solid #34d399; padding: 2px 6px; font-family: ui-monospace, monospace; font-size: 10px; font-weight: 600; line-height: 1; letter-spacing: 0.14em; text-transform: uppercase; color: #34d399; } .ds-chip-dot { display: inline-block; width: 6px; height: 6px; background-color: #34d399; }"
+    },
+    {
+      "name": "Panel flotante",
+      "kind": "card",
+      "refersTo": "panel-surface",
+      "description": "Superficie de HUD o inspector que deja leer la ciudad detrás.",
+      "html": "<div class=\"ds-panel\"><p class=\"ds-panel-label\">Servidores</p><p class=\"ds-panel-value\">3 / 4 sanos</p></div>",
+      "css": ".ds-panel { border: 1px solid var(--color-line, #2a3b5c); background: rgb(15 26 46 / 0.85); padding: 12px; font-family: ui-monospace, monospace; color: var(--color-ink, #e2e8f0); } .ds-panel-label { margin: 0; font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--color-ink-dim, #a3b3cc); } .ds-panel-value { margin: 4px 0 0; font-size: 11px; font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Error de formulario",
+      "kind": "custom",
+      "refersTo": "chip-status",
+      "description": "Fallo contenido: borde y texto en rojo de alerta, nunca relleno.",
+      "html": "<p class=\"ds-error\" role=\"alert\">Usuario o contraseña incorrectos</p>",
+      "css": ".ds-error { margin: 0; border: 1px solid var(--color-alert, #f87171); padding: 6px 8px; font-family: ui-monospace, monospace; font-size: 12px; color: var(--color-alert, #f87171); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "El Turno de Noche",
+    "overview": "Hermes City se ve como el turno de noche de una sala de control: la ciudad está encendida y en movimiento, y todo lo que la rodea se apaga para dejarla hablar. El chrome no compite. Paneles de azul noche, líneas de un píxel, etiquetas monoespaciadas en mayúsculas y un único azul de baliza: la interfaz es el instrumento que sostiene el mapa, no el mapa. La densidad es de consola, no de revista: 11 px es el tamaño de trabajo, 6 a 8 px es el aire entre piezas, y cada número se lee con cifras tabulares. El color pertenece a la ciudad. Fuera del canvas, solo existen neutros, la baliza y el rojo de alerta.",
+    "keyCharacteristics": [
+      "Chrome oscuro (#0a1120 base) con la ciudad como única fuente de luz y color.",
+      "Esquinas rectas en todo el chrome: 0 px de radio, 1 px de trazo.",
+      "Un solo acento (la baliza) usado como señal de estado y de foco, nunca como color de marca.",
+      "Tipografía monoespaciada en mayúsculas para etiquetas, con tracking de 0.12 em a 0.18 em.",
+      "Profundidad por capas tonales y transparencia sobre el canvas; sombra solo cuando una superficie se despega.",
+      "Datos siempre con cifras tabulares y hora de medición; el estado se comunica con forma, texto y color a la vez."
+    ],
+    "rules": [
+      { "name": "La Regla de la Baliza", "body": "El acento es una señal, no una marca. Nunca rellena una superficie grande, nunca es un degradado y nunca aparece en dos niveles de énfasis a la vez en la misma pieza. Su escasez es lo que lo vuelve legible como \"esto está vivo\".", "section": "colors" },
+      { "name": "La Regla del Departamento Fuera del Chrome", "body": "Los colores de departamento existen en la leyenda, en los datos del piso y en la escena 3D. Ningún botón, borde de panel, fila seleccionada ni barra de progreso se tiñe con ellos: fuera de la leyenda, el chrome es neutro más baliza.", "section": "colors" },
+      { "name": "La Regla del Instrumento", "body": "Todo número se compone con cifras tabulares (tabular-nums), y toda etiqueta que nombre un dato va en micro o label con mayúsculas. Un dato sin hora de medición no entra a la interfaz.", "section": "typography" },
+      { "name": "La Regla del Tracking", "body": "El tracking crece cuando el tamaño baja: 0.12 em a 11 px, 0.14 em en etiquetas de campo, 0.16 em en estados, 0.18 em a 10 px y en títulos. Nunca se usa tracking negativo.", "section": "typography" },
+      { "name": "The Flat-By-Default Rule", "body": "Una superficie en reposo no proyecta sombra. Si una pieza necesita destacarse, primero se gana con borde, tinte o posición; la sombra es el último recurso y solo para lo que flota de verdad.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do mantener el radio en 0 px y el trazo en 1 px en cualquier pieza nueva del chrome.",
+      "Do encerrar los grupos con border border-line completo; usar border-t solo como separador interno entre secciones de un panel.",
+      "Do componer etiquetas en mayúsculas de 10–11 px con tracking entre 0.12 em y 0.18 em, en ink-dim.",
+      "Do usar tabular-nums en toda métrica, contador y cifra de tiempo.",
+      "Do elegir el tinte del panel según lo que haya debajo: /40 sobre ciudad tranquila, /85–/90 cuando el fondo tiene movimiento.",
+      "Do dar al foco el anillo global de 2 px con 2 px de offset y no inventar un tratamiento propio por componente.",
+      "Do nombrar el estado con texto además del color: \"Sin conexión\", \"Reconectando\", no solo un punto rojo.",
+      "Do reservar el rojo de alerta para fallo real; un aviso de mantenimiento no es una alerta."
+    ],
+    "donts": [
+      "Don't teñir el chrome con los colores de departamento, ni usarlos como acento de hover o de selección.",
+      "Don't rellenar botones o paneles con la baliza: el acento es borde, texto y tinte translúcido, nunca bloque sólido.",
+      "Don't introducir una segunda familia tipográfica ni un tamaño por encima de 14 px dentro de la aplicación.",
+      "Don't usar sombras en reposo, ni sombras duras sin desenfoque; la profundidad es tonal.",
+      "Don't poner la barra lateral de color a un contenedor (filete a un costado) en lugar de un borde completo.",
+      "Don't bajar el texto por debajo de 10 px ni el contraste por debajo de 4.5:1. Punto medido que no cumple: el placeholder en ink-dim/60 sobre night da 4.05:1.",
+      "Don't mostrar un dato sin hora de medición ni rellenar un hueco con un valor estimado; \"sin telemetría\" es una respuesta válida y la única honesta."
+    ]
+  }
+}
