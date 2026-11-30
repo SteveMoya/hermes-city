@@ -15,6 +15,14 @@ test("SEO: metadatos, Open Graph, datos estructurados y recursos sociales", asyn
   await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /index/);
   await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", `${SITE}/`);
   await expect(page.locator('link[rel="icon"][type="image/svg+xml"]')).toHaveAttribute("href", "/favicon.svg");
+  await expect(page.locator('link[rel="icon"][type="image/x-icon"]')).toHaveAttribute("href", "/favicon.ico");
+  // El .ico trae 16, 32 y 48 px (cabecera ICONDIR: 3 imágenes) y el icono de iOS es un PNG de 180x180.
+  const ico = await (await page.request.get("/favicon.ico")).body();
+  expect(ico.readUInt16LE(2)).toBe(1);
+  expect(ico.readUInt16LE(4)).toBe(3);
+  const apple = await (await page.request.get("/apple-touch-icon.png")).body();
+  expect(apple.readUInt32BE(16)).toBe(180);
+  expect(apple.readUInt32BE(20)).toBe(180);
 
   await expect(page.locator('meta[property="og:type"]')).toHaveAttribute("content", "website");
   await expect(page.locator('meta[property="og:site_name"]')).toHaveAttribute("content", "Hermes City");
