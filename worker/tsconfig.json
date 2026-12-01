@@ -48,6 +48,7 @@
     "../tests/unit/worker-public-sockets.test.ts",
     "../tests/unit/admin-wire.test.ts",
     "../tests/unit/admin-rest.test.ts",
-    "../tests/unit/admin-do.test.ts"
+    "../tests/unit/admin-do.test.ts",
+    "../tests/unit/agent-limits.test.ts"
   ]
 }
