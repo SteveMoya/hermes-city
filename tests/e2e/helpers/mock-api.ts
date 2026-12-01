@@ -12,8 +12,16 @@ export interface MockBuilding {
   provider: string;
   state: "healthy" | "offline";
   style?: string;
+  /** Colores e iluminación guardados por PATCH; sin ellos el mundo sirve los de fábrica. */
+  skin?: MockSkin;
   floors: Array<{ id: string; name: string; kind: string; position: number }>;
   connector: { id: string; status: "online" | "pending" | "offline" | "revoked" } | null;
+}
+
+export interface MockSkin {
+  facadeColor: string;
+  accentColor: string;
+  timeOfDay: "day" | "night";
 }
 
 export interface Recorded {
@@ -127,6 +135,13 @@ export function makeBuilding(index: number, overrides: Partial<MockBuilding> = {
   };
 }
 
+const FACTORY_SKIN: MockSkin = { facadeColor: "#35435F", accentColor: "#38BDF8", timeOfDay: "night" };
+
+/** Skin que sirven los dos mundos: lo guardado por PATCH o, si no hay, el de fábrica. */
+function skinOf(b: MockBuilding) {
+  return { ...(b.skin ?? FACTORY_SKIN), ...(b.style ? { style: b.style } : {}) };
+}
+
 function fullBuilding(b: MockBuilding, index: number) {
   return {
     id: b.id,
@@ -136,7 +151,7 @@ function fullBuilding(b: MockBuilding, index: number) {
     region: "eu",
     os: "linux",
     state: b.state,
-    skin: { facadeColor: "#35435F", accentColor: "#38BDF8", timeOfDay: "night", ...(b.style ? { style: b.style } : {}) },
+    skin: skinOf(b),
     position: { x: (index - 1) * 7, z: 0 },
     metrics: null,
     connector: b.connector
@@ -173,7 +188,7 @@ function publicBuilding(b: MockBuilding, index: number) {
   return {
     id: `p-${index}`,
     label: `Servidor ${index + 1}`,
-    skin: { facadeColor: "#35435F", accentColor: "#38BDF8", timeOfDay: "night", ...(b.style ? { style: b.style } : {}) },
+    skin: skinOf(b),
     online: b.state !== "offline",
     floors: b.floors.map((f, i) => ({
       id: `p-${index}-${i}`,
@@ -289,6 +304,20 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
       return json(route, 201, { id });
     }
     const del = /^\/api\/buildings\/([^/]+)$/.exec(path);
+    if (del && method === "PATCH") {
+      // Como el Worker: un skin sin estilo conserva el estilo vigente.
+      const building = api.buildings.find((b) => b.id === decodeURIComponent(del[1] ?? ""));
+      if (!building) return json(route, 404, { error: "No encontrado" });
+      const input = body as { name?: string; host?: string; provider?: string; skin?: MockSkin & { style?: string } } | null;
+      if (input?.name !== undefined) building.name = input.name;
+      if (input?.host !== undefined) building.host = input.host;
+      if (input?.provider !== undefined) building.provider = input.provider;
+      if (input?.skin) {
+        building.skin = { facadeColor: input.skin.facadeColor, accentColor: input.skin.accentColor, timeOfDay: input.skin.timeOfDay };
+        if (input.skin.style) building.style = input.skin.style;
+      }
+      return json(route, 200, { id: building.id });
+    }
     if (del && method === "DELETE") {
       api.buildings = api.buildings.filter((b) => b.id !== decodeURIComponent(del[1] ?? ""));
       return route.fulfill({ status: 204 });
