@@ -56,6 +56,12 @@ además necesita el connector).
   `--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader`). `admin.spec.ts` y las
   specs de vista pública **no** necesitan Worker ni D1: simulan la API con
   `tests/e2e/helpers/mock-api.ts` y `?source=api`. El build e2e no define `PUBLIC_WORLD_SOURCE`.
+- **Astro 7 admite un solo `astro preview` por proyecto**: un segundo arranque muere con «Another
+  astro preview server is already running» y Playwright lo reporta como «Process from
+  config.webServer was not able to start». `E2E_PORT` cambia el puerto pero no levanta dos servidores
+  del mismo proyecto: antes de otra corrida hay que `pnpm exec astro preview stop` (o esperar a que
+  la anterior termine). Un preview huérfano en 4173 hace además que `reuseExistingServer` sirva un
+  build viejo.
 - `worker/wrangler.toml` es plantilla versionada: `database_id` debe seguir siendo
   `00000000-0000-0000-0000-000000000000`; `scripts/deploy.mjs` genera `worker/wrangler.deploy.toml`
   (ignorado) sustituyéndolo. `migrations_dir` es relativo al fichero de config.

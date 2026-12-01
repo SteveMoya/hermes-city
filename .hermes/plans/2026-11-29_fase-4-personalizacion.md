@@ -53,7 +53,9 @@ Las cuatro pruebas prometidas ya existen y pasan:
 
 Batería del cierre, observada por el padre en `main`: `astro check` 0/0/0 · `worker:check` verde · `test:unit` 1163 tests · build api + `check:public --dist` sin hallazgos · `test:e2e` **41/41** (8,7 min).
 
-Pendiente para darlo por cerrado: el primer push a `main` tiene que dejar el CI en verde. En local hay GPU, así que el síntoma original no se puede reproducir aquí.
+Pendiente para darlo por cerrado: el primer push a `main` tiene que dejar el CI en verde.
+
+Segunda vuelta (2026-12-01, tras el push `2a6727a`): el presupuesto de 120 s quitó tres de los cinco fallos (los de captura) y dejó dos reales, `admin.spec.ts:71` y `:124`. Causa, medida con reproducción local bajo carga (12 procesos + `--repeat-each`): al cambiar de rol la app desmonta y vuelve a montar la escena completa y el armazón no existe hasta que llega el primer mundo; con SwiftShader saturando el hilo principal eso pasa de los 15 s de aserción. Arreglo: `ROLE_SWITCH_TIMEOUT` de 60 s en esas tres aserciones, documentado en el propio test. Además, el job de CI subía `playwright-report/`, que nunca se genera; ahora sube `test-results/` con `error-context.md` de cada fallo.
 
 Avisos abiertos, fuera de T7: `SkinForm` (`src/components/admin/EditServer.tsx`) no re-lee el edificio mientras está abierto; el mock compartido sigue sin `PATCH /api/agents/:id`.
 
