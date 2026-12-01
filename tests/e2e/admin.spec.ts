@@ -6,6 +6,20 @@ import { installMockApi, makeBuilding, type MockApi } from "./helpers/mock-api";
 
 const CAPTURES = "tests/e2e/captures";
 
+/**
+ * Cambiar de rol (login o sesión caducada) desmonta y vuelve a montar la escena entera, y el armazón
+ * de administración no existe hasta que llega el primer mundo (`CityView` muestra «Cargando la
+ * ciudad…»). En CI, SwiftShader saturando el hilo principal hace que ese paso tarde decenas de
+ * segundos: con 15 s fallaba de forma reproducible bajo carga (medido: pasa con 60 s).
+ */
+const ROLE_SWITCH_TIMEOUT = 60_000;
+
+/** Tras cambiar de rol hay que esperar a que la escena nueva esté lista: el armazón de
+ *  administración y la vista pública dependen del primer mundo, y el montaje es lo caro. */
+async function cityReady(page: Page): Promise<void> {
+  await expect(page.locator("[data-ready='true']")).toHaveCount(1, { timeout: ROLE_SWITCH_TIMEOUT });
+}
+
 function trackErrors(page: Page): string[] {
   const errors: string[] = [];
   page.on("console", (msg) => {
@@ -104,7 +118,8 @@ test("login: error, límite de intentos y éxito sin recargar la página", async
   // Éxito: pasa a administración sin recargar y con el mundo completo.
   await page.getByLabel("Contraseña").fill("pw-ok");
   await page.getByTestId("login-submit").click();
-  await expect(page.getByTestId("admin-bar")).toBeVisible();
+  await cityReady(page);
+  await expect(page.getByTestId("admin-bar")).toBeVisible({ timeout: ROLE_SWITCH_TIMEOUT });
   await expect(dialog).toHaveCount(0);
   await expect(page.getByTestId("building-card")).toHaveCount(3);
   await expect(page.getByTestId("admin-user")).toHaveText("steve");
@@ -115,6 +130,7 @@ test("login: error, límite de intentos y éxito sin recargar la página", async
 
   // Cerrar sesión vuelve a la vista pública.
   await page.getByTestId("admin-logout").click();
+  await cityReady(page);
   await expect(page.getByTestId("access-button")).toBeVisible();
   await expect(page.getByTestId("admin-bar")).toHaveCount(0);
   expect(mock.requests.map((r) => r.path)).toContain("/api/auth/logout");
@@ -124,7 +140,7 @@ test("login: error, límite de intentos y éxito sin recargar la página", async
 test("sesión caducada: un 401 devuelve a lo público y muestra el login con aviso", async ({ page }) => {
   const mock = await openApi(page, { authed: true });
   await ready(page);
-  await expect(page.getByTestId("admin-bar")).toBeVisible();
+  await expect(page.getByTestId("admin-bar")).toBeVisible({ timeout: ROLE_SWITCH_TIMEOUT });
   await page.getByTestId("admin-servers").click();
   mock.authed = false; // la sesión caduca en el servidor
   await page.getByTestId("new-server").click();
@@ -132,7 +148,7 @@ test("sesión caducada: un 401 devuelve a lo público y muestra el login con avi
   await page.getByTestId("wizard-next").click();
   await page.getByTestId("wizard-next").click();
   await page.getByTestId("wizard-create-offline").click();
-  await expect(page.getByTestId("login-dialog")).toBeVisible();
+  await expect(page.getByTestId("login-dialog")).toBeVisible({ timeout: ROLE_SWITCH_TIMEOUT });
   await expect(page.getByTestId("login-feedback")).toContainText("Tu sesión caducó");
   await expect(page.getByTestId("admin-bar")).toHaveCount(0);
 });
