@@ -4,7 +4,7 @@ import { installMockApi, makeBuilding } from "./helpers/mock-api";
 // Marco público (comandos onboard + bolder): landmark, descripción del producto y resumen
 // agregado en texto accesible, CTA primaria al repositorio y estado vacío con salida real.
 // El canvas sigue siendo lo único visible: todo lo semántico vive en texto para lectores de pantalla.
-const REPO = "https://github.com/SteveMoya/agents-city";
+const REPO = "https://github.com/SteveMoya/hermes-city";
 
 async function ready(page: Page): Promise<void> {
   await expect(page.locator("[data-ready='true']")).toHaveCount(1, { timeout: 30_000 });

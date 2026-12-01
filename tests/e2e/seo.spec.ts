@@ -4,7 +4,7 @@ import { installMockApi, makeBuilding } from "./helpers/mock-api";
 // SEO/GEO del build estático: metadatos, datos estructurados, imagen social, robots/sitemap/llms
 // y el enlace al repositorio en la vista pública. Se comprueba el HTML servido, no el código.
 const SITE = "https://agents.stevemoya.me";
-const REPO = "https://github.com/SteveMoya/agents-city";
+const REPO = "https://github.com/SteveMoya/hermes-city";
 
 test("SEO: metadatos, Open Graph, datos estructurados y recursos sociales", async ({ page }) => {
   await page.goto("/");
@@ -60,7 +60,7 @@ test("SEO: HTML estático comprensible sin JavaScript y enlace al repositorio", 
   // Los rastreadores que no ejecutan JS (la mayoría de los de IA) reciben el <noscript>.
   const html = await (await page.request.get("/")).text();
   expect(html).toMatch(/<noscript>[\s\S]*Hermes City/i);
-  expect(html).toMatch(/<noscript>[\s\S]*github\.com\/SteveMoya\/agents-city/);
+  expect(html).toMatch(/<noscript>[\s\S]*github\.com\/SteveMoya\/hermes-city/);
   expect(html).toMatch(/<noscript>[\s\S]*city builder/i);
   expect(html).toMatch(/"application\/ld\+json"/);
 });

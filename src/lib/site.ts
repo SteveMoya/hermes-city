@@ -5,7 +5,7 @@ export const SITE_NAME = "Hermes City";
 export const SITE_ALTERNATE_NAME = "agents.city";
 export const SITE_DESCRIPTION =
   "El IT Manager de tus servidores y agentes de Hermes, con forma de city builder: cada edificio es un servidor, cada piso un departamento y cada agente un sprite.";
-export const REPO_URL = "https://github.com/SteveMoya/agents-city";
+export const REPO_URL = "https://github.com/SteveMoya/hermes-city";
 export const AUTHOR_NAME = "Steve Moya";
 export const AUTHOR_URL = "https://github.com/SteveMoya";
 export const OG_IMAGE_PATH = "/og-image.png";

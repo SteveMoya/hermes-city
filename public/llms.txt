@@ -3,7 +3,7 @@
 > El IT Manager de tus servidores y agentes de Hermes, con forma de city builder 3D: cada edificio es un servidor, cada piso un departamento y cada agente es un sprite que trabaja, piensa o descansa según su estado real.
 
 - Sitio: https://agents.stevemoya.me/
-- Repositorio: https://github.com/SteveMoya/agents-city
+- Repositorio: https://github.com/SteveMoya/hermes-city
 - Licencia: MIT (código abierto)
 - Idioma: español
 - Stack: Astro 7 + React 19 + Three.js en el frontend; Cloudflare Workers, Durable Objects y D1 en el backend; connector en Go.
@@ -36,6 +36,6 @@ No. La terminal es de solo lectura por defecto, exige allowlist y auditoría cif
 
 ## Enlaces
 
-- Código: https://github.com/SteveMoya/agents-city
-- Guía de despliegue: https://github.com/SteveMoya/agents-city/blob/main/docs/DEPLOY.md
-- Seguridad: https://github.com/SteveMoya/agents-city/blob/main/SECURITY.md
+- Código: https://github.com/SteveMoya/hermes-city
+- Guía de despliegue: https://github.com/SteveMoya/hermes-city/blob/main/docs/DEPLOY.md
+- Seguridad: https://github.com/SteveMoya/hermes-city/blob/main/SECURITY.md
