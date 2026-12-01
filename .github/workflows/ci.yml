@@ -95,6 +95,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: playwright-report
-          path: playwright-report/
+          name: playwright-results
+          # `playwright-report/` no existe: el reporter es `list`. Lo que sí se escribe en cada fallo
+          # es `test-results/` con `error-context.md` (instantánea de accesibilidad del DOM) y las
+          # capturas; sin esto un rojo del CI no da ninguna evidencia.
+          path: |
+            test-results/
+            playwright-report/
           retention-days: 7
