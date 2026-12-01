@@ -1,6 +1,6 @@
 # Fase 4 — Vista pública + login de administrador + gestión de servidores
 
-Estado: PROPUESTO (esperando aprobación de Steve). Sin código escrito.
+Estado: EJECUTADO Y DESPLEGADO (2026-11-27). Se conserva como registro del diseño; el detalle de lo implementado vive en `docs/IMPLEMENTATION.md` §12.
 
 ## Lo que pidió Steve (textual)
 "que exista un sistema de login [...] se muestre una public donde solo se ven la vista 3D de los edificios que se vean trabajando, sin mostrar un dato importante o incluso poder hacer algo, ya que esto estaria desplegado al publico y por otro lado si me logueo con un admin desde unos valores del .env tales como admin user name y password, ya ahi si me deje hacer configuraciones, conectarme mediante terminal, y manejar todo lo de los agentes y los servidores, que luego tenemos que ver ya que si quiero agregar o eliminar servidores como se realizaria, ya que solo creaste 3 Edificios de Demo"
@@ -63,7 +63,9 @@ Orden: contrato (yo) → backend y frontend en paralelo, superficies disjuntas �
 - Es el cambio de mayor riesgo del proyecto (autenticación + qué datos salen al público): lleva verificador independiente y pruebas que fallan antes de arreglar.
 - Un solo administrador con usuario/contraseña por variables de entorno: sin 2FA ni recuperación por correo. Cloudflare Access puede añadirse encima cuando quieras.
 - La vista pública revela, por diseño, qué edificios están "trabajando" o "offline" (es lo que pides ver); no revela nombres, hosts ni datos.
-- Mientras no se despliegue, producción sigue como está: API cerrada (401) y la web mostrando el aviso.
+- Mientras no se despliegue, producción sigue como está: API cerrada (401) y la web mostrando el aviso. *(Resuelto: desplegado el 2026-11-27.)*
 
-## Pendiente de aprobación
-Si apruebas, ejecuto en el orden indicado. Si quieres cambiar algo (por ejemplo: público ve el nombre del edificio, contraseña en claro en vez de hash, varios administradores), dímelo y ajusto el plan antes de empezar.
+## Estado final (2026-11-30)
+- T15–T18 ejecutados: sesión firmada, proyección pública por lista blanca, separación de sockets público/admin, migraciones 0005/0006 y auditoría están en `main` y desplegados con secretos de Wrangler (log de `docs/IMPLEMENTATION.md` del 2026-11-27).
+- Avisos menores del T18 aún abiertos, ya anotados en §12: alta/edición de servidores, pisos y agentes sin auditar; el límite por IP no frena un ataque distribuido; `autocomplete=off` estorba a los gestores de contraseñas.
+- Lo que sigue es Fase 5 (repo público, docker compose, dominio, artículo), fuera de este plan.
