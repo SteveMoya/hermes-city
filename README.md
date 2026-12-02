@@ -6,6 +6,11 @@ Cada **edificio** es un servidor, cada **piso** es un departamento y cada **agen
 sprite que trabaja, piensa o descansa. Si un VPS se queda sin disco o un agente lleva media
 hora en error, se ve en la ciudad antes de abrir una tabla.
 
+![La ciudad en vivo](docs/img/ciudad-viva.gif)
+
+*Vista pública: la ciudad se mueve con el estado de cada servidor y cada agente. Es el modo demo,
+así que los datos son de mentira; con el connector son reales.*
+
 - Producto: `agents.stevemoya.me`
 - Repo: `SteveMoya/hermes-city`
 - Licencia prevista: MIT
@@ -86,6 +91,14 @@ exige habilitarla en el edificio, confirmarla en cada sesión y arrancar el conn
 `--allow-pty`. Todo queda auditado (AES-GCM) y se puede revocar el connector al instante.
 
 ### Vista pública y administración
+
+| Administración | Inspector de un servidor |
+|---|---|
+| ![Lista de servidores](docs/img/administracion.png) | ![Inspector](docs/img/inspector.png) |
+
+![Editor de agente: pack y paleta](docs/img/editor-agente.png)
+
+*Capturas generadas con `node scripts/captures.mjs` sobre la ciudad demo.*
 
 - **Público** (sin login): solo la ciudad 3D. El servidor envía una proyección por lista blanca
   (ids opacos, `Servidor N`, en línea / sin conexión, agentes animados); no hay nombres, hosts,
@@ -171,9 +184,9 @@ tests/e2e/                   Playwright
 - [x] **Fase 1 — MVP visual con datos demo** (sin backend, sin SSH)
 - [x] **Fase 2 — Datos reales** (Worker + D1 + Durable Objects)
 - [x] **Fase 3 — Connector y terminal** (estado real de Hermes, terminal auditada, revocación) + ciudad viva (calles, parque, semáforos, coches de vóxeles, peatones, día/noche, recepción, ascensor, interiores por departamento y actividades de los agentes)
-- [x] Despliegue en Cloudflare (workers.dev). Pendiente: Cloudflare Access y dominio `agents.stevemoya.me`
-- [ ] Fase 4 — Personalización
-- [ ] Fase 5 — Lanzamiento
+- [x] **Fase 4 — Personalización** (packs de sprites por datos, editor de agente y de aspecto del edificio, presets de ciudad, vista pública con marco propio)
+- [x] Despliegue en Cloudflare con dominio propio: `https://agents.stevemoya.me` (Cloudflare Access descartado: la sesión de administrador ya cierra el panel)
+- [ ] Fase 5 — Lanzamiento (en curso: demo con Docker y dominio hechos; faltan artículo y caso de estudio)
 
 Las cifras del modo demo y del seed son datos de demostración. Con el seed, los edificios con
 métricas antiguas aparecen `offline` por la regla de heartbeat: es el comportamiento honesto.
