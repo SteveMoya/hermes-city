@@ -230,33 +230,39 @@ function AgentRow({ agent, floor, floors, onMutated }: { agent: Agent; floor: Fl
         </select>
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
-        <select
-          aria-label={`Pack de sprites de ${agent.name}`}
-          value={packs.some((p) => p.id === agent.sprite.pack) ? agent.sprite.pack : "core"}
-          disabled={action.pending}
-          onChange={(event) => void action.run(async () => { await patchAgent(agent.id, { sprite: { pack: event.target.value, palette: agent.sprite.palette } }); onMutated(); })}
-          className={`${inputClass} mt-0 w-auto py-1 text-xs`}
-          data-testid="agent-pack"
-        >
-          {packs.map((p) => (
-            <option key={p.id} value={p.id}>{p.label}</option>
-          ))}
-        </select>
-        <select
-          aria-label={`Paleta de ${agent.name}`}
-          value={agent.sprite.palette}
-          disabled={action.pending}
-          onChange={(event) => {
-            const palette = SPRITE_PALETTES.find((p) => p === event.target.value);
-            if (palette) void action.run(async () => { await patchAgent(agent.id, { sprite: { pack: agent.sprite.pack, palette } }); onMutated(); });
-          }}
-          className={`${inputClass} mt-0 w-auto py-1 text-xs`}
-          data-testid="agent-palette"
-        >
-          {SPRITE_PALETTES.map((p) => (
-            <option key={p} value={p}>{p}</option>
-          ))}
-        </select>
+        <label className="flex items-center gap-1">
+          <span className="text-[10px] uppercase tracking-[0.12em] text-ink-dim">Pack</span>
+          <select
+            aria-label={`Pack de sprites de ${agent.name}`}
+            value={packs.some((p) => p.id === agent.sprite.pack) ? agent.sprite.pack : "core"}
+            disabled={action.pending}
+            onChange={(event) => void action.run(async () => { await patchAgent(agent.id, { sprite: { pack: event.target.value, palette: agent.sprite.palette } }); onMutated(); })}
+            className={`${inputClass} mt-0 w-auto py-1 text-xs`}
+            data-testid="agent-pack"
+          >
+            {packs.map((p) => (
+              <option key={p.id} value={p.id}>{p.label}</option>
+            ))}
+          </select>
+        </label>
+        <label className="flex items-center gap-1">
+          <span className="text-[10px] uppercase tracking-[0.12em] text-ink-dim">Paleta</span>
+          <select
+            aria-label={`Paleta de ${agent.name}`}
+            value={agent.sprite.palette}
+            disabled={action.pending}
+            onChange={(event) => {
+              const palette = SPRITE_PALETTES.find((p) => p === event.target.value);
+              if (palette) void action.run(async () => { await patchAgent(agent.id, { sprite: { pack: agent.sprite.pack, palette } }); onMutated(); });
+            }}
+            className={`${inputClass} mt-0 w-auto py-1 text-xs`}
+            data-testid="agent-palette"
+          >
+            {SPRITE_PALETTES.map((p) => (
+              <option key={p} value={p}>{p}</option>
+            ))}
+          </select>
+        </label>
       </div>
       <ErrorLine message={action.error} />
     </li>
