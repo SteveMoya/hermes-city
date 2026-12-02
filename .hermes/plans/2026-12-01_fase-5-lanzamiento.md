@@ -1,4 +1,6 @@
-# Fase 5 — Lanzamiento (plan propuesto, pendiente de aprobación de Steve)
+# Fase 5 — Lanzamiento
+
+Estado: **tareas hechas y verificadas el 2026-12-02; pendiente el push** (decisión de Steve).
 
 Objetivo: que un tercero clone el repositorio y vea la ciudad en menos de 5 minutos, que la instancia
 pública viva en dominio propio con HTTPS, y que el proyecto se pueda presentar (capturas, GIF, caso de
@@ -75,3 +77,19 @@ DNS; T4 y T5 esperan a T3.
 3. `pnpm check`, `pnpm worker:check`, `pnpm test:unit`, `PUBLIC_WORLD_SOURCE=api pnpm build` +
    `check:public --dist`, `pnpm test:e2e`.
 4. CI en verde en el PR de la fase.
+
+## Resultado (2026-12-02)
+
+1. `docker compose up --build` desde un clon limpio: **115 s** hasta healthy (125 s en máquina fría,
+   sin capas de Node en caché). Verificado otra vez por el padre desde `main`: healthy en 9 s con la
+   imagen ya construida, `/api/health` ok, `/api/public/world` con los 3 edificios del seed, ciudad
+   renderizada con 0 errores de página. `docker compose down -v` deja el repo limpio.
+2. `https://agents.stevemoya.me` → **200** con certificado válido; `/api/world` → **401** sin sesión;
+   `/api/auth/me` → `{"authenticated":false}`. `<tu-subdominio>.workers.dev` sigue en 200.
+3. `pnpm check` 0/0/0 · `pnpm worker:check` ok · `pnpm test:unit` **1163** · build api +
+   `check:public --dist` sin hallazgos (307 ficheros) · `pnpm test:e2e` **41/41** en 10,1 min.
+4. Pendiente: push y CI.
+
+Trampas nuevas, ya en `AGENTS.md` y `docs/DEPLOY.md`: `check:public` escanea `.hermes/plans/` (rompió
+el CI con el subdominio real escrito aquí); desplegar con `routes` y sin `workers_dev = true` apaga
+`<tu-subdominio>.workers.dev`; el dominio nuevo devuelve 522 hasta que Cloudflare propaga el host.
