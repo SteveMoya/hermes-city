@@ -12,7 +12,7 @@
 // (en esta máquina: PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright).
 // Variables opcionales: CAPTURES_PORT (por defecto 4190) para el astro preview del script.
 // Si una pantalla falla, el script termina con código distinto de 0 y dice cuál.
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { get as httpGet } from "node:http";
 import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -86,25 +86,26 @@ async function build() {
 }
 
 /**
- * Astro 7 deja el preview como demonio: el comando devuelve enseguida y el servidor sigue vivo
- * hasta `astro preview stop`. Solo admite uno por proyecto: si ya hay uno, el arranque falla.
+ * Astro 7 deja el preview como demonio: solo admite uno por proyecto y `astro preview stop` lo para.
+ * No se espera a que el comando «termine» —según el entorno se queda en primer plano—: se lanza en
+ * segundo plano, se sondea HTTP y al terminar lo para el `finally` del llamador.
  */
 async function startPreview() {
   console.log(`→ Levantando astro preview en ${BASE}…`);
+  // Un preview anterior serviría el build de antes: se para primero.
+  await stopPreview();
+  const child = spawn("pnpm", ["exec", "astro", "preview", "--host", "127.0.0.1", "--port", String(PORT)], {
+    cwd: ROOT,
+    detached: true,
+    stdio: "ignore",
+  });
+  child.unref();
   try {
-    await execFileAsync("pnpm", ["exec", "astro", "preview", "--host", "127.0.0.1", "--port", String(PORT)], { cwd: ROOT });
-  } catch (err) {
-    const output = `${err.stdout ?? ""}${err.stderr ?? ""}`;
-    const reason = output.includes("already running")
-      ? "ya hay un astro preview activo en este proyecto; ciérralo con «pnpm exec astro preview stop» y vuelve a ejecutar"
-      : "astro preview no arrancó";
-    throw new CaptureError(`${reason}. Salida: ${output.trim().split("\n").slice(-3).join(" | ")}`);
-  }
-  try {
-    await waitForHttp(BASE, 60_000);
+    await waitForHttp(BASE, 90_000);
   } catch {
+    const reason = "astro preview no respondió en 90 s";
     await stopPreview();
-    throw new CaptureError(`astro preview arrancó pero ${BASE} no respondió en 60 s`);
+    throw new CaptureError(`${reason}. Prueba «pnpm exec astro preview stop» y vuelve a ejecutarlo.`);
   }
 }
 
