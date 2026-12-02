@@ -4,6 +4,54 @@ agents.city se despliega como **un solo Worker** (`hermes-city`) que sirve la we
 los WebSockets y un Durable Object (`WorldRoom`), con una base D1. Para un uso personal cabe en el
 plan gratuito de Cloudflare. El repositorio no contiene identificadores de ninguna cuenta.
 
+## Demo local con Docker (sin cuenta de Cloudflare)
+
+Para ver la ciudad demo sin instalar Node ni tener cuenta de Cloudflare basta Docker con Compose v2:
+
+```bash
+git clone https://github.com/SteveMoya/hermes-city.git && cd hermes-city
+docker compose up --build        # o: scripts/demo.sh  (en segundo plano; espera y dice cuándo está lista)
+```
+
+Abre `http://localhost:8787` cuando `docker compose ps` marque el servicio como `healthy` (o cuando
+`scripts/demo.sh` diga «Lista»). La primera vez tarda unos minutos: casi todo es la descarga de la
+imagen de Node y de las dependencias; los arranques siguientes tardan segundos.
+
+Qué hace (`Dockerfile`, `docker-compose.yml`, `docker/entrypoint.sh`):
+
+- **Construcción** (única fase con red): Node 24.22.3 sobre Debian bookworm, fijado por digest;
+  `pnpm install --frozen-lockfile` y `pnpm build` con `PUBLIC_WORLD_SOURCE=api`.
+- **Arranque** (sin red ni sesión de Cloudflare): genera la configuración local, aplica las
+  migraciones de D1 a una base local (la `0002_seed_demo.sql` es el mundo demo) y lanza
+  `wrangler dev --config worker/wrangler.toml` en el puerto 8787. Un solo proceso sirve la web, la
+  API, los WebSocket y el Durable Object, igual que en producción.
+- **Estado** en el volumen `agents-city_demo-data` (`/data`): base D1 local, Durable Object y una
+  `AES_KEY` aleatoria generada en el primer arranque. El contenedor no monta el repositorio: no
+  escribe `worker/.dev.vars` ni `worker/.wrangler/`, y `git status` sigue limpio.
+- **Administración abierta**: la demo usa `DEV_AUTH_BYPASS=true` (sin login; el Worker lo ignora en
+  cuanto existe cualquier `ADMIN_*`). Por eso el puerto se publica **solo en `127.0.0.1`**: no
+  cambies a `8787:8787` si la máquina está en una red compartida.
+
+Parar y limpiar:
+
+```bash
+docker compose down              # para la demo; conserva la base local para el próximo arranque
+docker compose down -v           # además borra el volumen (mundo demo desde cero)
+docker image rm agents-city-demo:local   # opcional: borra la imagen construida
+```
+
+Si algo falla, el contenedor dice en qué paso (`[agents.city] 1/4` … `4/4`) y qué hacer:
+
+| Síntoma | Causa probable | Qué hacer |
+|---------|----------------|-----------|
+| `Bind for 127.0.0.1:8787 failed: port is already allocated` | Otro proceso usa el puerto (p. ej. `pnpm worker:dev`) | Páralo, o cambia el primer `8787` de `ports` en `docker-compose.yml` |
+| `ERROR: no se pudieron aplicar las migraciones de D1` | Base local a medias o de otra versión | `docker compose down -v && docker compose up --build` |
+| `ERROR: falta dist/index.html` | Imagen incompleta | `docker compose build --no-cache` |
+| La construcción se queda en `pnpm install` | Red lenta hacia el registro de npm | Espera o reintenta; las capas ya descargadas quedan en caché |
+
+Esta demo no es un despliegue: no hay connector ni servidores reales, solo el mundo demo. Para
+conectar servidores de verdad, sigue con el despliegue de abajo.
+
 ## Requisitos
 
 - Cuenta de Cloudflare y `wrangler` con sesión iniciada (`pnpm exec wrangler login`).
