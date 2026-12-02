@@ -177,6 +177,7 @@ tests/e2e/                   Playwright
 |-----------|----------------|
 | [`docs/PRD.md`](docs/PRD.md) | Qué se construye, para quién, con qué requisitos y criterios de aceptación |
 | [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md) | Cómo se construye: arquitectura, esquema de datos, fases, seguridad y despliegue |
+| [`docs/ARTICULO.md`](docs/ARTICULO.md) | El relato del proyecto: decisiones, lo que salió mal y lo que aprendí |
 
 ## Estado
 
