@@ -10,8 +10,9 @@ Rama: `feat/fase-5-lanzamiento` · Entrega: commits por unidad + PR al final · 
 
 - Ítem 1 del PRD (**repo público, licencia y contribución**) ya está: `hermes-city` es público, MIT,
   con `CONTRIBUTING.md`, `SECURITY.md` y CI verde (`run 46708732497`).
-- Producción responde en `https://hermes-city.100615052.workers.dev` (200 en `/` y `/api/health`).
-  El nombre anterior (`agents-city`) ya devuelve 404.
+- Producción responde en el subdominio de Workers de la cuenta (`/` y `/api/health` → 200). El nombre
+  anterior ya devuelve 404. (El dominio no se escribe aquí: `check:public` escanea también estas
+  notas y marcaría el subdominio real de la cuenta.)
 - **`agents.stevemoya.me` no resuelve** (curl 000): no hay DNS ni custom domain del Worker.
 - **No existe `docker-compose.yml`**: hoy levantar la ciudad exige pnpm + Node 22 y conocer
   `worker:migrate`, `worker:dev` y `pnpm dev`. Eso incumple el DT de los 5 minutos.

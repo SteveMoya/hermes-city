@@ -56,6 +56,9 @@ además necesita el connector).
   `--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader`). `admin.spec.ts` y las
   specs de vista pública **no** necesitan Worker ni D1: simulan la API con
   `tests/e2e/helpers/mock-api.ts` y `?source=api`. El build e2e no define `PUBLIC_WORLD_SOURCE`.
+- **`check:public` escanea también `.hermes/plans/`**: un subdominio real de Workers, una IP o un
+  correo en las notas de un plan tumban el job «Web y Worker». Escribe el destino como
+  `<tu-subdominio>.workers.dev` en cualquier documento versionado.
 - **Astro 7 admite un solo `astro preview` por proyecto**: un segundo arranque muere con «Another
   astro preview server is already running» y Playwright lo reporta como «Process from
   config.webServer was not able to start». `E2E_PORT` cambia el puerto pero no levanta dos servidores
