@@ -12,6 +12,18 @@ hora en error, se ve en la ciudad antes de abrir una tabla.
 
 ## Cómo arrancar
 
+### En 5 minutos, solo con Docker
+
+```bash
+docker compose up --build       # o scripts/demo.sh, que espera y avisa cuando está lista
+```
+
+Abre `http://localhost:8787`: la ciudad demo con su API, sin Node ni cuenta de Cloudflare. La
+administración está abierta (solo local, publicada en `127.0.0.1`). `docker compose down -v` la
+borra. Detalles y problemas frecuentes en [docs/DEPLOY.md](docs/DEPLOY.md#demo-local-con-docker-sin-cuenta-de-cloudflare).
+
+### Desarrollo
+
 Requisitos: Node 22+ y pnpm.
 
 ```bash
