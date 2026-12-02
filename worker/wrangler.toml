@@ -7,6 +7,15 @@ compatibility_date = "2026-11-20"
 # Un despliegue no borra las variables ni secretos definidos en el dashboard (ADMIN_*, etc.).
 keep_vars = true
 
+# Dominio propio (Fase 5): Cloudflare emite y renueva el certificado del host; no hay que tocar DNS.
+# La zona stevemoya.me tiene que estar en la misma cuenta que despliega; si no, quita este bloque.
+routes = [
+  { pattern = "agents.stevemoya.me", custom_domain = true }
+]
+# Sin esto, wrangler desactiva <tu-subdominio>.workers.dev al desplegar con rutas y esa URL deja de
+# responder (pasó en el primer despliegue con dominio: 404). Se quedan las dos entradas.
+workers_dev = true
+
 # Web estática generada por `pnpm build` (Astro). La API y los WebSocket pasan antes por el
 # Worker; todo lo demás se sirve como archivo estático.
 [assets]

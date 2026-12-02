@@ -179,8 +179,25 @@ propias).
 
 ## 6. Dominio propio
 
-Añade una ruta o dominio personalizado al Worker desde el panel de Cloudflare (Workers →
-hermes-city → Settings → Domains & Routes).
+Ya está declarado en `worker/wrangler.toml` como dominio personalizado: al desplegar, Cloudflare
+crea el registro DNS y emite el certificado, sin tocar nada a mano.
+
+```toml
+routes = [
+  { pattern = "agents.stevemoya.me", custom_domain = true }
+]
+workers_dev = true   # sin esto, desplegar con rutas apaga <tu-subdominio>.workers.dev
+```
+
+Requisitos y trampas, comprobados en el despliegue del 2026-12-01:
+
+- La zona tiene que estar en la **misma cuenta** que despliega, si no wrangler falla al añadir el
+  dominio.
+- La primera vez tarda un par de minutos: hasta que Cloudflare no propaga el host, `curl` devuelve
+  **522** (no es un fallo del Worker).
+- Si quitas `workers_dev = true`, el despliegue desactiva `<tu-subdominio>.workers.dev` y esa URL
+  pasa a **404** aunque el dominio propio siga bien.
+- Cloudflare Access **no** hace falta: el panel ya exige sesión de administrador.
 
 ## Comprobaciones tras desplegar
 
