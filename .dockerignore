@@ -1,0 +1,23 @@
+# Contexto de la imagen de la demo: solo lo necesario para compilar la web y arrancar el Worker.
+# Nada de secretos ni de estado local: .dev.vars y .wrangler se generan dentro del contenedor.
+.git
+node_modules
+dist
+.astro
+.wrangler
+**/.wrangler
+**/.dev.vars
+.env
+.env.*
+# Versionados en git (sin secretos): el build de la imagen ve lo mismo que un clon limpio.
+!.env.example
+!.env.production
+worker/wrangler.deploy.toml
+connector
+dist-connector
+tests/e2e/captures
+test-results
+playwright-report
+odd
+.hermes
+*.log

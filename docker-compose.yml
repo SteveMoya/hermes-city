@@ -1,0 +1,34 @@
+# Demo local de agents.city: `docker compose up` y abre http://localhost:8787.
+# Un solo servicio: la imagen compila la web y `wrangler dev` sirve web + API + WebSocket + D1 local.
+# Sin cuenta ni credenciales de Cloudflare. Detalles: docs/DEPLOY.md («Demo local con Docker»).
+name: agents-city
+
+services:
+  demo:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: agents-city-demo:local
+    init: true
+    # Solo en 127.0.0.1: la demo trae la administración abierta (DEV_AUTH_BYPASS) y no debe
+    # quedar expuesta a la red local.
+    ports:
+      - "127.0.0.1:8787:8787"
+    # Estado de ejecución (D1 local, Durable Object, clave AES de la demo) en un volumen con nombre:
+    # nada se escribe en el repositorio. `docker compose down -v` lo borra.
+    volumes:
+      - demo-data:/data
+    restart: "no"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8787/api/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 5s
+      timeout: 3s
+      start_period: 60s
+      retries: 6
+
+volumes:
+  demo-data:
