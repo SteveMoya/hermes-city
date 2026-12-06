@@ -20,6 +20,7 @@ import {
 } from "../lib/api-client";
 import type { AuditEntry, ConnectorTokenResponse, TerminalMode, WorldSourceKind } from "../lib/protocol";
 import type { Building, ConnectorInfo, ConnectorStatus, StateInfo } from "../lib/types";
+import { UninstallFlow } from "./admin/UninstallFlow";
 
 /* ------------------------------------------------------------------ */
 /* Diálogo modal accesible (lo comparten las confirmaciones y la terminal) */
@@ -318,6 +319,7 @@ export default function ConnectorPanel({
   const [dialog, setDialog] = useState<Dialog>(null);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [revokeText, setRevokeText] = useState("");
+  const [uninstallOpen, setUninstallOpen] = useState(false);
   const [token, setToken] = useState<ConnectorTokenResponse | null>(null);
   const [copyNote, setCopyNote] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -345,6 +347,7 @@ export default function ConnectorPanel({
     setError(null);
     setNotice(null);
     setDialog(null);
+    setUninstallOpen(false);
   }, [building.id]);
 
   // El token se muestra una sola vez: al registrarse un connector nuevo se retira.
@@ -602,6 +605,16 @@ export default function ConnectorPanel({
         >
           Revocar connector
         </button>
+        <button
+          type="button"
+          data-testid="uninstall-connector"
+          className={secondaryButton}
+          disabled={!isApi || !connector || busy}
+          aria-describedby={isApi ? undefined : noteId}
+          onClick={() => setUninstallOpen(true)}
+        >
+          Desinstalar…
+        </button>
       </div>
 
       {error && (
@@ -741,6 +754,15 @@ export default function ConnectorPanel({
             </>
           )}
         </ConfirmDialog>
+      )}
+
+      {uninstallOpen && connector && isApi && (
+        <UninstallFlow
+          building={building}
+          connector={connector}
+          onRevoked={(next) => onConnectorChange?.(building.id, next)}
+          onClose={() => setUninstallOpen(false)}
+        />
       )}
 
       {dialog === "revoke" && connector && (
