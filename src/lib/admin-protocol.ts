@@ -7,11 +7,11 @@
 /* Acciones (lista cerrada: nada de shell libre)                       */
 /* ------------------------------------------------------------------ */
 
-export const SERVER_ACTIONS = ["updates.check", "updates.apply", "av.scan", "reboot", "proc.list", "proc.signal"] as const;
+export const SERVER_ACTIONS = ["updates.check", "updates.apply", "av.scan", "reboot", "proc.list", "proc.signal", "connector.update"] as const;
 export type ServerAction = (typeof SERVER_ACTIONS)[number];
 
 /** Acciones que exigen confirmar escribiendo el nombre del servidor (campo `confirm` del POST). */
-export const CONFIRMED_ACTIONS: readonly ServerAction[] = ["updates.apply", "reboot", "proc.signal"];
+export const CONFIRMED_ACTIONS: readonly ServerAction[] = ["updates.apply", "reboot", "proc.signal", "connector.update"];
 
 export const PROCESS_SIGNALS = ["TERM", "KILL", "HUP"] as const;
 export type ProcessSignal = (typeof PROCESS_SIGNALS)[number];
@@ -217,4 +217,5 @@ export const ACTION_TIMEOUT_MS: Record<ServerAction, number> = {
   reboot: 30_000,
   "proc.list": 15_000,
   "proc.signal": 15_000,
+  "connector.update": 300_000,
 };

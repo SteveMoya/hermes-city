@@ -39,6 +39,7 @@ export const ACTION_LABELS: Record<ServerAction, string> = {
   reboot: "reiniciar el servidor",
   "proc.list": "listar procesos",
   "proc.signal": "enviar una señal a un proceso",
+  "connector.update": "actualizar el connector",
 };
 
 function plural(n: number, one: string, many: string): string {

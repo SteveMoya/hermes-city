@@ -225,7 +225,13 @@ export default function ServerAdminView({ building, initialTab = "updates" }: { 
         VIEW_TABS.map((t) => (
           <div key={t.id} id={`${baseId}-panel-${t.id}`} role="tabpanel" aria-labelledby={`${baseId}-tab-${t.id}`} hidden={tab !== t.id} tabIndex={0} data-testid={`panel-${t.id}`} className="pt-1">
             {tab === t.id && t.id === "updates" && (
-              <UpdatesTab {...common} bundle={bundle} availability={availability} onSettings={(settings) => setBundle({ ...bundle, settings })} />
+              <UpdatesTab
+                {...common}
+                bundle={bundle}
+                availability={availability}
+                connectorVersion={building.connector?.version ?? null}
+                onSettings={(settings) => setBundle({ ...bundle, settings })}
+              />
             )}
             {tab === t.id && t.id === "security" && <SecurityTab {...common} bundle={bundle} availability={availability} />}
             {tab === t.id && t.id === "processes" && <ProcessesTab {...common} bundle={bundle} availability={availability} refresh={refreshProcesses} />}

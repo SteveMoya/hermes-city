@@ -16,9 +16,17 @@ export default function UpdatesTab({
   request,
   trigger,
   onSettings,
-}: TabActions & { bundle: ServerAdminBundle; availability: Availability; onSettings: (settings: ServerSettings) => void }) {
+  connectorVersion,
+}: TabActions & {
+  bundle: ServerAdminBundle;
+  availability: Availability;
+  onSettings: (settings: ServerSettings) => void;
+  /** Versión del connector que está corriendo en ese servidor (null si no la declara). */
+  connectorVersion: string | null;
+}) {
   const { updates, settings } = bundle;
   const [confirming, setConfirming] = useState(false);
+  const [confirmingConnector, setConfirmingConnector] = useState(false);
   const save = useAction();
   const [saved, setSaved] = useState(false);
   const hourId = useId();
@@ -109,6 +117,29 @@ export default function UpdatesTab({
         </ActionButton>
       </div>
 
+      <fieldset className="space-y-2 border border-line p-3" data-testid="connector-update">
+        <legend className={`px-1 ${labelClass}`}>Connector</legend>
+        <p className="text-xs text-ink-dim">
+          {connectorVersion ? (
+            <>
+              Versión instalada <span className="text-ink" data-testid="connector-version">{connectorVersion}</span>.{" "}
+            </>
+          ) : (
+            "Este servidor no declara qué versión del connector tiene. "
+          )}
+          Actualizar descarga la última Release firmada del repositorio, reemplaza el binario y el helper privilegiado, y
+          reinicia el servicio. El panel pierde la conexión unos segundos.
+        </p>
+        <ActionButton
+          testId="btn-connector-update"
+          enabled={canRun}
+          reason={reason}
+          onClick={() => setConfirmingConnector(true)}
+        >
+          Actualizar el connector
+        </ActionButton>
+      </fieldset>
+
       <fieldset className="space-y-2 border border-line p-3" data-testid="auto-update">
         <legend className={`px-1 ${labelClass}`}>Actualización automática</legend>
         <div className="flex flex-wrap items-center gap-3">
@@ -153,6 +184,24 @@ export default function UpdatesTab({
         {!availability.enabled && availability.reason && <p className="text-[11px] text-ink-dim">{availability.reason}</p>}
         <ErrorLine message={save.error} />
       </fieldset>
+
+      {confirmingConnector && (
+        <TypedConfirm
+          title="Actualizar el connector"
+          serverName={serverName}
+          confirmLabel="Actualizar el connector"
+          onCancel={() => setConfirmingConnector(false)}
+          onConfirm={async (typed) => {
+            await request({ action: "connector.update", confirm: typed });
+            setConfirmingConnector(false);
+          }}
+        >
+          <p>
+            Se instalará la última Release firmada en <strong>{serverName}</strong> y el servicio se reiniciará en unos
+            segundos. Si la Release no tiene firma válida, no se toca nada.
+          </p>
+        </TypedConfirm>
+      )}
 
       {confirming && (
         <TypedConfirm

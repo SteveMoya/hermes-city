@@ -29,6 +29,7 @@ export const ACTION_LABELS: Record<ServerAction, string> = {
   "av.scan": "Escanear en busca de virus",
   reboot: "Reiniciar",
   "proc.list": "Listar procesos",
+  "connector.update": "Actualizar el connector",
   "proc.signal": "Señal a proceso",
 };
 
