@@ -243,8 +243,19 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
     } else if (record.action === "av.scan" && bundle.security) {
       bundle.security = { ...bundle.security, measuredAt: at };
       record.summary = "Escaneo terminado";
-    } else if (record.action === "proc.list" && bundle.processes) {
-      bundle.processes = { ...bundle.processes, measuredAt: at };
+    } else if (record.action === "proc.list") {
+      // Como el connector real: la primera medición llega con la lista, no solo con la hora.
+      bundle.processes = bundle.processes
+        ? { ...bundle.processes, measuredAt: at }
+        : {
+            measuredAt: at,
+            processes: [
+              { pid: 1, name: "systemd", user: "root", cpuPercent: 0.1, memBytes: 12_288, cmd: "/sbin/init" },
+              { pid: 812, name: "node", user: "agentscity", cpuPercent: 3.4, memBytes: 92_160, cmd: "node server.js" },
+              { pid: 998, name: "postgres", user: "postgres", cpuPercent: 1.2, memBytes: 240_640, cmd: "postgres -D /var/lib/postgresql" },
+              { pid: 1204, name: "nginx", user: "www-data", cpuPercent: 0.3, memBytes: 8_192, cmd: "nginx: worker process" },
+            ],
+          };
       record.summary = "Procesos listados";
     } else if (record.action === "reboot") record.summary = "Reinicio programado";
     else if (record.action === "proc.signal") record.summary = `Señal ${record.args?.signal ?? "TERM"} enviada al PID ${record.args?.pid ?? 0}`;
