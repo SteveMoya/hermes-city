@@ -89,7 +89,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
   if command -v systemctl >/dev/null 2>&1; then
     systemctl disable --now "$UNIT_NAME" >/dev/null 2>&1 || true
   fi
-  rm -f "$UNIT" "$BIN" "$HELPER" "$SUDOERS"
+  rm -f "$UNIT" "$BIN" "$HELPER" "$SUDOERS" "$CONFIG.new"
   if command -v systemctl >/dev/null 2>&1; then systemctl daemon-reload >/dev/null 2>&1 || true; fi
   if [ "$PURGE" -eq 1 ]; then
     rm -rf "$STATE"
@@ -204,22 +204,32 @@ else
   rm -f "$SUDOERS" "$HELPER"
 fi
 
-# --- Registro (solo si aún no está registrado: reejecutar conserva el registro) --------------------
+# --- Registro --------------------------------------------------------------------------------------
+# Un `--token` significa «regístrame ahora»: sustituye el registro guardado. Conservarlo era el fallo
+# que dejaba un servidor muerto tras desinstalar sin --purge (o tras revocar): el servicio arrancaba con
+# un secreto ya invalidado, el panel seguía en «sin connector» y el instalador decía «listo».
+# El registro nuevo se escribe aparte y solo sustituye al bueno si el servidor lo acepta.
 FLAGS=""
 if [ "$ALLOW_ACTIONS" -eq 1 ]; then FLAGS="$FLAGS --allow-actions"; fi
 if [ "$RUN_USER" = "root" ]; then ROOT_FLAG=" --allow-root"; else ROOT_FLAG=""; fi
-if [ -f "$CONFIG" ]; then
-  log "ya hay un registro en $CONFIG: se conserva"
+if [ -z "$TOKEN" ]; then
+  log "sin --token: se conserva el registro existente en $CONFIG"
 else
-  if command -v runuser >/dev/null 2>&1; then
-    # shellcheck disable=SC2086
-    # El token entra por stdin: en argv se vería en `ps` mientras corre el registro.
-    printf '%s\n' "$TOKEN" | runuser -u "$RUN_USER" -- "$BIN" register --url "$URL" --token-stdin --config "$CONFIG"$ROOT_FLAG$FLAGS >/dev/null \
-      || die "el registro falló (¿token caducado o ya usado? genera uno nuevo)"
-  else
-    die "falta runuser para ejecutar el registro como $RUN_USER"
+  command -v runuser >/dev/null 2>&1 || die "falta runuser para ejecutar el registro como $RUN_USER"
+  NEW_CONFIG="$CONFIG.new"
+  rm -f "$NEW_CONFIG"
+  # shellcheck disable=SC2086
+  # El token entra por stdin: en argv se vería en `ps` mientras corre el registro.
+  if ! printf '%s\n' "$TOKEN" | runuser -u "$RUN_USER" -- "$BIN" register --url "$URL" --token-stdin --config "$NEW_CONFIG"$ROOT_FLAG$FLAGS >/dev/null; then
+    rm -f "$NEW_CONFIG"
+    if [ -f "$CONFIG" ]; then
+      die "el registro falló (¿token caducado o ya usado?): genera un token nuevo y repite el comando. Se conserva el registro anterior en $CONFIG, que puede estar revocado"
+    fi
+    die "el registro falló (¿token caducado o ya usado?): genera un token nuevo en el panel"
   fi
-  chmod 0600 "$CONFIG" 2>/dev/null || true
+  chmod 0600 "$NEW_CONFIG" 2>/dev/null || true
+  mv -f "$NEW_CONFIG" "$CONFIG"
+  log "registro nuevo guardado en $CONFIG (sustituye al anterior)"
 fi
 
 # --- Unidad systemd --------------------------------------------------------------------------------
@@ -262,4 +272,18 @@ fi
 
 systemctl daemon-reload
 systemctl enable --now "$UNIT_NAME"
+# `enable --now` devuelve 0 aunque el servicio muera al instante (registro rechazado, configuración
+# inválida). Sin comprobarlo, el instalador decía «listo» con el conector caído.
+if command -v systemctl >/dev/null 2>&1; then
+  tries=0
+  while [ "$tries" -lt 3 ] && ! systemctl is-active --quiet "$UNIT_NAME" >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    sleep 1
+  done
+  if ! systemctl is-active --quiet "$UNIT_NAME" >/dev/null 2>&1; then
+    systemctl status "$UNIT_NAME" --no-pager 2>/dev/null || true
+    command -v journalctl >/dev/null 2>&1 && journalctl -u "$UNIT_NAME" -n 20 --no-pager 2>/dev/null
+    die "$UNIT_NAME no quedó activo: el conector no está funcionando (revisa «journalctl -u $UNIT_NAME -e»)"
+  fi
+fi
 log "listo: el servidor aparecerá en la ciudad en unos segundos (systemctl status $UNIT_NAME)"

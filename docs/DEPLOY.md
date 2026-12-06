@@ -158,8 +158,11 @@ escribir en `/usr/local/bin`).
 > arriba); a partir de ahí, todas las actualizaciones se hacen desde el panel, incluidos los cambios del
 > propio helper.
 
-**Actualizar a mano:** vuelve a ejecutar la misma línea (con `--version` si quieres fijar una): se sustituye el
-binario y se conserva el registro existente. **Desinstalar**, en orden:
+**Actualizar a mano:** vuelve a ejecutar la misma línea **sin `--token`** (con `--version` si quieres fijar una):
+se sustituye el binario y se conserva el registro existente. Con `--token` se vuelve a registrar y el registro
+anterior se reemplaza —es la salida cuando el connector había quedado revocado—, y si el registro falla
+(token caducado o ya usado) el anterior queda intacto y el instalador termina con error. Al final comprueba que
+el servicio quedó activo: si no, no dice «listo» y muestra el `journalctl` del fallo. **Desinstalar**, en orden:
 
 1. En la ficha del servidor, **Conector → Desinstalar…**: el flujo revoca el connector (corta la
    conexión en el acto), te da el comando exacto según cómo lo instalaste y termina comprobando que el

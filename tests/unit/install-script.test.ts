@@ -68,9 +68,27 @@ cp "$FIXTURES/$(basename "$url")" "$out"`);
   // getent group docker: existe solo si FAKE_DOCKER_GROUP está definida (Docker instalado en el servidor).
   stub("getent", `[ "$1" = group ] && [ "$2" = docker ] && [ -n "\${FAKE_DOCKER_GROUP:-}" ]`);
   for (const name of ["usermod", "gpasswd"]) stub(name, `echo "${name} $*" >> "$STUB_LOG"\nexit 0`);
-  for (const name of ["systemctl", "useradd", "userdel", "groupdel", "chown", "runuser", "visudo", "apt-get", "dnf", "pacman"]) {
+  for (const name of ["useradd", "userdel", "groupdel", "chown", "visudo", "apt-get", "dnf", "pacman"]) {
     stub(name, `echo "${name} $*" >> "$STUB_LOG"\n[ "${name}" = visudo ] && [ -n "\${FAKE_VISUDO_FAIL:-}" ] && exit 1\nexit 0`);
   }
+  // runuser: emula `register` escribiendo la config que indique --config (salvo FAKE_REGISTER_FAIL,
+  // que simula un token caducado o ya usado).
+  stub(
+    "runuser",
+    `echo "runuser $*" >> "$STUB_LOG"
+cfg=""
+while [ $# -gt 0 ]; do case "$1" in --config) cfg="$2"; shift 2;; *) shift;; esac; done
+[ -n "\${FAKE_REGISTER_FAIL:-}" ] && exit 1
+[ -n "$cfg" ] && printf '%s\\n' '{"url":"registro-nuevo"}' > "$cfg"
+exit 0`,
+  );
+  // systemctl: FAKE_SERVICE_DEAD simula que el servicio no queda activo tras `enable --now`.
+  stub(
+    "systemctl",
+    `echo "systemctl $*" >> "$STUB_LOG"
+[ "$1" = is-active ] && [ -n "\${FAKE_SERVICE_DEAD:-}" ] && exit 3
+exit 0`,
+  );
 }
 
 function run(args: string[], env: Record<string, string> = {}) {
@@ -138,7 +156,7 @@ describe("public/install.sh", () => {
     expect(register).toHaveLength(1);
     expect(register[0]).toContain("register --url https://vps-demo.example --token-stdin");
     expect(register[0]).not.toContain(SECRET);
-    expect(register[0]).toContain("--config /var/lib/agents-city/connector.json".replace("/var", join(root, "var")));
+    expect(register[0]).toContain("--config /var/lib/agents-city/connector.json.new".replace("/var", join(root, "var")));
     expect(statSync(join(root, "usr/local/bin/agents-city-connector")).mode & 0o777).toBe(0o755);
   });
 
@@ -214,7 +232,7 @@ describe("public/install.sh", () => {
     expect(r.calls).not.toContain("systemctl enable");
   });
 
-  it("es idempotente: reejecutar actualiza el binario y conserva el registro", () => {
+  it("sin --token conserva el registro existente y actualiza el binario", () => {
     expect(run(base).status).toBe(0);
     const config = join(root, "var/lib/agents-city/connector.json");
     mkdirSync(join(root, "var/lib/agents-city"), { recursive: true });
@@ -224,13 +242,53 @@ describe("public/install.sh", () => {
     const sums = spawnSync("sha256sum", ["agents-city-connector-linux-amd64", "agents-city-connector-linux-arm64", "agents-city-helper.sh"], { cwd: fixtures, encoding: "utf8" });
     writeFileSync(join(fixtures, "SHA256SUMS"), sums.stdout);
     signFile(fixtures, "SHA256SUMS", signingKey);
-    const second = run(base, { FAKE_USER_EXISTS: "1" });
+    const second = run(["--url", "https://vps-demo.example"], { FAKE_USER_EXISTS: "1" });
     expect(second.status, second.out).toBe(0);
     expect(readFileSync(join(root, "usr/local/bin/agents-city-connector"), "utf8")).toContain("nuevo");
     expect(readFileSync(config, "utf8")).toBe('{"existing":true}');
-    expect(second.calls).not.toContain("register");
+    expect(second.calls).not.toContain("runuser");
     expect(second.calls).not.toContain("useradd");
   });
+
+  // El fallo reportado: instalar, desinstalar sin --purge (o revocar) y reinstalar dejaba el
+  // connector.json viejo con un secreto ya invalidado, el instalador decía «listo» y el panel seguía
+  // en «sin connector». Un --token *** significa «regístrame ahora».
+  it("con --token nuevo reemplaza el registro anterior aunque exista", () => {
+    const config = join(root, "var/lib/agents-city/connector.json");
+    mkdirSync(join(root, "var/lib/agents-city"), { recursive: true });
+    writeFileSync(config, '{"url":"registro-revocado"}');
+    const r = run(base, { FAKE_USER_EXISTS: "1" });
+    expect(r.status, r.out).toBe(0);
+    expect(readFileSync(config, "utf8")).toContain("registro-nuevo");
+    expect(existsSync(`${config}.new`)).toBe(false);
+    const register = r.calls.split("\n").filter((l) => l.startsWith("runuser"));
+    expect(register).toHaveLength(1);
+    expect(register[0]).toContain(`--config ${config}.new`);
+    expect(r.out).toContain("registro nuevo guardado");
+    expect(r.calls).toContain("systemctl enable --now agents-city-connector.service");
+  });
+
+  it("si el registro falla no arranca nada y conserva el anterior intacto", () => {
+    const config = join(root, "var/lib/agents-city/connector.json");
+    mkdirSync(join(root, "var/lib/agents-city"), { recursive: true });
+    writeFileSync(config, '{"existing":true}');
+    const r = run(base, { FAKE_USER_EXISTS: "1", FAKE_REGISTER_FAIL: "1" });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toMatch(/token/i);
+    expect(readFileSync(config, "utf8")).toBe('{"existing":true}');
+    expect(existsSync(`${config}.new`)).toBe(false);
+    expect(r.calls).not.toContain("systemctl enable --now");
+    expect(r.out).not.toContain("listo");
+  });
+
+  // `systemctl enable --now` devuelve 0 aunque el servicio muera al instante: sin comprobarlo el
+  // instalador decía «listo» con el conector caído.
+  it("no dice «listo» si el servicio no queda activo", () => {
+    const r = run(base, { FAKE_SERVICE_DEAD: "1" });
+    expect(r.status).not.toBe(0);
+    expect(r.out).not.toContain("listo");
+    expect(r.out).toContain("agents-city-connector.service");
+  }, 20_000);
 
   it("--uninstall sin instalación previa no falla", () => {
     const r = run(["--uninstall"]);
