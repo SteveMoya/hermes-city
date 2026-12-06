@@ -257,7 +257,8 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
             ],
           };
       record.summary = "Procesos listados";
-    } else if (record.action === "reboot") record.summary = "Reinicio programado";
+    } else if (record.action === "connector.update") record.summary = "connector actualizado a v0.5.0; el servicio se reinicia en 5 s";
+    else if (record.action === "reboot") record.summary = "Reinicio programado";
     else if (record.action === "proc.signal") record.summary = `Señal ${record.args?.signal ?? "TERM"} enviada al PID ${record.args?.pid ?? 0}`;
   };
 
@@ -350,7 +351,7 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
       const bundle = bundleOf(id);
       if (!bundle.capabilities.allowActions || building.connector?.status !== "online") return json(route, 409, { error: "Connector sin conexión o sin acciones" });
       if (bundle.actions.some((a) => a.status === "pending" || a.status === "running")) return json(route, 429, { error: "Hay una acción en curso" });
-      if (["updates.apply", "reboot", "proc.signal"].includes(input.action) && input.confirm !== building.name) {
+      if (["updates.apply", "reboot", "proc.signal", "connector.update"].includes(input.action) && input.confirm !== building.name) {
         return json(route, 422, { error: "El nombre escrito no coincide con el del servidor" });
       }
       const record: ActionRecord = { id: `act-${++counter}`, buildingId: id, action: input.action, args: input.args ?? null, status: "pending", requestedAt: new Date().toISOString(), finishedAt: null, summary: null };

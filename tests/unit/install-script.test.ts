@@ -193,7 +193,7 @@ describe("public/install.sh", () => {
     // Subcomandos explícitos: ninguna regla da al servicio el helper con argumentos arbitrarios.
     const rule = rules.find((l) => /^agentscity\s+ALL=\(root\)\s+NOPASSWD:/.test(l)) ?? "";
     const grants = rule.replace(/^.*NOPASSWD:\s*/, "").split(",").map((g) => g.trim());
-    expect(grants.map((g) => g.replace(/^\S*agents-city-helper\s*/, ""))).toEqual(["updates-apply", "reboot", "kill *"]);
+    expect(grants.map((g) => g.replace(/^\S*agents-city-helper\s*/, ""))).toEqual(["updates-apply", "reboot", "kill *", "self-update *"]);
     expect(sudoers).not.toMatch(/ALL=\(ALL\)|NOPASSWD:\s*ALL/);
     expect(r.calls).toContain("visudo -cf");
     const unit = readFileSync(join(root, "etc/systemd/system/agents-city-connector.service"), "utf8");
