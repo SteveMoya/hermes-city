@@ -1,6 +1,6 @@
 # Fase 5 — Lanzamiento
 
-Estado: **tareas hechas y verificadas el 2026-12-02; pendiente el push** (decisión de Steve).
+Estado: **CERRADA (2026-12-06)** — CI en verde en `2bb13ae` (run `47675871659`), 43/43 e2e.
 
 Objetivo: que un tercero clone el repositorio y vea la ciudad en menos de 5 minutos, que la instancia
 pública viva en dominio propio con HTTPS, y que el proyecto se pueda presentar (capturas, GIF, caso de
@@ -88,7 +88,10 @@ DNS; T4 y T5 esperan a T3.
    `/api/auth/me` → `{"authenticated":false}`. `<tu-subdominio>.workers.dev` sigue en 200.
 3. `pnpm check` 0/0/0 · `pnpm worker:check` ok · `pnpm test:unit` **1163** · build api +
    `check:public --dist` sin hallazgos (307 ficheros) · `pnpm test:e2e` **41/41** en 10,1 min.
-4. Pendiente: push y CI.
+4. Push `8573ef7..cbbf881` con CI en verde (run `47667543143`).
+5. Añadido después, a petición de Steve: **flujo guiado de desinstalación** en la app
+   (`Conector → Desinstalar…`: revocar, comandos según cómo se instaló, comprobar) con dos pruebas
+   nuevas; e2e **43/43** en 10,0 min y CI en verde en `2bb13ae` (run `47675871659`).
 
 Trampas nuevas, ya en `AGENTS.md` y `docs/DEPLOY.md`: `check:public` escanea `.hermes/plans/` (rompió
 el CI con el subdominio real escrito aquí); desplegar con `routes` y sin `workers_dev = true` apaga
