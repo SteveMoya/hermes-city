@@ -146,14 +146,24 @@ puede llevar `NoNewPrivileges` (sudo lo necesita). Sin `--allow-actions` no hay 
 unidad sí lleva `NoNewPrivileges=yes`.
 
 **Actualizar:** vuelve a ejecutar la misma línea (con `--version` si quieres fijar una): se sustituye el
-binario y se conserva el registro existente. **Desinstalar:**
+binario y se conserva el registro existente. **Desinstalar**, en orden:
+
+1. En la ficha del servidor, **Conector → Desinstalar…**: el flujo revoca el connector (corta la
+   conexión en el acto), te da el comando exacto según cómo lo instalaste y termina comprobando que el
+   edificio queda «sin conector». Es el camino recomendado porque no deja el connector vivo contra un
+   token ya revocado.
+2. En la máquina:
 
 ```bash
 curl -fsSL https://<tu-subdominio>.workers.dev/install.sh | sudo sh -s -- --uninstall          # conserva /var/lib/agents-city
 curl -fsSL https://<tu-subdominio>.workers.dev/install.sh | sudo sh -s -- --uninstall --purge  # borra también config y usuario
 ```
 
-Elimina además el edificio en la interfaz para revocar el connector en el Worker.
+Si lo instalaste a mano como tu usuario (`register` + `run`, sin servicio), no hay nada que
+desinstalar: `pkill -f agents-city-connector` y `rm -rf ~/.config/agents-city`.
+
+Elimina además el edificio en la interfaz si quieres borrar sus pisos, agentes y métricas (la
+auditoría se conserva).
 
 **Publicar una Release** (lo hace el mantenedor): `git tag vX.Y.Z && git push origin vX.Y.Z`; el workflow
 `release.yml` compila `linux/amd64` y `linux/arm64` (`CGO_ENABLED=0`, `-trimpath`), genera `SHA256SUMS`

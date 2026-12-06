@@ -66,7 +66,9 @@ hacia el Worker (no hay que abrir puertos ni guardar claves SSH en Cloudflare). 
 reales cada 30 s y el estado en vivo de los agentes de Hermes (`~/.hermes`, solo metadatos).
 
 Instalación recomendada (un comando por servidor): en «Nuevo servidor» el asistente muestra la línea con
-tu token; pégala en el servidor y el edificio se enciende.
+tu token; pégala en el servidor y el edificio se enciende. Para quitarlo, la ficha del servidor tiene
+**Conector → Desinstalar…**: un flujo de tres pasos que revoca el acceso, da el comando exacto para la
+máquina (servicio con `sudo` o ejecución manual como tu usuario) y comprueba que no queda ninguno.
 
 ```bash
 curl -fsSL https://<tu-subdominio>.workers.dev/install.sh | sudo sh -s -- \
