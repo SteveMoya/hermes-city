@@ -130,7 +130,8 @@ ese poder. Para evitarlo: `--no-docker-group` (también retira una pertenencia a
 
 El token (un solo uso, caduca a los 10 min) sí aparece en la línea de comandos del propio instalador mientras
 corre; el registro interno lo recibe por stdin. Con `--allow-actions`, sudoers solo permite al servicio
-`agents-city-helper updates-apply`, `reboot` y `kill <pid> <señal>`; el helper valida además sus argumentos.
+`agents-city-helper updates-apply`, `reboot`, `kill <pid> <señal>` y `self-update [latest|vX.Y.Z]`; el helper
+valida además sus argumentos.
 
 Qué hace: detecta la arquitectura (amd64/arm64), descarga el binario, el helper y `SHA256SUMS` de la
 Release de GitHub y **verifica el checksum antes de instalar nada** (si no coincide, aborta sin tocar el
@@ -145,7 +146,19 @@ de `register`; nunca se imprime ni queda en la unidad) y arranca el servicio sys
 puede llevar `NoNewPrivileges` (sudo lo necesita). Sin `--allow-actions` no hay helper ni sudoers, y la
 unidad sí lleva `NoNewPrivileges=yes`.
 
-**Actualizar:** vuelve a ejecutar la misma línea (con `--version` si quieres fijar una): se sustituye el
+**Actualizar desde el panel (recomendado):** en la administración del servidor, pestaña
+**Actualizaciones → Connector → «Actualizar el connector»**. Pide escribir el nombre del servidor y lanza
+`agents-city-helper self-update`, que descarga la última Release, **verifica la firma de `SHA256SUMS` y los
+checksums**, reemplaza el binario y el helper, y programa el reinicio del servicio (unos segundos). El panel
+pierde la conexión mientras reinicia y vuelve solo. Requiere `--allow-actions` (sin helper no hay forma de
+escribir en `/usr/local/bin`).
+
+> **Primera actualización, una sola vez por servidor:** los connectors instalados antes de que existiera
+> `self-update` tienen un helper que no conoce el subcomando. Hay que reinstalar a mano una vez (la línea de
+> arriba); a partir de ahí, todas las actualizaciones se hacen desde el panel, incluidos los cambios del
+> propio helper.
+
+**Actualizar a mano:** vuelve a ejecutar la misma línea (con `--version` si quieres fijar una): se sustituye el
 binario y se conserva el registro existente. **Desinstalar**, en orden:
 
 1. En la ficha del servidor, **Conector → Desinstalar…**: el flujo revoca el connector (corta la
