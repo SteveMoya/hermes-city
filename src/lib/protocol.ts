@@ -139,7 +139,7 @@ export interface ConnectorTokenRequest {
 export interface ConnectorTokenResponse {
   token: string; // se muestra una sola vez; en D1 solo queda su hash
   expiresAt: string;
-  /** Comando listo para copiar en el servidor (sin secretos aparte del token de un uso). */
+  /** Comando listo para copiar en el servidor: el instalador (servicio systemd), sin secretos aparte del token de un uso. */
   installCommand: string;
 }
 

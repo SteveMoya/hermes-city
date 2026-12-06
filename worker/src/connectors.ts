@@ -83,9 +83,14 @@ export async function mintConnectorToken(now: number, random: () => string = () 
   };
 }
 
-/** Comando listo para copiar en el servidor. El token es de un solo uso y caduca en 10 min. */
+/**
+ * Comando listo para copiar en el servidor. Es el instalador, no `register && run`: deja el connector
+ * como servicio (usuario propio, unidad systemd), verifica la firma de la Release y reaprovecha un
+ * registro viejo. `register && run` exigía el binario ya instalado, fallaba al ejecutarse como root y
+ * dejaba un proceso en primer plano que moría con la sesión. El token es de un solo uso (10 min).
+ */
 export function installCommand(origin: string, token: string): string {
-  return `agents-city-connector register --url '${origin}' --token '${token}' && agents-city-connector run`;
+  return `curl -fsSL '${origin}/install.sh' | sudo sh -s -- --url '${origin}' --token '${token}'`;
 }
 
 // --- Registro ---

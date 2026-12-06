@@ -74,9 +74,9 @@ describe("mintConnectorToken", () => {
     expect(other.token).not.toBe(minted.token);
   });
 
-  it("el comando de instalación lleva el origen y el token entre comillas", () => {
+  it("el comando de instalación es el instalador (servicio, no un proceso en primer plano)", () => {
     expect(installCommand("https://agents.example.com", "tok_123")).toBe(
-      "agents-city-connector register --url 'https://agents.example.com' --token 'tok_123' && agents-city-connector run",
+      "curl -fsSL 'https://agents.example.com/install.sh' | sudo sh -s -- --url 'https://agents.example.com' --token 'tok_123'",
     );
   });
 });

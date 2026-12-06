@@ -650,7 +650,8 @@ export default function ConnectorPanel({
             Comando de instalación · se muestra una sola vez
           </p>
           <p className="leading-relaxed text-ink-dim">
-            Ejecútalo en el servidor con un usuario sin privilegios. El token es de un solo uso; no lo compartas.
+            Ejecútalo en el servidor: instala el connector como servicio, así que pide sudo. No lo ejecutes con <code>register</code> y{" "}
+            <code>run</code> a mano: como root se niega a arrancar y el proceso muere al cerrar la sesión. El token es de un solo uso.
           </p>
           <pre
             className="max-h-40 overflow-auto whitespace-pre-wrap break-all border border-line bg-night p-2 text-[11px] text-ink"
