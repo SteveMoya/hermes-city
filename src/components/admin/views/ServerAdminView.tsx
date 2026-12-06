@@ -131,6 +131,18 @@ export default function ServerAdminView({ building, initialTab = "updates" }: { 
     },
     [building.id, follow],
   );
+  /** Igual que `request`, pero espera a que la acción termine: el refresco de procesos necesita saber cuándo acaba. */
+  const requestAndWait = useCallback(
+    async (req: ActionRequest) => {
+      const record = await requestAction(building.id, req, { signal: controller.current.signal });
+      if (!alive.current) return;
+      setError(null);
+      setActive(record);
+      await follow(record);
+    },
+    [building.id, follow],
+  );
+
   const trigger = useCallback(
     (req: ActionRequest) => {
       request(req).catch((caught: unknown) => {
@@ -144,13 +156,17 @@ export default function ServerAdminView({ building, initialTab = "updates" }: { 
     if (following.current) return;
     if (availability.enabled && reboot.phase === "idle") {
       // 429 (otra acción en curso) en el refresco automático no es un error que mostrar.
-      request({ action: "proc.list" }).catch((caught: unknown) => {
+      return requestAndWait({ action: "proc.list" }).catch(async (caught: unknown) => {
         if (isAbort(caught) || !alive.current) return;
-        if (caught instanceof ApiError && caught.status === 429) void load();
-        else setError(errorText(caught));
+        if (caught instanceof ApiError && caught.status === 429) {
+          await load();
+          return;
+        }
+        setError(errorText(caught));
       });
-    } else void load();
-  }, [availability.enabled, reboot.phase, request, load]);
+    }
+    return load();
+  }, [availability.enabled, reboot.phase, requestAndWait, load]);
 
   const onTabKey = (event: KeyboardEvent<HTMLButtonElement>) => {
     const next = tabAfterKey(tab, event.key);
@@ -180,7 +196,7 @@ export default function ServerAdminView({ building, initialTab = "updates" }: { 
         </p>
       )}
 
-      <div role="tablist" aria-label="Administración del servidor" className="flex gap-1 overflow-x-auto border-b border-line">
+      <div role="tablist" aria-label="Administración del servidor" className="flex gap-1 overflow-x-auto overflow-y-hidden border-b border-line">
         {VIEW_TABS.map((t) => (
           <button
             key={t.id}
@@ -193,7 +209,7 @@ export default function ServerAdminView({ building, initialTab = "updates" }: { 
             tabIndex={tab === t.id ? 0 : -1}
             onClick={() => setTab(t.id)}
             onKeyDown={onTabKey}
-            className={`-mb-px shrink-0 border-b-2 px-3 py-1.5 text-[11px] uppercase tracking-[0.1em] ${tab === t.id ? "border-accent text-accent" : "border-transparent text-ink-dim hover:text-ink"}`}
+            className={`relative shrink-0 px-3 py-1.5 text-[11px] uppercase tracking-[0.1em] after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 ${tab === t.id ? "text-accent after:bg-accent" : "text-ink-dim after:bg-transparent hover:text-ink"}`}
           >
             {t.label}
           </button>

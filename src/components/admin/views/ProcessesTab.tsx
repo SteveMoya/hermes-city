@@ -24,7 +24,8 @@ export default function ProcessesTab({
   serverName,
   request,
   refresh,
-}: TabActions & { bundle: ServerAdminBundle; availability: Availability; refresh: () => void }) {
+}: TabActions & { bundle: ServerAdminBundle; availability: Availability; refresh: () => void | Promise<void> }) {
+  const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState("");
   const [sortKey, setSortKey] = useState<ProcessSortKey>("cpu");
   const [dir, setDir] = useState<SortDir>("desc");
@@ -33,12 +34,22 @@ export default function ProcessesTab({
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
 
+  // La petición al connector tarda: sin un estado propio la tab parece congelada.
+  const reload = () => {
+    const pending = refreshRef.current();
+    if (!pending) return;
+    setLoading(true);
+    void Promise.resolve(pending).finally(() => setLoading(false));
+  };
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+
   // Refresco automático mientras la pestaña está abierta y visible; se pausa con un diálogo abierto.
   const paused = target !== null;
   useEffect(() => {
     if (paused) return;
     const id = window.setInterval(() => {
-      if (!document.hidden) refreshRef.current();
+      if (!document.hidden) reloadRef.current();
     }, PROCESS_REFRESH_MS);
     return () => window.clearInterval(id);
   }, [paused]);
@@ -74,7 +85,7 @@ export default function ProcessesTab({
             className={inputClass}
           />
         </div>
-        <ActionButton testId="btn-proc-refresh" enabled onClick={refresh}>
+        <ActionButton testId="btn-proc-refresh" enabled onClick={reload}>
           Actualizar
         </ActionButton>
       </div>
@@ -83,15 +94,36 @@ export default function ProcessesTab({
         {!availability.enabled && " Sin acciones activadas se muestra la última medición disponible."}
       </p>
 
-      {!state ? (
+      {loading && !state ? (
+        <div data-testid="proc-loading" role="status" className="border border-line">
+          <p className="px-2 py-1.5 text-[11px] text-ink-dim">Pidiendo la lista de procesos al connector…</p>
+          <ul aria-hidden="true" className="space-y-1 border-t border-line p-2">
+            {Array.from({ length: 6 }, (_, i) => (
+              <li key={i} className="h-4 animate-pulse bg-line/50" style={{ width: `${92 - i * 7}%` }} />
+            ))}
+          </ul>
+        </div>
+      ) : !state ? (
         <p className="border border-line p-3 text-xs text-ink-dim" data-testid="proc-empty">
           Aún no hay una lista de procesos medida.{availability.enabled ? " Pulsa «Actualizar» para pedirla al connector." : ""}
         </p>
       ) : (
         <>
-          <MeasuredAt iso={state.measuredAt} />
+          <div className="flex flex-wrap items-baseline gap-2">
+            <MeasuredAt iso={state.measuredAt} />
+            {loading && <span className="text-[11px] text-ink-dim" data-testid="proc-updating">Actualizando…</span>}
+          </div>
           <div className={`${tableWrap} max-h-[46dvh] overflow-y-auto`} data-testid="proc-table-wrap">
-            <table className="w-full min-w-[640px] text-left text-[11px]" data-testid="proc-table">
+            <table className="w-full min-w-[640px] table-fixed border-collapse text-left text-[11px]" data-testid="proc-table">
+              <colgroup>
+                <col className="w-[8%]" />
+                <col className="w-[18%]" />
+                <col className="w-[13%]" />
+                <col className="w-[8%]" />
+                <col className="w-[10%]" />
+                <col />
+                <col className="w-[20%]" />
+              </colgroup>
               <caption className="sr-only">Procesos de {serverName}, {rows.length} mostrados</caption>
               <thead className="sticky top-0 bg-panel text-ink-dim">
                 <tr>
