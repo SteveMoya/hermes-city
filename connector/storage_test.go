@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -264,6 +265,94 @@ func TestStorageWriteRequiresAllowFilesWrite(t *testing.T) {
 	}
 }
 
+func TestStorageWriteBackupDoesNotFollowPlantedSymlink(t *testing.T) {
+	// El nombre del `.bak` lo construye el connector (segundos predecibles), así que un enlace sembrado
+	// dentro de la raíz con ese nombre haría que la COPIA escribiera fuera. La copia no debe seguir
+	// enlaces: si el nombre ya existe, se busca otro.
+	root := t.TempDir()
+	target := filepath.Join(root, "nginx.conf")
+	mustWrite(t, target, "viejo\n")
+	victim := filepath.Join(t.TempDir(), "victima.txt")
+	mustWrite(t, victim, "SECRETO-INTACTO")
+	m := newStorageManager(t, []string{root}, true)
+	m.now = func() time.Time { return time.Date(2026, 12, 6, 13, 14, 15, 0, time.UTC) }
+	planted := target + ".bak-20261206131415"
+	if err := os.Symlink(victim, planted); err != nil {
+		t.Skipf("sin enlaces simbólicos: %v", err)
+	}
+	res := storageCall(t, m, "wb-1", "write", `{"path":"`+target+`","base64":"`+b64("nuevo\n")+`","backup":true}`)
+	if res["status"] != "ok" {
+		t.Fatalf("%+v", res)
+	}
+	if body, err := os.ReadFile(victim); err != nil || string(body) != "SECRETO-INTACTO" {
+		t.Fatalf("la copia siguió el enlace y pisó la víctima: %q %v", body, err)
+	}
+	written := storageData(t, res, "written")
+	backup, _ := written["backupPath"].(string)
+	if backup == "" || backup == planted {
+		t.Fatalf("no se eligió un nombre libre para la copia: %+v", written)
+	}
+	if body, err := os.ReadFile(backup); err != nil || string(body) != "viejo\n" {
+		t.Fatalf("copia: %q %v", body, err)
+	}
+}
+
+func TestStorageWriteKeepsSpecialModeBits(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "helper")
+	mustWrite(t, target, "viejo\n")
+	// Ojo: en Go los bits especiales no van en el literal octal (0o4755 se queda en 0755); se piden
+	// con las constantes de FileMode.
+	if err := os.Chmod(target, 0o755|os.ModeSetuid); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(target); err != nil || info.Mode()&os.ModeSetuid == 0 {
+		t.Skipf("el sistema de ficheros no conserva setuid: %v %v", info.Mode(), err)
+	}
+	m := newStorageManager(t, []string{root}, true)
+	res := storageCall(t, m, "wb-2", "write", `{"path":"`+target+`","base64":"`+b64("nuevo\n")+`"}`)
+	if res["status"] != "ok" {
+		t.Fatalf("%+v", res)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Os.ModeSetuid se pierde si solo se copia Perm(): se guarda el bit especial.
+	if info.Mode()&os.ModeSetuid == 0 {
+		t.Fatalf("se perdió el bit setuid: %v", info.Mode())
+	}
+	_ = info
+}
+
+func TestStorageReadRejectsNonRegularFiles(t *testing.T) {
+	// Un FIFO dentro de la raíz bloquearía la lectura (y el único hueco de acción) hasta que alguien
+	// escriba en él. Solo se leen ficheros regulares.
+	root := t.TempDir()
+	fifo := filepath.Join(root, "cola")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skipf("sin mkfifo: %v", err)
+	}
+	// Sin `storageCall`: su limpieza hace m.wait(), y un goroutine atascado en el FIFO colgaría la
+	// prueba para siempre en vez de fallar.
+	m := newStorageManager(t, []string{root}, false)
+	col := newMsgCollector()
+	m.attach(col.send)
+	finished := make(chan struct{})
+	go func() {
+		m.handle(action("wb-3", "storage.read", `{"path":"`+fifo+`"}`))
+		close(finished)
+	}()
+	select {
+	case <-finished:
+		if res := col.waitFor(t, isResult("wb-3")); res["status"] == "ok" {
+			t.Fatalf("leyó un FIFO: %+v", res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("storage.read se quedó bloqueado en un FIFO")
+	}
+}
+
 func TestStorageWriteCreatesTimestampedBackupAndKeepsMode(t *testing.T) {
 	root := t.TempDir()
 	target := filepath.Join(root, "nginx.conf")
@@ -474,4 +563,37 @@ func containsArg(args []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestFileAccessDropsRootThatResolvesToSlash(t *testing.T) {
+	// `--allow-files=/srv/app` donde `/srv/app` es un enlace a `/` expondría el sistema entero.
+	base := t.TempDir()
+	link := filepath.Join(base, "raiz")
+	if err := os.Symlink("/", link); err != nil {
+		t.Skipf("sin enlaces simbólicos: %v", err)
+	}
+	m := newStorageManager(t, []string{link}, false)
+	if len(m.fsRoots) != 0 {
+		t.Fatalf("la raíz que resuelve a / no se descartó: %+v", m.fsRoots)
+	}
+	res := storageCall(t, m, "fr-1", "list", `{"path":"/etc"}`)
+	if res["status"] == "ok" {
+		t.Fatalf("listó fuera de las raíces: %+v", res)
+	}
+}
+
+func TestFileAccessStoresRootResolved(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "enlace")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("sin enlaces simbólicos: %v", err)
+	}
+	m := newStorageManager(t, []string{link}, false)
+	if len(m.fsRoots) != 1 || m.fsRoots[0] != real {
+		t.Fatalf("la raíz se guardó sin resolver: %+v", m.fsRoots)
+	}
 }

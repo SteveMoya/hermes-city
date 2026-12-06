@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -406,6 +407,11 @@ func (m *ActionManager) storageRead(path string) (string, string, *StorageRespon
 	if info.IsDir() {
 		return "rejected", "La ruta es un directorio", nil
 	}
+	// Solo ficheros regulares: abrir un FIFO (o un dispositivo) bloquearía la acción, y con ella el
+	// único hueco de acciones del servidor, hasta que alguien escribiera en él.
+	if !info.Mode().IsRegular() {
+		return "rejected", "La ruta no es un fichero regular", nil
+	}
 	if info.Size() > storageMaxReadBytes {
 		return "rejected", "El fichero supera el límite de 4 MiB", nil
 	}
@@ -427,6 +433,9 @@ func (m *ActionManager) storageText(path string) (string, string, *StorageRespon
 	}
 	if info.IsDir() {
 		return "rejected", "La ruta es un directorio", nil
+	}
+	if !info.Mode().IsRegular() {
+		return "rejected", "La ruta no es un fichero regular", nil
 	}
 	if info.Size() > storageMaxTextBytes {
 		return "rejected", "El fichero supera el límite de 256 KiB", nil
@@ -487,11 +496,11 @@ func (m *ActionManager) storageWrite(req storageRequest) (string, string, *Stora
 		if info.IsDir() {
 			return "failed", "La ruta es un directorio", nil
 		}
-		perm = info.Mode().Perm()
+		perm = info.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
 		if req.Backup {
 			// La copia lleva marca de tiempo y se escribe completa antes de tocar el original.
-			name := req.Path + ".bak-" + m.now().UTC().Format("20060102150405")
-			if err := copyFile(req.Path, name, perm); err != nil {
+			name, err := copyFile(req.Path, req.Path+".bak-"+m.now().UTC().Format("20060102150405"), perm)
+			if err != nil {
 				return "failed", "No se pudo crear la copia de seguridad", nil
 			}
 			backupPath = &name
@@ -504,13 +513,14 @@ func (m *ActionManager) storageWrite(req storageRequest) (string, string, *Stora
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName) // no-op tras el rename
-	if err := tmp.Chmod(perm); err != nil {
-		tmp.Close()
-		return "failed", "No se pudo preparar el fichero temporal", nil
-	}
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return "failed", "No se pudo escribir el fichero", nil
+	}
+	// El chmod va DESPUÉS de escribir: en POSIX, escribir en un fichero le quita setuid/setgid.
+	if err := tmp.Chmod(perm); err != nil {
+		tmp.Close()
+		return "failed", "No se pudo preparar el fichero temporal", nil
 	}
 	if err := tmp.Close(); err != nil {
 		return "failed", "No se pudo escribir el fichero", nil
@@ -522,22 +532,41 @@ func (m *ActionManager) storageWrite(req storageRequest) (string, string, *Stora
 	return "ok", fmt.Sprintf("%d bytes escritos", len(data)), &StorageResponse{Op: "write", Written: &written}
 }
 
-// copyFile copia origin en dest conservando el modo indicado.
-func copyFile(origin, dest string, perm os.FileMode) error {
+// copyFile copia origin en un nombre LIBRE a partir de `base`, conservando el modo, y devuelve el
+// nombre usado. Con O_EXCL nunca se sigue un enlace preexistente: el nombre del `.bak` tiene segundos
+// predecibles, así que uno sembrado dentro de la raíz apuntando fuera haría que la copia escribiera
+// fuera de las raíces. Si el nombre está ocupado se prueba con un sufijo (dos guardados en el mismo
+// segundo tampoco pisan la copia buena).
+func copyFile(origin, base string, perm os.FileMode) (string, error) {
 	src, err := os.Open(origin)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer src.Close()
-	dst, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
-	if err != nil {
-		return err
+	for attempt := 0; attempt < 100; attempt++ {
+		name := base
+		if attempt > 0 {
+			name = fmt.Sprintf("%s-%d", base, attempt)
+		}
+		dst, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if _, err := io.Copy(dst, src); err != nil {
+			dst.Close()
+			os.Remove(name)
+			return "", err
+		}
+		if err := dst.Close(); err != nil {
+			os.Remove(name)
+			return "", err
+		}
+		return name, nil
 	}
-	if _, err := io.Copy(dst, src); err != nil {
-		dst.Close()
-		return err
-	}
-	return dst.Close()
+	return "", errors.New("no hay nombre libre para la copia")
 }
 
 // --- utilidades ---

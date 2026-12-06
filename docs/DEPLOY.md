@@ -158,6 +158,17 @@ Los límites están en el connector, no en el navegador: descarga ≤ 4 MB, edit
 copia `<fichero>.bak-<AAAAMMDDhhmmss>` antes de sobrescribir. Cada escritura se audita y pide escribir el nombre
 del servidor.
 
+**Límites conocidos del editor** (leerlos antes de usarlo con ficheros del sistema):
+
+- Guardar **reemplaza el fichero** (temporal + `rename`): se conservan los permisos, incluidos setuid/setgid/sticky,
+  pero el dueño pasa a ser el usuario del connector y se pierden ACL/xattr. Si el servicio dueño necesita seguir
+  siendo dueño del fichero, edítalo por SSH, no desde el panel.
+- Solo se escriben ficheros **regulares**: un FIFO o un dispositivo se rechaza.
+- Solo se navega dentro de las raíces declaradas; una raíz que resuelva a `/` se descarta aunque llegue como enlace.
+- Las **lecturas** (`audit`, `list`, `read`, `text`) no se auditan —solo las escrituras— para no gastar la cuota de
+  D1. Es una decisión explícita: si quieres rastro de las descargas, hay que auditar también esas operaciones.
+- `--allow-files` activa `--allow-actions` (el almacenamiento es una acción): no es un permiso «solo ficheros».
+
 **Modelo de privilegios:** el connector corre como `agentscity`, sin shell ni sudo general, con
 `ProtectSystem=strict`, `ProtectHome=read-only` y `PrivateTmp`. Con `--allow-actions` se instala
 `/usr/local/libexec/agents-city-helper` (root:root 0755) y `/etc/sudoers.d/agents-city` (0440, validado con

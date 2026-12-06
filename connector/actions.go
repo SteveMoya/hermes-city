@@ -244,8 +244,22 @@ func (m *ActionManager) root() context.Context {
 // setFileAccess fija las raíces del almacenamiento (--allow-files) y si se puede escribir dentro
 // de ellas (--allow-files-write). Sin raíces, toda operación de almacenamiento se rechaza.
 func (m *ActionManager) setFileAccess(roots []string, write bool) {
+	// Una raíz que resuelve a `/` deja el sistema entero a la vista del panel: se descarta siempre,
+	// aunque llegue como enlace (`/srv/app -> /`). El resto se guarda ya resuelto, para comparar
+	// contra la ruta real y no contra el nombre del enlace.
+	kept := make([]string, 0, len(roots))
+	for _, root := range roots {
+		resolved := root
+		if r, err := filepath.EvalSymlinks(root); err == nil {
+			resolved = r
+		}
+		if resolved == "/" || root == "/" {
+			continue
+		}
+		kept = append(kept, resolved)
+	}
 	m.mu.Lock()
-	m.fsRoots = append([]string(nil), roots...)
+	m.fsRoots = kept
 	m.fsWrite = write
 	m.mu.Unlock()
 }
