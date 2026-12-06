@@ -383,6 +383,17 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
     if (path === "/api/connectors/token" && method === "POST") {
       return json(route, 201, { token: "tok_E2E_123", expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(), installCommand: "unused" });
     }
+    const revokePost = /^\/api\/connectors\/([^/]+)\/revoke$/.exec(path);
+    if (revokePost && method === "POST") {
+      // Como el Worker: el connector queda revocado y el edificio se queda sin conexión activa.
+      const id = decodeURIComponent(revokePost[1] ?? "");
+      const owner = api.buildings.find((b) => b.connector?.id === id);
+      if (!owner?.connector) return json(route, 404, { error: "No encontrado" });
+      owner.connector = { id: owner.connector.id, status: "revoked" };
+      return json(route, 200, {
+        connector: { id, status: "revoked", version: "0.4.0", hostname: owner.host, lastHeartbeatAt: AT, terminalEnabled: false },
+      });
+    }
     return json(route, 404, { error: "Ruta no simulada" });
   });
 
