@@ -40,6 +40,7 @@ export const ACTION_LABELS: Record<ServerAction, string> = {
   "proc.list": "listar procesos",
   "proc.signal": "enviar una señal a un proceso",
   "connector.update": "actualizar el connector",
+  "clamav.install": "instalar ClamAV",
 };
 
 function plural(n: number, one: string, many: string): string {

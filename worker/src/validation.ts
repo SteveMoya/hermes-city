@@ -4,10 +4,13 @@ import {
   CONFIRMED_ACTIONS,
   PROCESS_SIGNALS,
   SERVER_ACTIONS,
+  STORAGE_MAX_READ_BYTES,
+  STORAGE_OPS,
   type ActionArgs,
   type ProcessSignal,
   type ServerAction,
   type ServerSettings,
+  type StorageRequest,
 } from "../../src/lib/admin-protocol";
 import type { AgentStateEvent, ConnectorTokenRequest, MetricsEvent, TerminalToggleRequest } from "../../src/lib/protocol";
 import {
@@ -519,6 +522,7 @@ export function parseActionRequest(body: unknown, buildingName: string): ActionP
       args = { paths: [...paths] };
     }
   } else if (keys.length > 0) {
+    // Acciones sin parámetros (reboot, connector.update, clamav.install…): cualquier `args` se rechaza.
     return deny(422, `${kind} no admite argumentos`);
   }
 
@@ -576,4 +580,76 @@ export function parseNotificationsRead(body: unknown): Result<{ ids: string[]; a
 /** Id de acción o de notificación en una ruta (el de acción nace de crypto.randomUUID()). */
 export function isValidActionId(value: unknown): value is string {
   return typeof value === "string" && NOTIFICATION_ID.test(value);
+}
+
+// --- Fase 7: canal de almacenamiento (POST /api/buildings/:id/storage) ---
+
+/** Longitud máxima de una ruta absoluta tal como llega (no se recorta ni se normaliza). */
+export const MAX_STORAGE_PATH_LENGTH = 4096;
+/**
+ * Tope del `base64` de `storage.write`: 4 MiB de contenido son ~5,6 MB en base64 (los mismos 4 MiB
+ * de STORAGE_MAX_READ_BYTES; subir y descargar comparten límite).
+ */
+export const MAX_STORAGE_BASE64_LENGTH = Math.ceil(STORAGE_MAX_READ_BYTES / 3) * 4;
+const STORAGE_BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+/**
+ * Ruta de almacenamiento: absoluta, ≤ 4096 caracteres, sin caracteres de control ni segmentos `..`.
+ * NO se recorta ni se normaliza (nada de `trim`, `//` o `.`): la resolución real y la comprobación
+ * de prefijo viven en el connector, que es quien conoce sus raíces declaradas.
+ */
+export function isValidStoragePath(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_STORAGE_PATH_LENGTH) return false;
+  if (!value.startsWith("/")) return false;
+  if (/[\u0000-\u001f\u007f]/.test(value) || stripInvisible(value) !== value) return false;
+  return !value.split("/").includes("..");
+}
+
+export type StorageParse = { ok: true; value: StorageRequest } | { ok: false; status: 400 | 422; error: string };
+
+const denyStorage = (status: 400 | 422, error: string): StorageParse => ({ ok: false, status, error });
+
+/**
+ * POST /api/buildings/:id/storage: `{op, ...}` con la forma de `StorageRequest`. 400 = cuerpo o `op`
+ * desconocidos; 422 = campos de la operación inválidos o `confirm` distinto del nombre del servidor
+ * (comparación EXACTA, solo en `write`). Los campos no admitidos se rechazan: nada viaja de más.
+ */
+export function parseStorageRequest(body: unknown, buildingName: string): StorageParse {
+  if (!isObject(body)) return denyStorage(400, "El cuerpo debe ser un objeto JSON");
+  const op = body["op"];
+  if (typeof op !== "string" || !(STORAGE_OPS as readonly string[]).includes(op)) {
+    return denyStorage(400, `op debe ser una de: ${STORAGE_OPS.join(", ")}`);
+  }
+  const keys = Object.keys(body);
+  const extra = (allowed: readonly string[]): string | null => keys.find((k) => !allowed.includes(k)) ?? null;
+
+  if (op === "audit") {
+    const unknown = extra(["op"]);
+    if (unknown !== null) return denyStorage(422, `storage.audit no admite el campo ${unknown}`);
+    return { ok: true, value: { op: "audit" } };
+  }
+
+  // El resto de operaciones llevan la ruta tal cual; solo `write` lleva contenido y confirmación.
+  const path = body["path"];
+  if (!isValidStoragePath(path)) return denyStorage(422, "path debe ser una ruta absoluta, sin «..» ni caracteres de control");
+
+  if (op === "write") {
+    const unknown = extra(["op", "path", "base64", "backup", "confirm"]);
+    if (unknown !== null) return denyStorage(422, `storage.write no admite el campo ${unknown}`);
+    const base64 = body["base64"];
+    if (typeof base64 !== "string" || base64.length > MAX_STORAGE_BASE64_LENGTH || !STORAGE_BASE64.test(base64)) {
+      return denyStorage(422, `base64 debe ser texto base64 de hasta ${MAX_STORAGE_BASE64_LENGTH} caracteres`);
+    }
+    const backup = body["backup"];
+    if (backup !== undefined && typeof backup !== "boolean") return denyStorage(422, "backup debe ser true o false");
+    // Como las acciones que modifican algo: se confirma escribiendo el nombre del servidor.
+    const confirm = body["confirm"];
+    if (typeof confirm !== "string" || confirm !== buildingName) return denyStorage(422, "Escribe el nombre del servidor para confirmar la escritura");
+    return { ok: true, value: backup === undefined ? { op: "write", path, base64 } : { op: "write", path, base64, backup } };
+  }
+
+  const unknown = extra(["op", "path"]);
+  if (unknown !== null) return denyStorage(422, `storage.${op} no admite el campo ${unknown}`);
+  // Quedan solo las consultas con ruta (la lista cerrada ya se comprobó arriba).
+  return { ok: true, value: { op: op as Exclude<StorageRequest["op"], "audit" | "write">, path } };
 }

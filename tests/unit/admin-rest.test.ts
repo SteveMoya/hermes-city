@@ -2,7 +2,7 @@
 // D1 sobre SQLite real con las migraciones reales (incluida la 0007) y un WorldRoom de mentira que
 // registra el despacho. Contrato: src/lib/admin-protocol.ts.
 import { describe, expect, it } from "vitest";
-import type { ActionRecord, NotificationList, ServerAdminBundle, ServerSettings } from "../../src/lib/admin-protocol";
+import type { ActionRecord, NotificationList, ServerAdminBundle, ServerSettings, StorageRequest } from "../../src/lib/admin-protocol";
 import type { Env } from "../../worker/src/env";
 import { SESSION_COOKIE } from "../../worker/src/session";
 import { createHarness, createTestD1, type Harness } from "./auth-d1.test";
@@ -35,6 +35,26 @@ interface Rig {
   dispatched: Dispatch[];
   settingsPushed: Array<{ buildingId: string; settings: ServerSettings }>;
   dispatchResult: { value: boolean };
+  /** Fase 7: peticiones que llegaron al canal de almacenamiento del objeto. */
+  storageCalls: Array<{ buildingId: string; request: StorageRequest; auditedBefore: number }>;
+  storageResult: { value: unknown };
+}
+
+/** Respuesta mínima con la forma del contrato para cada `op` (el objeto de verdad la manda el connector). */
+function storageEcho(request: StorageRequest): unknown {
+  const at = "2026-11-27T12:00:00.000Z";
+  switch (request.op) {
+    case "audit":
+      return { op: "audit", audit: { usage: { mount: "/", totalBytes: 10, usedBytes: 5, freeBytes: 5, measuredAt: at }, topDirs: [], biggestFiles: [], roots: ["/srv"], measuredAt: at } };
+    case "list":
+      return { op: "list", listing: { path: request.path, parent: null, entries: [], measuredAt: at } };
+    case "read":
+      return { op: "read", file: { path: request.path, base64: "aG9sYQ==", sizeBytes: 4 } };
+    case "text":
+      return { op: "text", text: { path: request.path, text: "hola", sizeBytes: 4, modifiedAt: at, binary: false } };
+    case "write":
+      return { op: "write", written: { path: request.path, bytesWritten: 4, backupPath: `${request.path}.bak`, writtenAt: at } };
+  }
 }
 
 async function rig(): Promise<Rig> {
@@ -43,6 +63,8 @@ async function rig(): Promise<Rig> {
   const dispatched: Dispatch[] = [];
   const settingsPushed: Rig["settingsPushed"] = [];
   const dispatchResult = { value: true };
+  const storageCalls: Rig["storageCalls"] = [];
+  const storageResult: Rig["storageResult"] = { value: null };
   const base = (h.env.WORLD_ROOM as unknown as { get(): Record<string, unknown> }).get();
   const stub = {
     ...base,
@@ -53,12 +75,18 @@ async function rig(): Promise<Rig> {
     },
     getProcesses: async () => null,
     requestProcesses: async () => ({ ok: true, state: { processes: [], measuredAt: "2026-11-27T10:00:00.000Z" } }),
+    requestStorage: async (buildingId: string, request: StorageRequest) => {
+      const n = Number((h.d1.sql.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE kind = 'action.request'").all()[0] as { n: number }).n);
+      storageCalls.push({ buildingId, request, auditedBefore: n });
+      // `storageResult.value` permite simular negativas, fallos y timeouts del objeto.
+      return storageResult.value ?? { ok: true, response: storageEcho(request) };
+    },
     settingsChanged: async (buildingId: string, settings: ServerSettings) => {
       settingsPushed.push({ buildingId, settings });
     },
   };
   h.env.WORLD_ROOM = { idFromName: () => "room-id", get: () => stub } as unknown as Env["WORLD_ROOM"];
-  return { h, headers, dispatched, settingsPushed, dispatchResult };
+  return { h, headers, dispatched, settingsPushed, dispatchResult, storageCalls, storageResult };
 }
 
 function connect(h: Harness, opts: { status?: string; allowActions?: boolean; manager?: string | null; id?: string } = {}): void {
@@ -76,12 +104,13 @@ function post(r: Rig, body: unknown, id = BUILDING, headers = r.headers): Promis
 const rows = (h: Harness, text: string, ...params: Array<string | number>) => h.d1.sql.prepare(text).all(...params);
 
 describe("autorización de las rutas nuevas", () => {
-  it("401 sin sesión en las seis rutas", async () => {
+  it("401 sin sesión en las siete rutas", async () => {
     const r = await rig();
     const calls: Array<[string, string]> = [
       ["GET", `/api/buildings/${BUILDING}/admin`],
       ["POST", `/api/buildings/${BUILDING}/actions`],
       ["GET", `/api/buildings/${BUILDING}/actions/abc`],
+      ["POST", `/api/buildings/${BUILDING}/storage`],
       ["PUT", `/api/buildings/${BUILDING}/settings`],
       ["GET", "/api/notifications"],
       ["POST", "/api/notifications/read"],
@@ -116,7 +145,7 @@ describe("autorización de las rutas nuevas", () => {
 
   it("las rutas nuevas no son públicas ni de máquina", async () => {
     const { classifyRoute } = await import("../../worker/src/auth");
-    for (const [m, p] of [["GET", "/api/notifications"], ["POST", "/api/notifications/read"], ["GET", "/api/buildings/x/admin"], ["POST", "/api/buildings/x/actions"], ["PUT", "/api/buildings/x/settings"]] as const) {
+    for (const [m, p] of [["GET", "/api/notifications"], ["POST", "/api/notifications/read"], ["GET", "/api/buildings/x/admin"], ["POST", "/api/buildings/x/actions"], ["POST", "/api/buildings/x/storage"], ["PUT", "/api/buildings/x/settings"]] as const) {
       expect(classifyRoute(m, p), `${m} ${p}`).toBe("admin");
     }
   });
@@ -548,5 +577,224 @@ describe("migración 0007", () => {
       sql.prepare("INSERT INTO audit_log (id, building_id, actor, kind, created_at) VALUES (?, 'b', 'x', ?, 't')").run(`id-${kind}`, kind);
     }
     expect(() => sql.prepare("INSERT INTO audit_log (id, building_id, actor, kind, created_at) VALUES ('z', 'b', 'x', 'action.nope', 't')").run()).toThrow();
+  });
+});
+
+describe("POST /api/buildings/:id/storage (canal síncrono, Fase 7)", () => {
+  const NOW = "2026-11-27T12:00:00.000Z";
+  const postStorage = (r: Rig, body: unknown, id = BUILDING, headers = r.headers) =>
+    r.h.request(`${ORIGIN}/api/buildings/${id}/storage`, { method: "POST", headers, body: JSON.stringify(body) });
+
+  /** Cuenta las sentencias que llegan a D1 a partir de este momento. */
+  function countD1(h: Harness): { statements: string[] } {
+    const statements: string[] = [];
+    const prepare = h.env.DB.prepare.bind(h.env.DB);
+    h.env.DB.prepare = ((text: string) => {
+      statements.push(text);
+      return prepare(text);
+    }) as typeof h.env.DB.prepare;
+    return { statements };
+  }
+
+  it("es una ruta de administrador: 401 sin sesión, 403 sin X-AC-Client o con Origin ajeno", async () => {
+    const r = await rig();
+    connect(r.h);
+    expect((await r.h.request(`${ORIGIN}/api/buildings/${BUILDING}/storage`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status).toBe(401);
+    const { "X-AC-Client": _c, ...noClient } = r.headers;
+    expect((await postStorage(r, { op: "audit" }, BUILDING, noClient)).status).toBe(403);
+    expect((await postStorage(r, { op: "audit" }, BUILDING, { ...r.headers, Origin: "https://evil.example" })).status).toBe(403);
+    expect(r.storageCalls).toEqual([]);
+  });
+
+  it("las consultas (audit/list/read/text) van al objeto y NO tocan D1 ni se auditan", async () => {
+    const r = await rig();
+    connect(r.h);
+    const requests: StorageRequest[] = [{ op: "audit" }, { op: "list", path: "/srv" }, { op: "read", path: "/srv/a.bin" }, { op: "text", path: "/srv/a.conf" }];
+    for (const request of requests) {
+      const counter = countD1(r.h);
+      const res = await postStorage(r, request);
+      expect(res.status, JSON.stringify(request)).toBe(200);
+      const body = (await res.json()) as { op: string };
+      expect(body.op).toBe(request.op);
+      // Exactamente dos lecturas: la revocación de la sesión (middleware) y el nombre del servidor.
+      // Ni acciones, ni estado, ni auditoría: el canal es de solo lectura.
+      expect(counter.statements, JSON.stringify(request)).toEqual([
+        "SELECT sid FROM revoked_sessions WHERE sid = ?",
+        "SELECT name FROM buildings WHERE id = ? AND world_id = ?",
+      ]);
+    }
+    expect(r.storageCalls.map((c) => c.request)).toEqual(requests);
+    expect(rows(r.h, "SELECT id FROM server_actions")).toEqual([]);
+    expect(rows(r.h, "SELECT id FROM audit_log WHERE kind = 'action.request'")).toEqual([]);
+  });
+
+  it("write se AUDITA antes de despachar y el detalle lleva la ruta, no el contenido", async () => {
+    const r = await rig();
+    connect(r.h);
+    const res = await postStorage(r, { op: "write", path: "/srv/a.conf", base64: "c2VjcmV0byBkZSBwcnVlYmE=", backup: true, confirm: BUILDING });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ op: "write", written: { path: "/srv/a.conf" } });
+    expect(r.storageCalls).toHaveLength(1);
+    // La auditoría ya estaba escrita cuando se despachó, y la operación NO se registra como acción.
+    expect(r.storageCalls[0]).toMatchObject({ buildingId: BUILDING, auditedBefore: 1 });
+    // `confirm` es del cuerpo del POST, no del cable: al connector solo viaja la forma del contrato.
+    expect(r.storageCalls[0]?.request).toEqual({ op: "write", path: "/srv/a.conf", base64: "c2VjcmV0byBkZSBwcnVlYmE=", backup: true });
+    expect(rows(r.h, "SELECT id FROM server_actions")).toEqual([]);
+    const audit = (await (await r.h.request(`${ORIGIN}/api/audit?buildingId=${BUILDING}`, { headers: r.headers })).json()) as Array<{ kind: string; actor: string; detail: string | null }>;
+    const entry = audit.find((e) => e.kind === "action.request");
+    expect(entry?.actor).toBe("steve");
+    expect(entry?.detail).toContain("storage.write");
+    expect(entry?.detail).toContain("/srv/a.conf");
+    expect(entry?.detail).not.toContain("c2VjcmV0byBkZSBwcnVlYmE=");
+  });
+
+  it("write sin `confirm` (o con otro nombre) es 422 y no audita ni despacha", async () => {
+    const r = await rig();
+    connect(r.h);
+    for (const body of [
+      { op: "write", path: "/srv/a", base64: "aG9sYQ==" },
+      { op: "write", path: "/srv/a", base64: "aG9sYQ==", confirm: "otro" },
+      { op: "write", path: "/srv/a", base64: "aG9sYQ==", confirm: `${BUILDING} ` },
+    ]) {
+      expect((await postStorage(r, body)).status, JSON.stringify(body)).toBe(422);
+    }
+    expect(r.storageCalls).toEqual([]);
+    expect(rows(r.h, "SELECT id FROM audit_log WHERE kind = 'action.request'")).toEqual([]);
+  });
+
+  it.each([
+    ["cuerpo que no es objeto", "nada"],
+    ["op desconocida", { op: "rm" }],
+    ["sin op", {}],
+  ])("400: %s", async (_name, body) => {
+    const r = await rig();
+    connect(r.h);
+    expect((await postStorage(r, body)).status).toBe(400);
+    expect(r.storageCalls).toEqual([]);
+  });
+
+  it("422 con ruta relativa, con «..» o con campos de más", async () => {
+    const r = await rig();
+    connect(r.h);
+    for (const body of [{ op: "list", path: "srv" }, { op: "read", path: "/srv/../etc/passwd" }, { op: "list", path: "/srv", extra: 1 }, { op: "audit", path: "/srv" }]) {
+      expect((await postStorage(r, body)).status, JSON.stringify(body)).toBe(422);
+    }
+    expect(r.storageCalls).toEqual([]);
+  });
+
+  it("400 con id inválido; 404 con servidor inexistente", async () => {
+    const r = await rig();
+    expect((await postStorage(r, { op: "audit" }, "No Valido!")).status).toBe(400);
+    expect((await postStorage(r, { op: "audit" }, "no-existe")).status).toBe(404);
+    expect(r.storageCalls).toEqual([]);
+  });
+
+  it("write con el connector fuera de línea o sin --allow-actions es 409 ANTES de auditar", async () => {
+    const r = await rig();
+    expect((await postStorage(r, { op: "write", path: "/srv/a", base64: "aG9sYQ==", confirm: BUILDING })).status).toBe(409);
+    connect(r.h, { status: "offline" });
+    expect((await postStorage(r, { op: "write", path: "/srv/a", base64: "aG9sYQ==", confirm: BUILDING })).status).toBe(409);
+    r.h.d1.sql.prepare("UPDATE connectors SET status = 'online'").run();
+    r.h.d1.sql.prepare("UPDATE server_capabilities SET allow_actions = 0").run();
+    expect((await postStorage(r, { op: "write", path: "/srv/a", base64: "aG9sYQ==", confirm: BUILDING })).status).toBe(409);
+    expect(r.storageCalls).toEqual([]);
+    expect(rows(r.h, "SELECT id FROM audit_log WHERE kind = 'action.request'")).toEqual([]);
+  });
+
+  it("sin AES_KEY válida la escritura falla cerrada (503) y no despacha", async () => {
+    const h = await createHarness({ ADMIN_USERNAME: "steve", ADMIN_PASSWORD: "una-clave-larga-1", SESSION_SECRET: "ab".repeat(32) });
+    const headers = await session(h);
+    connect(h);
+    const res = await h.request(`${ORIGIN}/api/buildings/${BUILDING}/storage`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ op: "write", path: "/srv/a", base64: "aG9sYQ==", confirm: BUILDING }),
+    });
+    expect(res.status).toBe(503);
+    expect(rows(h, "SELECT id FROM audit_log WHERE kind = 'action.request'")).toEqual([]);
+  });
+
+  it("si la auditoría falla no se despacha (500)", async () => {
+    const r = await rig();
+    connect(r.h);
+    const real = r.h.env.DB;
+    r.h.env.DB = {
+      prepare: (text: string) => {
+        if (/INSERT INTO audit_log/.test(text)) throw new Error("D1 caído");
+        return real.prepare(text);
+      },
+      batch: (s: Parameters<Env["DB"]["batch"]>[0]) => real.batch(s),
+    } as unknown as Env["DB"];
+    const res = await postStorage(r, { op: "write", path: "/srv/a", base64: "aG9sYQ==", confirm: BUILDING });
+    expect(res.status).toBeGreaterThanOrEqual(500);
+    expect(r.storageCalls).toEqual([]);
+  });
+
+  it("las consultas NO exigen AES_KEY (no se auditan)", async () => {
+    const h = await createHarness({ ADMIN_USERNAME: "steve", ADMIN_PASSWORD: "una-clave-larga-1", SESSION_SECRET: "ab".repeat(32) });
+    const headers = await session(h);
+    connect(h);
+    const base = (h.env.WORLD_ROOM as unknown as { get(): Record<string, unknown> }).get();
+    h.env.WORLD_ROOM = {
+      idFromName: () => "room-id",
+      get: () => ({ ...base, requestStorage: async (_buildingId: string, request: StorageRequest) => ({ ok: true, response: storageEcho(request) }) }),
+    } as unknown as Env["WORLD_ROOM"];
+    const res = await h.request(`${ORIGIN}/api/buildings/${BUILDING}/storage`, { method: "POST", headers, body: JSON.stringify({ op: "audit" }) });
+    expect(res.status).toBe(200);
+  });
+
+  it.each([
+    [{ ok: false, status: 409, error: "ruta fuera de las raíces declaradas" }, 409],
+    [{ ok: false, status: 502, error: "La operación de almacenamiento no se completó." }, 502],
+    [{ ok: false, status: 504, error: "El connector no respondió a tiempo a la operación de almacenamiento (read)." }, 504],
+  ])("propaga el fallo del objeto (%j → %i)", async (result, status) => {
+    const r = await rig();
+    connect(r.h);
+    r.storageResult.value = result;
+    const res = await postStorage(r, { op: "read", path: "/srv/a.bin" });
+    expect(res.status).toBe(status);
+    expect(((await res.json()) as { error: string }).error).toBe((result as { error: string }).error);
+  });
+
+  it("la subida tiene su propio tope de cuerpo (no el de 64 KB) y sigue habiendo un máximo", async () => {
+    const r = await rig();
+    connect(r.h);
+    // 1,5 MB de base64: por encima del límite general de 64 KB y por debajo del de la ruta.
+    const base64 = "A".repeat(1_500_000);
+    const ok = await postStorage(r, { op: "write", path: "/srv/grande.bin", base64, confirm: BUILDING });
+    expect(ok.status).toBe(200);
+    expect(r.storageCalls[0]?.request).toMatchObject({ op: "write", path: "/srv/grande.bin" });
+    // Y por encima del máximo de la ruta: 413 sin llegar a la validación ni al objeto.
+    const tooBig = await postStorage(r, { op: "write", path: "/srv/grande.bin", base64: "A".repeat(6_500_000), confirm: BUILDING });
+    expect(tooBig.status).toBe(413);
+    expect(r.storageCalls).toHaveLength(1);
+  });
+
+  it("la respuesta del connector se devuelve tal cual (StorageResponse)", async () => {
+    const r = await rig();
+    connect(r.h);
+    const res = await postStorage(r, { op: "text", path: "/srv/app.conf" });
+    expect(await res.json()).toEqual({
+      op: "text",
+      text: { path: "/srv/app.conf", text: "hola", sizeBytes: 4, modifiedAt: NOW, binary: false },
+    });
+  });
+});
+
+describe("migración 0010", () => {
+  it("server_actions acepta clamav.install y conserva las acciones anteriores y sus filas", () => {
+    const { sql } = createTestD1();
+    sql.prepare("INSERT INTO server_actions (id, building_id, action, status, requested_at) VALUES ('a1', 'dokploy-01', 'clamav.install', 'pending', '2026-11-27T10:00:00.000Z')").run();
+    for (const action of ["connector.update", "updates.check", "av.scan", "reboot", "proc.list", "proc.signal", "updates.apply"]) {
+      sql.prepare("INSERT INTO server_actions (id, building_id, action, status, requested_at) VALUES (?, 'dokploy-01', ?, 'pending', '2026-11-27T10:00:00.000Z')").run(`id-${action}`, action);
+    }
+    expect(() => sql.prepare("INSERT INTO server_actions (id, building_id, action, status, requested_at) VALUES ('z', 'dokploy-01', 'shell', 'pending', 't')").run()).toThrow();
+    expect((sql.prepare("SELECT COUNT(*) AS n FROM server_actions").all()[0] as { n: number }).n).toBe(8);
+  });
+
+  it("el índice de acciones vivas sigue existiendo tras reconstruir la tabla", () => {
+    const { sql } = createTestD1();
+    const indexes = sql.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'server_actions'").all() as Array<{ name: string }>;
+    expect(indexes.map((i) => i.name)).toEqual(expect.arrayContaining(["idx_server_actions_building", "idx_server_actions_live"]));
   });
 });

@@ -9,8 +9,9 @@
 //
 // Connector → Worker:
 //   hello       {version, hostname, os, arch, allowPty, allowActions?, packageManager?, clamav?}
+//   capabilities {allowActions, packageManager, clamav}   (Fase 7: el connector vuelve a anunciarse sin reconectar)
 //   state       {kind: "updates"|"security"|"processes", data}  (Fase 5; forma en src/lib/admin-protocol.ts)
-//   action.result {actionId, status: ok|failed|rejected, summary}
+//   action.result {actionId, status: ok|failed|rejected, summary, data?}   (data: canal de almacenamiento)
 //   heartbeat   {metrics: {cpu, ram, disk, load, uptimeSec, measuredAt} | null, hermes?}   cada 15 s
 //   agents      {hermes}                                                  al cambiar (sondeo 4 s)
 //   exec.output {sessionId, b64} · exec.exit {sessionId, code, reason}
@@ -35,6 +36,7 @@ import type {
   ProcessesState,
   ScanResult,
   SecurityState,
+  StorageResponse,
   UpdatesState,
   WorkerActionMessage,
 } from "../../src/lib/admin-protocol";
@@ -74,6 +76,8 @@ export interface HermesSnapshot {
 
 export type ConnectorInbound =
   | ({ type: "hello"; version: string; hostname: string; os: string; arch: string; allowPty: boolean } & HelloActionsFields)
+  /** Fase 7: el connector vuelve a anunciar sus capacidades (p. ej. tras instalar ClamAV) sin reconectar. */
+  | { type: "capabilities"; data: HelloActionsFields }
   | { type: "heartbeat"; metrics: ConnectorMetrics | null; hermes: HermesSnapshot | null }
   | { type: "agents"; hermes: HermesSnapshot }
   | { type: "exec.output"; sessionId: string; b64: string }
@@ -94,6 +98,11 @@ export type ConnectorOutbound =
 
 /** Mensajes del connector más largos que esto se descartan. */
 export const MAX_CONNECTOR_MESSAGE = 1024 * 1024;
+/**
+ * Excepción del canal de almacenamiento: `action.result` devuelve ficheros en base64 (hasta 4 MiB,
+ * ~5,6 MB), así que solo ese mensaje puede pasar del tope normal. El resto sigue limitado arriba.
+ */
+export const MAX_CONNECTOR_RESULT_MESSAGE = 8 * 1024 * 1024;
 export const MAX_HERMES_AGENTS = 40;
 /** Límites del estado de administración (Fase 5): listas y cadenas se recortan, lo demás se rechaza. */
 export const MAX_PENDING_UPDATES = 500;
@@ -337,12 +346,22 @@ function parseActionResult(data: Obj): ConnectorActionMessage | null {
   const status = data["status"];
   if (typeof actionId !== "string" || !SESSION_ID.test(actionId)) return null;
   if (typeof status !== "string" || !(ACTION_RESULT_STATUSES as readonly string[]).includes(status)) return null;
-  return { type: "action.result", actionId, status: status as (typeof ACTION_RESULT_STATUSES)[number], summary: adminText(data["summary"], 300) };
+  // Fase 7: el canal de almacenamiento devuelve su carga útil aquí. Solo se exige que sea un objeto
+  // (la forma fina de cada `op` la comprueba quien la consume); un `data` de otro tipo invalida el mensaje.
+  const payload = data["data"];
+  if (payload !== undefined && !isObject(payload)) return null;
+  const base = {
+    type: "action.result" as const,
+    actionId,
+    status: status as (typeof ACTION_RESULT_STATUSES)[number],
+    summary: adminText(data["summary"], 300),
+  };
+  return payload === undefined ? base : { ...base, data: payload as unknown as StorageResponse };
 }
 
 /** Valida un mensaje del connector; null si no tiene forma conocida. */
 export function parseConnectorMessage(raw: string, now: number): ConnectorInbound | null {
-  if (raw.length > MAX_CONNECTOR_MESSAGE) return null;
+  if (raw.length > MAX_CONNECTOR_RESULT_MESSAGE) return null;
   let data: unknown;
   try {
     data = JSON.parse(raw);
@@ -350,6 +369,8 @@ export function parseConnectorMessage(raw: string, now: number): ConnectorInboun
     return null;
   }
   if (!isObject(data)) return null;
+  // El tope normal sigue valiendo para todo salvo el resultado del canal de almacenamiento.
+  if (raw.length > MAX_CONNECTOR_MESSAGE && data["type"] !== "action.result") return null;
   const type = data["type"];
   switch (type) {
     case "hello":
@@ -365,6 +386,15 @@ export function parseConnectorMessage(raw: string, now: number): ConnectorInboun
         packageManager: packageManager(data["packageManager"]),
         clamav: data["clamav"] === true,
       };
+    case "capabilities": {
+      // Fase 7: mismas reglas que el hello; sin `data` válido no hay nada que anunciar.
+      const body = data["data"];
+      if (!isObject(body)) return null;
+      return {
+        type: "capabilities",
+        data: { allowActions: body["allowActions"] === true, packageManager: packageManager(body["packageManager"]), clamav: body["clamav"] === true },
+      };
+    }
     case "state":
       return parseState(data, now);
     case "action.result":

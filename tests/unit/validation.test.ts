@@ -2,6 +2,9 @@
 import { describe, expect, it } from "vitest";
 import {
   MAX_FUTURE_SKEW_MS,
+  MAX_STORAGE_BASE64_LENGTH,
+  MAX_STORAGE_PATH_LENGTH,
+  parseActionRequest,
   parseAgentStateEvent,
   parseCreateAgent,
   parseCreateBuilding,
@@ -11,6 +14,7 @@ import {
   parsePatchAgent,
   parsePatchBuilding,
   parsePatchFloor,
+  parseStorageRequest,
   touchesHermesManaged,
 } from "../../worker/src/validation";
 
@@ -142,5 +146,113 @@ describe("agentes de Hermes: solo sprite", () => {
   it("el sprite sí se puede cambiar", () => {
     const parsed = parsePatchAgent({ sprite: { pack: "bots", palette: "teal" } });
     expect(parsed.ok && touchesHermesManaged(parsed.value)).toBe(false);
+  });
+});
+
+describe("clamav.install: acción de la lista cerrada, sin argumentos y con confirmación", () => {
+  it("acepta la acción con el nombre exacto del servidor y args vacíos", () => {
+    expect(parseActionRequest({ action: "clamav.install", confirm: "dokploy-01" }, "dokploy-01")).toEqual({
+      ok: true,
+      value: { action: "clamav.install", args: null },
+    });
+  });
+  it("sin `args` o con `args: null` es lo mismo: no lleva parámetros", () => {
+    expect(parseActionRequest({ action: "clamav.install", args: null, confirm: "dokploy-01" }, "dokploy-01").ok).toBe(true);
+    expect(parseActionRequest({ action: "clamav.install", args: {}, confirm: "dokploy-01" }, "dokploy-01").ok).toBe(true);
+  });
+  it("rechaza cualquier argumento (el helper solo conoce el subcomando cerrado)", () => {
+    const parsed = parseActionRequest({ action: "clamav.install", args: { package: "clamav" }, confirm: "dokploy-01" }, "dokploy-01");
+    expect(parsed).toEqual({ ok: false, status: 422, error: "clamav.install no admite argumentos" });
+  });
+  it("rechaza confirm ausente, distinto o con otra capitalización", () => {
+    for (const body of [{ action: "clamav.install" }, { action: "clamav.install", confirm: "otro" }, { action: "clamav.install", confirm: "DOKPLOY-01" }, { action: "clamav.install", confirm: " dokploy-01" }]) {
+      expect(parseActionRequest(body, "dokploy-01"), JSON.stringify(body)).toMatchObject({ ok: false, status: 422 });
+    }
+  });
+});
+
+describe("parseStorageRequest (canal de almacenamiento)", () => {
+  const NAME = "dokploy-01";
+
+  it("audit no lleva nada más", () => {
+    expect(parseStorageRequest({ op: "audit" }, NAME)).toEqual({ ok: true, value: { op: "audit" } });
+  });
+
+  it("las consultas con ruta la conservan TAL CUAL (ni trim ni normalización)", () => {
+    for (const op of ["list", "read", "text"] as const) {
+      const path = "/srv/ apps//./raro ";
+      expect(parseStorageRequest({ op, path }, NAME)).toEqual({ ok: true, value: { op, path } });
+    }
+  });
+
+  it("write admite backup opcional y lo refleja solo si viene", () => {
+    const base = { op: "write", path: "/srv/a.conf", base64: "aG9sYQ==", confirm: NAME };
+    expect(parseStorageRequest(base, NAME)).toEqual({ ok: true, value: { op: "write", path: "/srv/a.conf", base64: "aG9sYQ==" } });
+    expect(parseStorageRequest({ ...base, backup: true }, NAME)).toEqual({
+      ok: true,
+      value: { op: "write", path: "/srv/a.conf", base64: "aG9sYQ==", backup: true },
+    });
+  });
+
+  it.each([
+    ["op desconocida", { op: "delete", path: "/srv/a" }],
+    ["sin op", { path: "/srv/a" }],
+    ["op no cadena", { op: 7 }],
+    ["cuerpo que no es objeto", "/srv/a"],
+  ])("400: %s", (_name, body) => {
+    const parsed = parseStorageRequest(body, NAME);
+    expect(parsed).toMatchObject({ ok: false, status: 400 });
+  });
+
+  it.each([
+    ["ruta relativa", { op: "list", path: "srv/a" }],
+    ["ruta vacía", { op: "list", path: "" }],
+    ["sin ruta", { op: "list" }],
+    ["ruta con ..", { op: "read", path: "/srv/../etc/passwd" }],
+    ["ruta con .. al final", { op: "text", path: "/srv/a/.." }],
+    ["ruta con NUL", { op: "text", path: "/srv/\u0000a" }],
+    ["ruta con salto de línea", { op: "text", path: "/srv/a\nb" }],
+    ["ruta con ancho cero", { op: "list", path: "/srv/\u200ba" }],
+    ["ruta que no es cadena", { op: "list", path: 7 }],
+    ["ruta demasiado larga", { op: "list", path: `/${"a".repeat(MAX_STORAGE_PATH_LENGTH)}` }],
+    ["campo de más en una consulta", { op: "list", path: "/srv", base64: "aa" }],
+    ["campo de más en audit", { op: "audit", path: "/srv" }],
+    ["confirm en una consulta", { op: "list", path: "/srv", confirm: NAME }],
+  ])("422: %s", (_name, body) => {
+    const parsed = parseStorageRequest(body, NAME);
+    expect(parsed).toMatchObject({ ok: false, status: 422 });
+    if (!parsed.ok) expect(parsed.error.length).toBeGreaterThan(10);
+  });
+
+  it("acepta la ruta de longitud exacta máxima", () => {
+    const path = `/${"a".repeat(MAX_STORAGE_PATH_LENGTH - 1)}`;
+    expect(parseStorageRequest({ op: "list", path }, NAME).ok).toBe(true);
+  });
+
+  it.each([
+    ["sin base64", { op: "write", path: "/srv/a", confirm: NAME }],
+    ["base64 no cadena", { op: "write", path: "/srv/a", base64: 5, confirm: NAME }],
+    ["base64 con caracteres fuera del alfabeto", { op: "write", path: "/srv/a", base64: "aG9s YQ==", confirm: NAME }],
+    ["base64 con relleno en medio", { op: "write", path: "/srv/a", base64: "aG9s=YQ", confirm: NAME }],
+    ["base64 demasiado grande", { op: "write", path: "/srv/a", base64: "A".repeat(MAX_STORAGE_BASE64_LENGTH + 4), confirm: NAME }],
+    ["backup que no es booleano", { op: "write", path: "/srv/a", base64: "aG9sYQ==", backup: "si", confirm: NAME }],
+    ["campo de más", { op: "write", path: "/srv/a", base64: "aG9sYQ==", chmod: 511, confirm: NAME }],
+    ["confirm distinto", { op: "write", path: "/srv/a", base64: "aG9sYQ==", confirm: "otro" }],
+    ["confirm con espacios", { op: "write", path: "/srv/a", base64: "aG9sYQ==", confirm: ` ${NAME}` }],
+    ["sin confirm", { op: "write", path: "/srv/a", base64: "aG9sYQ==" }],
+  ])("422: write con %s", (_name, body) => {
+    expect(parseStorageRequest(body, NAME)).toMatchObject({ ok: false, status: 422 });
+  });
+
+  it("acepta el base64 del tamaño máximo exacto", () => {
+    const base64 = "A".repeat(MAX_STORAGE_BASE64_LENGTH);
+    expect(parseStorageRequest({ op: "write", path: "/srv/a", base64, confirm: NAME }, NAME).ok).toBe(true);
+  });
+
+  it("acepta base64 vacío (un fichero nuevo vacío es legítimo)", () => {
+    expect(parseStorageRequest({ op: "write", path: "/srv/vacio", base64: "", confirm: NAME }, NAME)).toEqual({
+      ok: true,
+      value: { op: "write", path: "/srv/vacio", base64: "" },
+    });
   });
 });

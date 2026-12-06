@@ -1,0 +1,84 @@
+// Fase 7 (S4/S6): canal síncrono de almacenamiento. `POST /api/buildings/:id/storage` con la forma
+// de `StorageRequest` (src/lib/admin-protocol.ts) y respuesta `StorageResponse`.
+//
+// Es una ruta de ADMINISTRADOR: el middleware `authorize` (auth.ts) ya exige sesión, y por ser POST
+// también X-AC-Client y Origin propio. La comprobación real de rutas (prefijo resuelto, enlaces,
+// --allow-files / --allow-files-write) vive en el connector: aquí solo se descarta lo que nunca es
+// una ruta válida.
+//
+// - `audit`, `list`, `read` y `text` son consultas de SOLO LECTURA: no tocan D1 ni se auditan (mismo
+//   criterio que `proc.list`, que existe para no gastar cuota del plan gratuito).
+// - `write` modifica el servidor: exige confirmar el nombre y se AUDITA ANTES de despacharse; si la
+//   auditoría falla, no se envía nada (500). Se usa el tipo de auditoría ya existente `action.request`
+//   (`audit_log.kind` es un CHECK cerrado y el detalle va cifrado): el prefijo `canal=storage` lo
+//   distingue en el registro. El contenido NUNCA se audita, solo la ruta y el tamaño.
+import { Hono, type Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { D1AdminRepository } from "./admin-db";
+import { writeAuditEntry } from "./audit-log";
+import type { AuthVariables } from "./auth";
+import { auditKeyErrorMessage, importAuditKey } from "./crypto";
+import type { Env } from "./env";
+import { isValidId, parseStorageRequest } from "./validation";
+
+type AppEnv = { Bindings: Env; Variables: AuthVariables };
+type Ctx = Context<AppEnv>;
+
+export const storageRoutes = new Hono<AppEnv>();
+
+/**
+ * Solo JSON explícito, igual que index.ts: un POST text/plain entre sitios no se interpreta (CSRF).
+ * (Duplicado a propósito: importar index.ts desde aquí crearía un ciclo.)
+ */
+async function readJson(c: Ctx): Promise<unknown> {
+  const type = c.req.header("Content-Type")?.split(";")[0]?.trim().toLowerCase();
+  if (type !== "application/json") return undefined;
+  try {
+    return await c.req.json<unknown>();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Tope propio de la ruta: la subida lleva el fichero en base64 (4 MiB de contenido ≈ 5,6 MB) más el
+ * envoltorio JSON. Va DESPUÉS de `authorize` (index.ts monta esta ruta con `app.route`), así que solo
+ * un administrador autenticado puede enviar un cuerpo de este tamaño.
+ */
+const MAX_STORAGE_BODY = 6 * 1024 * 1024;
+storageRoutes.use("/api/buildings/:id/storage", bodyLimit({ maxSize: MAX_STORAGE_BODY, onError: (c) => c.json({ error: "Cuerpo demasiado grande (máx. 6 MB)" }, 413) }));
+
+storageRoutes.post("/api/buildings/:id/storage", async (c) => {
+  const buildingId = c.req.param("id");
+  if (!isValidId(buildingId)) return c.json({ error: "id de servidor no válido" }, 400);
+  const store = new D1AdminRepository(c.env.DB);
+  const name = await store.buildingName(c.env.WORLD_ID, buildingId);
+  if (name === null) return c.json({ error: `No existe el servidor ${buildingId}` }, 404);
+  const parsed = parseStorageRequest(await readJson(c), name);
+  if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
+  const request = parsed.value;
+  const room = c.env.WORLD_ROOM.get(c.env.WORLD_ROOM.idFromName(c.env.WORLD_ID));
+
+  if (request.op === "write") {
+    // Mismo orden que /actions: connector en línea y con --allow-actions (409) → auditoría → despacho.
+    const [capabilities, online] = await Promise.all([store.getCapabilities(buildingId), store.connectorOnline(buildingId)]);
+    if (!online) return c.json({ error: "El connector de este servidor no está en línea." }, 409);
+    if (!capabilities.allowActions) return c.json({ error: "El connector no se registró con --allow-actions: las acciones están desactivadas." }, 409);
+    // Sin AES_KEY no hay auditoría: falla cerrado (503) y no se escribe nada.
+    const key = await importAuditKey(c.env.AES_KEY);
+    if (!key.ok) return c.json({ error: auditKeyErrorMessage(key.reason) }, 503);
+    await writeAuditEntry(c.env, {
+      buildingId,
+      sessionId: null,
+      actor: c.get("actor") ?? "desconocido",
+      kind: "action.request",
+      mode: null,
+      // Ni una gota del contenido: ruta y tamaño, nada más.
+      detail: `canal=storage accion=storage.write ruta=${request.path} base64=${request.base64.length}${request.backup === true ? " copia=true" : ""}`,
+    });
+  }
+
+  const result = await room.requestStorage(buildingId, request);
+  if (!result.ok) return c.json({ error: result.error }, result.status);
+  return c.json(result.response);
+});

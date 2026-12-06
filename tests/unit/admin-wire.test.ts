@@ -180,3 +180,54 @@ describe("state: forma general y action.result", () => {
     expect(parse({ type: "action.result", actionId: "abc-123", status: "ok" })).toMatchObject({ summary: "" });
   });
 });
+
+describe("action.result con data (canal de almacenamiento, Fase 7)", () => {
+  const id = "0b9f0c5e-8a77-4f0e-9d4e-3a1c2b1d5e6f";
+  const listing = { op: "list", listing: { path: "/srv", parent: null, entries: [], measuredAt: AT } };
+
+  it("conserva el objeto `data` tal cual", () => {
+    const msg = parse({ type: "action.result", actionId: id, status: "ok", summary: "listo", data: listing });
+    expect(msg).toMatchObject({ type: "action.result", status: "ok", data: listing });
+  });
+
+  it("sin `data` el mensaje no lleva la propiedad (ni null ni undefined)", () => {
+    const msg = parse({ type: "action.result", actionId: id, status: "ok", summary: "listo" });
+    if (msg?.type !== "action.result") throw new Error("se esperaba action.result");
+    expect("data" in msg).toBe(false);
+  });
+
+  it.each([["texto", "nada"], ["lista", [1, 2]], ["null", null], ["número", 3]])( "rechaza data de tipo %s", (_name, data) => {
+    expect(parse({ type: "action.result", actionId: id, status: "ok", summary: "", data })).toBeNull();
+  });
+
+  it("un action.result grande (descarga en base64) pasa del tope normal, pero un state grande no", () => {
+    const base64 = "A".repeat(1_200_000);
+    const big = parse({ type: "action.result", actionId: id, status: "ok", summary: "", data: { op: "read", file: { path: "/srv/a", base64, sizeBytes: 900_000 } } });
+    expect(big).not.toBeNull();
+    expect(parse(updates({ pad: "x".repeat(1_200_000) }))).toBeNull();
+    // Y sigue habiendo un techo duro por encima del canal de almacenamiento.
+    expect(parseConnectorMessage(JSON.stringify({ type: "action.result", actionId: id, status: "ok", data: { pad: "A".repeat(8_500_000) } }), NOW)).toBeNull();
+  });
+});
+
+describe("capabilities: el connector vuelve a anunciarse (Fase 7)", () => {
+  it("lee allowActions, packageManager y clamav con las mismas reglas que el hello", () => {
+    const msg = parse({ type: "capabilities", data: { allowActions: true, packageManager: "pacman", clamav: true } });
+    expect(msg).toEqual({ type: "capabilities", data: { allowActions: true, packageManager: "pacman", clamav: true } });
+  });
+
+  it("normaliza campo a campo lo dudoso, sin inventar capacidades", () => {
+    // Solo cae el campo inválido; los válidos se conservan.
+    expect(parse({ type: "capabilities", data: { allowActions: true, packageManager: "yum", clamav: true } })).toMatchObject({
+      data: { allowActions: true, packageManager: null, clamav: true },
+    });
+    expect(parse({ type: "capabilities", data: { allowActions: "true", packageManager: "apt", clamav: 1 } })).toMatchObject({
+      data: { allowActions: false, packageManager: "apt", clamav: false },
+    });
+    expect(parse({ type: "capabilities", data: {} })).toEqual({ type: "capabilities", data: { allowActions: false, packageManager: null, clamav: false } });
+  });
+
+  it.each([["sin data", undefined], ["data texto", { type: "capabilities", data: "todo" }], ["data lista", { type: "capabilities", data: [] }]])("rechaza %s", (_name, body) => {
+    expect(parse(body === undefined ? { type: "capabilities" } : body)).toBeNull();
+  });
+});

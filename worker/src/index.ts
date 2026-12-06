@@ -16,6 +16,7 @@ import { auditKeyErrorMessage, importAuditKey, randomToken, sha256Hex } from "./
 import { D1WorldRepository, RepoError, type WorldRepository } from "./db";
 import type { Env } from "./env";
 import { resolveAuthMode } from "./jwt";
+import { storageRoutes } from "./storage-route";
 import {
   isValidActionId,
   isValidId,
@@ -98,7 +99,13 @@ app.use(
   }),
 );
 
-app.use("/api/*", bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: "Cuerpo demasiado grande (máx. 64 KB)" }, 413) }));
+// Fase 7: la subida de ficheros (`POST /api/buildings/:id/storage` con `op:"write"`) lleva el
+// contenido en base64 —hasta 4 MiB, ~5,6 MB—, así que esa ruta tiene su propio tope (lo pone
+// storage-route.ts, DESPUÉS de `authorize`: un anónimo no puede reservar 6 MB de cuerpo). Aquí solo
+// se la excluye del tope general; el resto sigue limitado a 64 KB.
+const jsonBodyLimit = bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: "Cuerpo demasiado grande (máx. 64 KB)" }, 413) });
+const STORAGE_PATH = /^\/api\/buildings\/[^/]+\/storage$/;
+app.use("/api/*", (c, next) => (STORAGE_PATH.test(c.req.path) ? next() : jsonBodyLimit(c, next)));
 // Fase 4: UN solo punto de autorización sobre TODAS las rutas (lista blanca pública exacta; lo demás
 // exige administrador). Las rutas de sesión van montadas más abajo y son públicas por esa lista.
 app.use("*", authorize());
@@ -508,6 +515,10 @@ app.get("/api/buildings/:id/actions/:actionId", async (c) => {
   if (!record) return c.json({ error: `No existe la acción ${actionId}` }, 404);
   return c.json(record);
 });
+
+// Fase 7: canal síncrono de almacenamiento (auditoría de espacio, explorador, descarga, editor y subida).
+// Va por el objeto y no por D1; la escritura se audita antes de despachar (storage-route.ts).
+app.route("/", storageRoutes);
 
 /** Ajustes del servidor (actualización automática). Se audita ANTES de guardar y se empujan al connector. */
 app.put("/api/buildings/:id/settings", async (c) => {

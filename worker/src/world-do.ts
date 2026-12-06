@@ -33,7 +33,17 @@ import {
   type WorldSnapshot,
 } from "../../src/lib/protocol";
 import type { Agent, Building, BuildingMetrics, ConnectorStatus, ServerState, World } from "../../src/lib/types";
-import type { ServerAction, ActionArgs, ProcessesState, ServerCapabilities, ServerSettings } from "../../src/lib/admin-protocol";
+import type {
+  ServerAction,
+  ActionArgs,
+  HelloActionsFields,
+  ProcessesState,
+  ServerCapabilities,
+  ServerSettings,
+  StorageOp,
+  StorageRequest,
+  StorageResponse,
+} from "../../src/lib/admin-protocol";
 import { D1AdminRepository } from "./admin-db";
 import {
   APPLIED_DEDUPE_MS,
@@ -118,6 +128,18 @@ export const CONNECTOR_DATA_LIMIT = 1_500;
 export const CONNECTOR_FLOOD_CLOSE = 90;
 /** Espera máxima de una lista de procesos pedida al connector. */
 export const PROCESS_LIST_TIMEOUT_MS = 5_000;
+/**
+ * Fase 7: espera máxima por operación del canal de almacenamiento (síncrono, sin D1). Las consultas
+ * de un directorio o de un fichero son rápidas; el recorrido de la auditoría y la escritura (con su
+ * copia `.bak`) llevan más. Por encima de esto el HTTP responde 504 y no se persiste nada.
+ */
+export const STORAGE_TIMEOUT_MS: Record<StorageOp, number> = {
+  list: 30_000,
+  text: 30_000,
+  read: 60_000,
+  audit: 120_000,
+  write: 120_000,
+};
 /** Filas de `pending` por batch de D1. */
 const FLUSH_CHUNK = 100;
 /** Mensajes del cliente más largos que esto se ignoran (solo se espera {"type":"ping"}). */
@@ -140,6 +162,12 @@ export const CLOSE_PUBLIC_IDLE = 4003;
 export const CLOSE_SESSION_ENDED = 4004;
 
 export type RoomResult = { ok: true; at: string } | { ok: false; status: 404 | 503; error: string };
+
+/**
+ * Fase 7: respuesta del canal síncrono de almacenamiento. 404 servidor desconocido, 409 sin connector
+ * en línea / sin --allow-actions / negativa del connector, 502 respuesta inválida, 504 sin respuesta.
+ */
+export type StorageRequestResult = { ok: true; response: StorageResponse } | { ok: false; status: 404 | 409 | 502 | 504; error: string };
 
 type PendingEntry = { kind: "agent"; data: AgentStateWrite } | { kind: "building_state"; data: BuildingStateWrite };
 
@@ -214,6 +242,8 @@ export class WorldRoom extends DurableObject<Env> {
   private readonly agentPersistedAt = new Map<string, number>();
   private readonly processesMemo = new Map<string, ProcessesState>();
   private readonly processWaiters = new Map<string, Array<(state: ProcessesState) => void>>();
+  /** Fase 7: peticiones síncronas de almacenamiento esperando su `action.result` (por id de acción). */
+  private readonly storageWaiters = new Map<string, (message: Extract<ConnectorInbound, { type: "action.result" }>) => void>();
   /** ids de acciones efímeras (proc.list): su resultado no toca D1. */
   private readonly ephemeralActions = new Set<string>();
   private readonly capsMemo = new Map<string, ServerCapabilities>();
@@ -1008,6 +1038,11 @@ export class WorldRoom extends DurableObject<Env> {
       case "state":
         await this.onAdminState(building.id, message, nowIso);
         return;
+      case "capabilities":
+        // Fase 7: el connector vuelve a anunciar sus capacidades (tras instalar ClamAV, p. ej.) sin
+        // reconectar; mismo camino que el hello para que `av.scan` se habilite al instante.
+        await this.onAdminHello(ws, building.id, message.data, nowIso);
+        return;
       case "action.result":
         await this.onActionResult(att, building.id, message, nowIso);
         return;
@@ -1080,8 +1115,12 @@ export class WorldRoom extends DurableObject<Env> {
     }
   }
 
-  /** `hello`: capacidades declaradas por el connector y envío inmediato de los ajustes guardados. */
-  private async onAdminHello(ws: WebSocket, buildingId: string, hello: Extract<ConnectorInbound, { type: "hello" }>, at: string): Promise<void> {
+  /**
+   * `hello` y `capabilities` (Fase 7): capacidades declaradas por el connector y envío inmediato de
+   * los ajustes guardados. Los dos mensajes traen la misma forma (`HelloActionsFields`), así que el
+   * connector puede anunciarse otra vez sin reconectar.
+   */
+  private async onAdminHello(ws: WebSocket, buildingId: string, hello: HelloActionsFields, at: string): Promise<void> {
     try {
       const capabilities: ServerCapabilities = { allowActions: hello.allowActions, packageManager: hello.packageManager, clamav: hello.clamav };
       this.capsMemo.set(buildingId, capabilities);
@@ -1128,6 +1167,14 @@ export class WorldRoom extends DurableObject<Env> {
     message: Extract<ConnectorInbound, { type: "action.result" }>,
     at: string,
   ): Promise<void> {
+    // Fase 7: el canal de almacenamiento es síncrono y efímero: la respuesta vuelve a la petición HTTP
+    // que la espera y NO toca D1 (ni acción registrada ni auditoría).
+    const storageWaiter = this.storageWaiters.get(message.actionId);
+    if (storageWaiter) {
+      this.storageWaiters.delete(message.actionId);
+      storageWaiter(message);
+      return;
+    }
     if (this.ephemeralActions.delete(message.actionId)) return; // proc.list: efímera, sin D1
     try {
       const summary = message.summary === "" ? null : message.summary;
@@ -1250,6 +1297,59 @@ export class WorldRoom extends DurableObject<Env> {
       return { ok: false, status: 504, error: "El connector no respondió a tiempo con la lista de procesos." };
     }
     return { ok: true, state };
+  }
+
+  /**
+   * RPC (Fase 7): pide una operación del canal de almacenamiento al connector y espera su `data`.
+   * Mismo patrón que `requestProcesses`: sin D1, sin acción registrada y sin auditoría (la escritura
+   * ya la auditó la ruta, antes de llamar aquí). 404 servidor desconocido; 409 sin connector en línea
+   * o sin `--allow-actions`; 502 si el connector responde mal o se niega; 504 si no responde a tiempo.
+   */
+  async requestStorage(buildingId: string, request: StorageRequest): Promise<StorageRequestResult> {
+    const world = await this.ensureLoaded();
+    const building = world?.buildings.find((b) => b.id === buildingId);
+    if (!building) return { ok: false, status: 404, error: `No existe el servidor ${buildingId}` };
+    const socket = this.connectorSocket(buildingId);
+    if (!building.connector || building.connector.status !== "online" || !socket) {
+      return { ok: false, status: 409, error: "El connector de este servidor no está en línea." };
+    }
+    let capabilities = this.capsMemo.get(buildingId);
+    if (!capabilities) {
+      capabilities = await this.admin.getCapabilities(buildingId);
+      this.capsMemo.set(buildingId, capabilities);
+    }
+    if (!capabilities.allowActions) {
+      return { ok: false, status: 409, error: "El connector no se registró con --allow-actions: las acciones están desactivadas." };
+    }
+    const actionId = crypto.randomUUID();
+    const answer = new Promise<Extract<ConnectorInbound, { type: "action.result" }>>((resolve) => {
+      this.storageWaiters.set(actionId, resolve);
+    });
+    try {
+      // `args` viaja con la forma del contrato (`StorageRequest`): el connector ya sabe qué op es.
+      this.sendToConnector(socket, { type: "action", actionId, action: `storage.${request.op}`, args: request });
+    } catch {
+      // Socket que se cerró entre la comprobación y el envío: la petición se queda sin respuesta.
+      this.storageWaiters.delete(actionId);
+      return { ok: false, status: 409, error: "El connector de este servidor no está disponible para recibir la operación." };
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), STORAGE_TIMEOUT_MS[request.op]);
+    });
+    const message = await Promise.race([answer, timeout]);
+    if (timer !== undefined) clearTimeout(timer);
+    this.storageWaiters.delete(actionId);
+    if (message === null) {
+      return { ok: false, status: 504, error: `El connector no respondió a tiempo a la operación de almacenamiento (${request.op}).` };
+    }
+    if (message.status !== "ok" || message.data === undefined) {
+      const detail = message.summary !== "" ? message.summary : "La operación de almacenamiento no se completó.";
+      // `rejected` es una negativa del connector (ruta fuera de sus raíces, escritura no permitida…).
+      return { ok: false, status: message.status === "rejected" ? 409 : 502, error: detail };
+    }
+    if (message.data.op !== request.op) return { ok: false, status: 502, error: "El connector respondió a otra operación de almacenamiento." };
+    return { ok: true, response: message.data };
   }
 
   /** RPC: los ajustes cambiaron; si el connector está conectado se le envían ya (si no, al reconectar). */
@@ -1487,7 +1587,7 @@ export class WorldRoom extends DurableObject<Env> {
   /** Mensajes del connector para una sesión: solo a terminales del MISMO servidor. */
   private async relayToTerminal(
     connector: ConnectorAttachment,
-    message: Exclude<ConnectorInbound, { type: "hello" | "heartbeat" | "agents" | "state" | "action.result" }>,
+    message: Exclude<ConnectorInbound, { type: "hello" | "capabilities" | "heartbeat" | "agents" | "state" | "action.result" }>,
   ): Promise<void> {
     if (message.sessionId === null) return;
     const ws = this.ctx.getWebSockets(terminalSessionTag(message.sessionId))[0];
