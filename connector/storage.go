@@ -1,0 +1,554 @@
+package main
+
+// Canal de almacenamiento (Fase 7, S4/S5). Contrato: src/lib/admin-protocol.ts (tipos Storage*).
+//
+// El connector solo opera dentro de los directorios declarados al registrarse con
+// `--allow-files=<dir1,dir2>`; escribir exige además `--allow-files-write`. La comprobación de rutas
+// es la MISMA que usa av.scan (cleanPath + insideRoots + insideRootsResolved): ruta absoluta, sin
+// «..» y con el enlace resuelto dentro de la raíz. Nada se inventa: si un dato no se pudo medir, no
+// se envía.
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const (
+	storageMaxReadBytes  = 4 << 20   // STORAGE_MAX_READ_BYTES: descarga máxima de storage.read
+	storageMaxTextBytes  = 256 << 10 // STORAGE_MAX_TEXT_BYTES: límite del editor rápido
+	storageMaxWriteBytes = 4 << 20   // el Worker también acota la subida a 4 MiB
+	storageBinarySniff   = 8 << 10   // NUL en los primeros 8 KiB ⇒ binario
+	storageMaxEntries    = 500       // entradas por listado
+	storageTopDirs       = 10        // mayores directorios del informe
+	storageBiggestFiles  = 20        // mayores ficheros del informe
+	storageAuditTimeout  = 120 * time.Second
+	storageDuLineLimit   = 4000 // líneas de du que se llegan a mirar
+	storageWalkLimit     = 200_000
+)
+
+// Formas de src/lib/admin-protocol.ts.
+
+type StorageUsage struct {
+	Mount      string `json:"mount"`
+	TotalBytes uint64 `json:"totalBytes"`
+	UsedBytes  uint64 `json:"usedBytes"`
+	FreeBytes  uint64 `json:"freeBytes"`
+	MeasuredAt string `json:"measuredAt"`
+}
+
+type StorageDirSize struct {
+	Path  string `json:"path"`
+	Bytes int64  `json:"bytes"`
+}
+
+type StorageEntry struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+	Dir  bool   `json:"dir"`
+	// null en directorios.
+	SizeBytes  *int64  `json:"sizeBytes"`
+	ModifiedAt *string `json:"modifiedAt"`
+}
+
+type StorageAudit struct {
+	Usage        StorageUsage     `json:"usage"`
+	TopDirs      []StorageDirSize `json:"topDirs"`
+	BiggestFiles []StorageEntry   `json:"biggestFiles"`
+	Roots        []string         `json:"roots"`
+	MeasuredAt   string           `json:"measuredAt"`
+}
+
+type StorageListing struct {
+	Path string `json:"path"`
+	// null en la raíz declarada.
+	Parent     *string        `json:"parent"`
+	Entries    []StorageEntry `json:"entries"`
+	MeasuredAt string         `json:"measuredAt"`
+}
+
+type StorageDownload struct {
+	Path      string `json:"path"`
+	Base64    string `json:"base64"`
+	SizeBytes int64  `json:"sizeBytes"`
+}
+
+type StorageText struct {
+	Path       string  `json:"path"`
+	Text       string  `json:"text"`
+	SizeBytes  int64   `json:"sizeBytes"`
+	ModifiedAt *string `json:"modifiedAt"`
+	// true si el fichero no parece texto: no se devuelve contenido.
+	Binary bool `json:"binary"`
+}
+
+type StorageWritten struct {
+	Path         string  `json:"path"`
+	BytesWritten int     `json:"bytesWritten"`
+	BackupPath   *string `json:"backupPath"`
+	WrittenAt    string  `json:"writtenAt"`
+}
+
+// StorageResponse es la unión `{op, …}` del contrato: solo lleva la clave de la operación.
+type StorageResponse struct {
+	Op      string           `json:"op"`
+	Audit   *StorageAudit    `json:"audit,omitempty"`
+	Listing *StorageListing  `json:"listing,omitempty"`
+	File    *StorageDownload `json:"file,omitempty"`
+	Text    *StorageText     `json:"text,omitempty"`
+	Written *StorageWritten  `json:"written,omitempty"`
+}
+
+// storageRequest es una petición ya validada contra las raíces declaradas.
+type storageRequest struct {
+	Op     string
+	Path   string
+	Base64 string
+	Backup bool
+}
+
+// --- validación ---
+
+// rawStorageArgs es lo que llega en `args`; los punteros distinguen «ausente» de «vacío».
+type rawStorageArgs struct {
+	Op     *string `json:"op"`
+	Path   *string `json:"path"`
+	Base64 *string `json:"base64"`
+	Backup *bool   `json:"backup"`
+}
+
+// validateStorage comprueba una acción `storage.*` y sus argumentos (el Worker no es de fiar).
+func (m *ActionManager) validateStorage(action string, raw json.RawMessage) (actionRequest, string) {
+	if len(m.fsRoots) == 0 {
+		return actionRequest{}, "El connector no se inició con --allow-files"
+	}
+	var args rawStorageArgs
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&args); err != nil {
+			return actionRequest{}, "Argumentos no válidos"
+		}
+	}
+	op := strings.TrimPrefix(action, "storage.")
+	req := actionRequest{Action: action, Storage: &storageRequest{Op: op}}
+	switch op {
+	case "audit":
+		// El Worker puede reenviar la StorageRequest entera ({op:"audit"}): `op` se ignora porque el
+		// nombre de la acción manda.
+		if args.Path != nil || args.Base64 != nil || args.Backup != nil {
+			return actionRequest{}, "Esta acción no admite argumentos"
+		}
+	case "list", "read", "text":
+		if args.Path == nil || args.Base64 != nil || args.Backup != nil {
+			return actionRequest{}, "Argumentos no válidos: se requiere path"
+		}
+		clean, reason := cleanPath(m.fsRoots, *args.Path)
+		if reason != "" {
+			return actionRequest{}, reason
+		}
+		req.Storage.Path = clean
+	case "write":
+		if args.Path == nil || args.Base64 == nil {
+			return actionRequest{}, "Argumentos no válidos: se requieren path y base64"
+		}
+		if !m.fsWrite {
+			return actionRequest{}, "La escritura no está habilitada en este servidor (falta --allow-files-write)"
+		}
+		// Se acota antes de decodificar: un base64 enorme no debe llegar a memoria.
+		if len(*args.Base64) > (storageMaxWriteBytes*4/3)+8 {
+			return actionRequest{}, "El contenido supera el límite de 4 MiB"
+		}
+		clean, reason := cleanPath(m.fsRoots, *args.Path)
+		if reason != "" {
+			return actionRequest{}, reason
+		}
+		req.Storage.Path = clean
+		req.Storage.Base64 = *args.Base64
+		req.Storage.Backup = args.Backup != nil && *args.Backup
+	default:
+		return actionRequest{}, "Acción no permitida"
+	}
+	return req, ""
+}
+
+// --- despacho ---
+
+// executeStorage ejecuta la operación y devuelve estado, resumen y la carga útil del contrato.
+func (m *ActionManager) executeStorage(req storageRequest) (string, string, *StorageResponse) {
+	switch req.Op {
+	case "audit":
+		return m.storageAudit()
+	case "list":
+		return m.storageList(req.Path)
+	case "read":
+		return m.storageRead(req.Path)
+	case "text":
+		return m.storageText(req.Path)
+	case "write":
+		return m.storageWrite(req)
+	}
+	return "rejected", "Operación de almacenamiento no permitida", nil
+}
+
+// --- auditoría de espacio ---
+
+func (m *ActionManager) storageAudit() (string, string, *StorageResponse) {
+	usage, err := m.storageUsage()
+	if err != nil {
+		return "failed", "No se pudo medir el uso de disco del punto de montaje", nil
+	}
+	ctx, cancel := context.WithTimeout(m.root(), storageAuditTimeout)
+	defer cancel()
+	audit := StorageAudit{
+		Usage:        usage,
+		TopDirs:      m.storageTopDirs(ctx),
+		BiggestFiles: m.storageBiggestFiles(),
+		Roots:        append([]string{}, m.fsRoots...),
+		MeasuredAt:   m.measuredAt(),
+	}
+	percent := uint64(0)
+	if audit.Usage.TotalBytes > 0 {
+		percent = audit.Usage.UsedBytes * 100 / audit.Usage.TotalBytes
+	}
+	summary := fmt.Sprintf("Disco %d %% usado · %d directorios y %d ficheros mayores medidos", percent, len(audit.TopDirs), len(audit.BiggestFiles))
+	return "ok", summary, &StorageResponse{Op: "audit", Audit: &audit}
+}
+
+// storageUsage mide el punto de montaje con Statfs (sin procesos externos).
+func (m *ActionManager) storageUsage() (StorageUsage, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(m.mountPoint, &st); err != nil {
+		return StorageUsage{}, err
+	}
+	unit := uint64(st.Bsize)
+	total := st.Blocks * unit
+	free := st.Bavail * unit
+	if free > total {
+		free = total
+	}
+	return StorageUsage{Mount: m.mountPoint, TotalBytes: total, UsedBytes: total - free, FreeBytes: free, MeasuredAt: m.measuredAt()}, nil
+}
+
+// storageTopDirs corre `du -x -k -d1` sobre las raíces declaradas (equivale a `du -x -d1`).
+func (m *ActionManager) storageTopDirs(ctx context.Context) []StorageDirSize {
+	bin, err := m.lookPath("du")
+	if err != nil {
+		return []StorageDirSize{}
+	}
+	args := append([]string{"-x", "-k", "-d", "1"}, m.fsRoots...)
+	res := m.run(ctx, bin, args...)
+	if res.Err != nil || (res.Code != 0 && res.Code != 1) {
+		// du sale 1 si algún subdirectorio no se pudo leer: lo medido sigue siendo real.
+		return []StorageDirSize{}
+	}
+	return parseDu(string(res.Stdout), m.fsRoots)
+}
+
+// parseDu lee la salida de `du -x -k -d1` («KiB<TAB>ruta») y devuelve los mayores directorios;
+// los agregados de las propias raíces se descartan porque no son un consumidor concreto.
+func parseDu(out string, roots []string) []StorageDirSize {
+	isRoot := func(p string) bool {
+		for _, root := range roots {
+			if p == root {
+				return true
+			}
+		}
+		return false
+	}
+	dirs := []StorageDirSize{}
+	for _, line := range strings.Split(out, "\n") {
+		if len(dirs) >= storageDuLineLimit {
+			break
+		}
+		size, path, ok := strings.Cut(strings.TrimRight(line, "\r"), "\t")
+		if !ok {
+			continue
+		}
+		kb, err := strconv.ParseInt(strings.TrimSpace(size), 10, 64)
+		if err != nil || kb < 0 {
+			continue
+		}
+		path = strings.TrimSpace(path)
+		if path == "" || isRoot(path) {
+			continue
+		}
+		dirs = append(dirs, StorageDirSize{Path: truncateRunes(path, 4096), Bytes: kb * 1024})
+	}
+	sort.SliceStable(dirs, func(i, j int) bool { return dirs[i].Bytes > dirs[j].Bytes })
+	if len(dirs) > storageTopDirs {
+		dirs = dirs[:storageTopDirs]
+	}
+	return dirs
+}
+
+// storageBiggestFiles recorre las raíces y devuelve los ficheros regulares más grandes (sin seguir
+// enlaces simbólicos: un enlace no debe hacer que se mida fuera de la raíz).
+func (m *ActionManager) storageBiggestFiles() []StorageEntry {
+	files := []StorageEntry{}
+	visited := 0
+	for _, root := range m.fsRoots {
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				if d != nil && d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			visited++
+			if visited > storageWalkLimit {
+				return fs.SkipAll
+			}
+			if d.IsDir() || !d.Type().IsRegular() {
+				return nil
+			}
+			info, err := d.Info()
+			if err != nil {
+				return nil
+			}
+			size := info.Size()
+			modified := isoTime(info.ModTime())
+			files = append(files, StorageEntry{Name: d.Name(), Path: path, Dir: false, SizeBytes: &size, ModifiedAt: &modified})
+			return nil
+		})
+	}
+	sort.SliceStable(files, func(i, j int) bool { return *files[i].SizeBytes > *files[j].SizeBytes })
+	if len(files) > storageBiggestFiles {
+		files = files[:storageBiggestFiles]
+	}
+	return files
+}
+
+// --- explorador ---
+
+func (m *ActionManager) storageList(path string) (string, string, *StorageResponse) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "failed", "No se pudo abrir la ruta", nil
+	}
+	if !info.IsDir() {
+		return "rejected", "La ruta no es un directorio", nil
+	}
+	raw, err := os.ReadDir(path)
+	if err != nil {
+		return "failed", "No se pudo leer el directorio", nil
+	}
+	entries := make([]StorageEntry, 0, len(raw))
+	for _, de := range raw {
+		if entry, ok := m.storageEntry(path, de); ok {
+			entries = append(entries, entry)
+		}
+	}
+	// Directorios primero y después por nombre (sin distinguir mayúsculas).
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].Dir != entries[j].Dir {
+			return entries[i].Dir
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+	if len(entries) > storageMaxEntries {
+		entries = entries[:storageMaxEntries]
+	}
+	var parent *string
+	if !m.isFileRoot(path) {
+		up := filepath.Dir(path)
+		parent = &up
+	}
+	listing := StorageListing{Path: path, Parent: parent, Entries: entries, MeasuredAt: m.measuredAt()}
+	return "ok", fmt.Sprintf("%d entradas", len(entries)), &StorageResponse{Op: "list", Listing: &listing}
+}
+
+// storageEntry describe una entrada; ok=false si es un enlace que sale de las raíces (no se anuncia
+// algo que después no se podría abrir).
+func (m *ActionManager) storageEntry(dir string, de fs.DirEntry) (StorageEntry, bool) {
+	full := filepath.Join(dir, de.Name())
+	info, err := os.Lstat(full)
+	if err != nil {
+		return StorageEntry{}, false
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		resolved, err := filepath.EvalSymlinks(full)
+		if err != nil || !insideRootsResolved(m.fsRoots, resolved) {
+			return StorageEntry{}, false
+		}
+		if info, err = os.Stat(full); err != nil {
+			return StorageEntry{}, false
+		}
+	}
+	entry := StorageEntry{Name: de.Name(), Path: full, Dir: info.IsDir()}
+	if !entry.Dir {
+		size := info.Size()
+		entry.SizeBytes = &size
+	}
+	modified := isoTime(info.ModTime())
+	entry.ModifiedAt = &modified
+	return entry, true
+}
+
+// --- descarga y editor ---
+
+func (m *ActionManager) storageRead(path string) (string, string, *StorageResponse) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "failed", "No se pudo leer la ruta", nil
+	}
+	if info.IsDir() {
+		return "rejected", "La ruta es un directorio", nil
+	}
+	if info.Size() > storageMaxReadBytes {
+		return "rejected", "El fichero supera el límite de 4 MiB", nil
+	}
+	data, err := readAtMost(path, storageMaxReadBytes)
+	if err != nil {
+		return "failed", "No se pudo leer el fichero", nil
+	}
+	if len(data) > storageMaxReadBytes {
+		return "rejected", "El fichero supera el límite de 4 MiB", nil
+	}
+	file := StorageDownload{Path: path, Base64: base64.StdEncoding.EncodeToString(data), SizeBytes: int64(len(data))}
+	return "ok", fmt.Sprintf("%d bytes", len(data)), &StorageResponse{Op: "read", File: &file}
+}
+
+func (m *ActionManager) storageText(path string) (string, string, *StorageResponse) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "failed", "No se pudo leer la ruta", nil
+	}
+	if info.IsDir() {
+		return "rejected", "La ruta es un directorio", nil
+	}
+	if info.Size() > storageMaxTextBytes {
+		return "rejected", "El fichero supera el límite de 256 KiB", nil
+	}
+	data, err := readAtMost(path, storageMaxTextBytes)
+	if err != nil {
+		return "failed", "No se pudo leer el fichero", nil
+	}
+	if len(data) > storageMaxTextBytes {
+		return "rejected", "El fichero supera el límite de 256 KiB", nil
+	}
+	sniff := data
+	if len(sniff) > storageBinarySniff {
+		sniff = sniff[:storageBinarySniff]
+	}
+	binary := bytes.IndexByte(sniff, 0) >= 0
+	text := StorageText{Path: path, SizeBytes: info.Size(), ModifiedAt: ptr(isoTime(info.ModTime())), Binary: binary}
+	if !binary {
+		text.Text = string(data)
+	}
+	summary := fmt.Sprintf("Texto de %d bytes", len(data))
+	if binary {
+		summary = "El fichero no parece texto"
+	}
+	return "ok", summary, &StorageResponse{Op: "text", Text: &text}
+}
+
+// readAtMost lee como mucho limit+1 bytes (basta para saber que el fichero se pasa del límite).
+func readAtMost(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, limit+1))
+}
+
+// --- escritura ---
+
+func (m *ActionManager) storageWrite(req storageRequest) (string, string, *StorageResponse) {
+	if !m.fsWrite {
+		return "rejected", "La escritura no está habilitada en este servidor (falta --allow-files-write)", nil
+	}
+	data, err := base64.StdEncoding.DecodeString(req.Base64)
+	if err != nil {
+		return "rejected", "El contenido no es base64 válido", nil
+	}
+	if len(data) > storageMaxWriteBytes {
+		return "rejected", "El contenido supera el límite de 4 MiB", nil
+	}
+	dir := filepath.Dir(req.Path)
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return "failed", "El directorio de destino no existe", nil
+	}
+	perm := os.FileMode(0o644)
+	var backupPath *string
+	if info, err := os.Stat(req.Path); err == nil {
+		if info.IsDir() {
+			return "failed", "La ruta es un directorio", nil
+		}
+		perm = info.Mode().Perm()
+		if req.Backup {
+			// La copia lleva marca de tiempo y se escribe completa antes de tocar el original.
+			name := req.Path + ".bak-" + m.now().UTC().Format("20060102150405")
+			if err := copyFile(req.Path, name, perm); err != nil {
+				return "failed", "No se pudo crear la copia de seguridad", nil
+			}
+			backupPath = &name
+		}
+	}
+	// Escritura atómica: temporal en el MISMO directorio y rename (nunca un fichero a medias).
+	tmp, err := os.CreateTemp(dir, ".agents-city-*.tmp")
+	if err != nil {
+		return "failed", "No se pudo crear el fichero temporal", nil
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // no-op tras el rename
+	if err := tmp.Chmod(perm); err != nil {
+		tmp.Close()
+		return "failed", "No se pudo preparar el fichero temporal", nil
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return "failed", "No se pudo escribir el fichero", nil
+	}
+	if err := tmp.Close(); err != nil {
+		return "failed", "No se pudo escribir el fichero", nil
+	}
+	if err := os.Rename(tmpName, req.Path); err != nil {
+		return "failed", "No se pudo reemplazar el fichero", nil
+	}
+	written := StorageWritten{Path: req.Path, BytesWritten: len(data), BackupPath: backupPath, WrittenAt: m.measuredAt()}
+	return "ok", fmt.Sprintf("%d bytes escritos", len(data)), &StorageResponse{Op: "write", Written: &written}
+}
+
+// copyFile copia origin en dest conservando el modo indicado.
+func copyFile(origin, dest string, perm os.FileMode) error {
+	src, err := os.Open(origin)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		dst.Close()
+		return err
+	}
+	return dst.Close()
+}
+
+// --- utilidades ---
+
+func (m *ActionManager) isFileRoot(path string) bool {
+	for _, root := range m.fsRoots {
+		if path == root {
+			return true
+		}
+	}
+	return false
+}
+
+func ptr(s string) *string { return &s }

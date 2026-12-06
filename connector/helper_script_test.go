@@ -219,6 +219,77 @@ func TestHelperReboot(t *testing.T) {
 	}
 }
 
+func TestHelperInstallClamavIsIdempotentAndClosed(t *testing.T) {
+	// Con clamscan presente no se instala nada: sale 0 y lo dice.
+	h := newHelperEnv(t, "clamscan", "apt-get", "dnf", "pacman")
+	out, code := h.run(t, nil, "install-clamav")
+	if code != 0 || !strings.Contains(out, "ya") {
+		t.Fatalf("idempotente: código %d salida %q", code, out)
+	}
+	if got := h.calls(t); got != "" {
+		t.Fatalf("no debía llamar a ningún gestor: %q", got)
+	}
+	// Cualquier argumento extra se rechaza con 64 y sin ejecutar nada.
+	for _, args := range [][]string{{"install-clamav", "ahora"}, {"install-clamav", "--force"}} {
+		if out, code := h.run(t, nil, args...); code != 64 {
+			t.Fatalf("%q: código %d salida %q", args, code, out)
+		}
+	}
+	if got := h.calls(t); got != "" {
+		t.Fatalf("los argumentos extra no deben llamar a nada: %q", got)
+	}
+}
+
+func TestHelperInstallClamavUsesDetectedManager(t *testing.T) {
+	h := newHelperEnv(t, "apt-get", "freshclam")
+	out, code := h.run(t, nil, "install-clamav")
+	if code != 0 {
+		t.Fatalf("código %d: %s", code, out)
+	}
+	calls := h.calls(t)
+	if !strings.Contains(calls, "apt-get|install -y clamav ") {
+		t.Fatalf("apt-get: %q", calls)
+	}
+	if !strings.Contains(calls, "freshclam|") {
+		t.Fatalf("freshclam best-effort: %q", calls)
+	}
+	if !strings.Contains(calls, "DF=noninteractive") {
+		t.Fatalf("apt-get debe ir sin preguntas: %q", calls)
+	}
+
+	h = newHelperEnv(t, "dnf", "freshclam")
+	if out, code := h.run(t, nil, "install-clamav"); code != 0 || !strings.Contains(h.calls(t), "dnf|install -y clamav clamav-update ") {
+		t.Fatalf("dnf: %d %s %q", code, out, h.calls(t))
+	}
+	h = newHelperEnv(t, "pacman", "freshclam")
+	if out, code := h.run(t, nil, "install-clamav"); code != 0 || !strings.Contains(h.calls(t), "pacman|-S --noconfirm clamav ") {
+		t.Fatalf("pacman: %d %s %q", code, out, h.calls(t))
+	}
+}
+
+func TestHelperInstallClamavWithoutManagerFails(t *testing.T) {
+	h := newHelperEnv(t) // ni clamscan ni gestores
+	out, code := h.run(t, nil, "install-clamav")
+	if code == 0 {
+		t.Fatalf("sin gestor debe fallar: %q", out)
+	}
+	if !strings.Contains(out, "apt") {
+		t.Fatalf("el mensaje debe decir qué falta: %q", out)
+	}
+}
+
+func TestHelperInstallClamavWithoutFreshclamStillSucceeds(t *testing.T) {
+	// Sin freshclam (o sin red) la instalación no falla: la base de firmas se actualiza sola.
+	h := newHelperEnv(t, "apt-get")
+	out, code := h.run(t, nil, "install-clamav")
+	if code != 0 {
+		t.Fatalf("código %d: %s", code, out)
+	}
+	if calls := h.calls(t); strings.Contains(calls, "freshclam") {
+		t.Fatalf("no hay freshclam que llamar: %q", calls)
+	}
+}
+
 func TestHelperKillsAValidProcess(t *testing.T) {
 	h := newHelperEnv(t)
 	cmd := exec.Command("sleep", "60")

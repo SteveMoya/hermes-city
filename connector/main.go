@@ -78,14 +78,18 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `agents-city-connector — conecta este servidor con agents.city
 
   register --url https://… (--token <token> | --token-stdin) [--config ruta] [--allow-actions]
+           [--allow-files=<dir1,dir2>] [--allow-files-write]
                                                              registra con un token de un solo uso
   run [--config ruta] [--hermes-home ruta] [--allow-pty] [--allow-actions]
+      [--allow-files=<dir1,dir2>] [--allow-files-write]
                                                              conecta y envía métricas y agentes
   version                                                    muestra la versión
 
 Opciones comunes: --allow-root (desaconsejado). La terminal completa exige --allow-pty.
 --allow-actions habilita las acciones de administración que pida el Worker (procesos, actualizaciones,
-escaneo ClamAV, reinicio). Lo que exige root pasa por el helper agents-city-helper (sudo -n).
+escaneo ClamAV e instalarlo, reinicio). Lo que exige root pasa por el helper agents-city-helper (sudo -n).
+--allow-files=<dir1,dir2> abre el almacenamiento SOLO en esos directorios absolutos (exige
+--allow-actions) y --allow-files-write permite escribir dentro de ellos.
 `)
 }
 
@@ -149,10 +153,25 @@ func cmdRegister(args []string, stdout, stderr io.Writer) int {
 	configFlag := fs.String("config", "", "archivo de configuración (por defecto ~/.config/agents-city/connector.json)")
 	allowRoot := fs.Bool("allow-root", false, "permite ejecutar como root (desaconsejado)")
 	allowActions := fs.Bool("allow-actions", false, "habilita las acciones de administración (se guarda en la configuración)")
+	allowFilesFlag := fs.String("allow-files", "", "directorios absolutos del almacenamiento, separados por comas (se guarda en la configuración)")
+	allowFilesWrite := fs.Bool("allow-files-write", false, "permite escribir dentro de --allow-files (se guarda en la configuración)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
 	if refuseRoot(*allowRoot, stderr) {
+		return exitUsage
+	}
+	allowFiles, err := parseAllowFiles(*allowFilesFlag)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitUsage
+	}
+	if len(allowFiles) > 0 && !*allowActions {
+		fmt.Fprintln(stderr, "--allow-files exige --allow-actions: el almacenamiento es una acción de administración")
+		return exitUsage
+	}
+	if *allowFilesWrite && len(allowFiles) == 0 {
+		fmt.Fprintln(stderr, "--allow-files-write exige --allow-files=<dir1,dir2>")
 		return exitUsage
 	}
 	base, err := normalizeBaseURL(*baseURL)
@@ -188,7 +207,7 @@ func cmdRegister(args []string, stdout, stderr io.Writer) int {
 		}
 		return exitError
 	}
-	cfg := Config{URL: base, ConnectorID: res.ConnectorID, Secret: res.Secret, BuildingID: res.BuildingID, AllowActions: *allowActions}
+	cfg := Config{URL: base, ConnectorID: res.ConnectorID, Secret: res.Secret, BuildingID: res.BuildingID, AllowActions: *allowActions, AllowFiles: allowFiles, AllowFilesWrite: *allowFilesWrite && len(allowFiles) > 0}
 	if err := saveConfig(path, cfg); err != nil {
 		fmt.Fprintf(stderr, "no se pudo guardar la configuración: %v\n", err)
 		return exitError
@@ -259,9 +278,11 @@ func apiError(data []byte) string {
 // --- run ---
 
 type runOptions struct {
-	hermesHome   string
-	allowPty     bool
-	allowActions bool
+	hermesHome      string
+	allowPty        bool
+	allowActions    bool
+	allowFiles      []string
+	allowFilesWrite bool
 }
 
 func resolveHermesHome(flagValue string) string {
@@ -285,6 +306,8 @@ func cmdRun(args []string, stderr io.Writer) int {
 	hermesHome := fs.String("hermes-home", "", "HERMES_HOME a leer (solo lectura; por defecto $HERMES_HOME o ~/.hermes)")
 	allowPty := fs.Bool("allow-pty", false, "permite la terminal PTY completa si el Worker la habilita (por defecto no)")
 	allowActions := fs.Bool("allow-actions", false, "habilita las acciones de administración (actualizar, reiniciar, escanear, señalar procesos)")
+	allowFilesFlag := fs.String("allow-files", "", "directorios absolutos del almacenamiento, separados por comas (por defecto, los registrados)")
+	allowFilesWrite := fs.Bool("allow-files-write", false, "permite escribir dentro de --allow-files (por defecto, lo registrado)")
 	allowRoot := fs.Bool("allow-root", false, "permite ejecutar como root (desaconsejado)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -306,9 +329,15 @@ func cmdRun(args []string, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	c := newConnector(cfg, runOptions{hermesHome: resolveHermesHome(*hermesHome), allowPty: *allowPty, allowActions: resolveAllowActions(flagWasSet(fs, "allow-actions"), *allowActions, cfg.AllowActions)}, logger)
+	allowActionsResolved := resolveAllowActions(flagWasSet(fs, "allow-actions"), *allowActions, cfg.AllowActions)
+	files, filesWrite, err := resolveFileAccess(fs, *allowFilesFlag, *allowFilesWrite, allowActionsResolved, cfg)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitUsage
+	}
+	c := newConnector(cfg, runOptions{hermesHome: resolveHermesHome(*hermesHome), allowPty: *allowPty, allowActions: allowActionsResolved, allowFiles: files, allowFilesWrite: filesWrite}, logger)
 	defer c.Close()
-	logger.Info("connector arrancando", "version", version, "connector", cfg.ConnectorID, "hermesHome", c.opts.hermesHome, "allowPty", *allowPty, "allowActions", c.opts.allowActions)
+	logger.Info("connector arrancando", "version", version, "connector", cfg.ConnectorID, "hermesHome", c.opts.hermesHome, "allowPty", *allowPty, "allowActions", c.opts.allowActions, "allowFiles", len(c.opts.allowFiles), "allowFilesWrite", c.opts.allowFilesWrite)
 	err = c.Run(ctx)
 	switch {
 	case errors.Is(err, errRevoked):
@@ -354,4 +383,39 @@ func resolveAllowActions(flagSet, flagValue, stored bool) bool {
 		return flagValue
 	}
 	return stored
+}
+
+// resolveFileAccess combina los flags de almacenamiento con la configuración registrada. Un flag
+// explícito manda (también --allow-files= para revocarlo); sin flag, manda connector.json. Sin
+// --allow-actions el almacenamiento queda apagado aunque la configuración lo declarase: así una
+// reinstalación sin acciones no deja un servicio que no arranca.
+func resolveFileAccess(fs *flag.FlagSet, flagFiles string, flagWrite bool, allowActions bool, cfg Config) ([]string, bool, error) {
+	files := cfg.AllowFiles
+	if flagWasSet(fs, "allow-files") {
+		parsed, err := parseAllowFiles(flagFiles)
+		if err != nil {
+			return nil, false, err
+		}
+		files = parsed
+	} else if len(cfg.AllowFiles) > 0 {
+		parsed, err := parseAllowFiles(strings.Join(cfg.AllowFiles, ","))
+		if err != nil {
+			return nil, false, fmt.Errorf("la configuración guardada no es válida: %w", err)
+		}
+		files = parsed
+	}
+	write := cfg.AllowFilesWrite
+	if flagWasSet(fs, "allow-files-write") {
+		write = flagWrite
+	}
+	if write && len(files) == 0 {
+		return nil, false, errors.New("--allow-files-write exige --allow-files=<dir1,dir2>")
+	}
+	if !allowActions {
+		if flagWasSet(fs, "allow-files") || flagWasSet(fs, "allow-files-write") {
+			return nil, false, errors.New("el almacenamiento exige --allow-actions")
+		}
+		return nil, false, nil
+	}
+	return files, write, nil
 }

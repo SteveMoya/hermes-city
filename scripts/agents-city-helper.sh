@@ -12,6 +12,7 @@
 #   updates-apply        actualiza con el gestor presente (apt, dnf o pacman)
 #   reboot               reinicia el servidor
 #   kill <pid> <sig>     envía TERM, KILL o HUP a un proceso (pid entero > 1)
+#   install-clamav       instala ClamAV con el gestor presente y actualiza sus firmas (best-effort)
 #   self-update [ver]    instala la última Release (o vX.Y.Z) firmada del connector y de este helper,
 #                        y programa el reinicio del servicio
 #
@@ -34,7 +35,7 @@ CONNECTOR_UNIT=agents-city-connector.service
 
 die_usage() {
   echo "agents-city-helper: $1" >&2
-  echo "uso: agents-city-helper updates-apply | reboot | kill <pid> <TERM|KILL|HUP> | self-update [latest|vX.Y.Z]" >&2
+  echo "uso: agents-city-helper updates-apply | reboot | kill <pid> <TERM|KILL|HUP> | install-clamav | self-update [latest|vX.Y.Z]" >&2
   exit 64
 }
 
@@ -141,6 +142,29 @@ cmd_kill() {
     die_usage "no se señalan hilos del kernel"
   fi
   kill -s "$sig" "$pid"
+}
+
+# --- ClamAV -----------------------------------------------------------------------------------
+# Instala ClamAV con el gestor presente. Idempotente: si `clamscan` ya existe, no toca nada. La
+# actualización de firmas (freshclam) es best-effort: sin red la instalación sigue siendo válida.
+cmd_install_clamav() {
+  if command -v clamscan >/dev/null 2>&1; then
+    echo "ClamAV ya está instalado"
+    return 0
+  fi
+  if command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y clamav </dev/null
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y clamav clamav-update </dev/null
+  elif command -v pacman >/dev/null 2>&1; then
+    pacman -S --noconfirm clamav </dev/null
+  else
+    echo "agents-city-helper: no se detectó apt, dnf ni pacman" >&2
+    exit 69
+  fi
+  if command -v freshclam >/dev/null 2>&1; then
+    freshclam </dev/null || echo "agents-city-helper: no se pudo actualizar la base de firmas (¿sin red?)" >&2
+  fi
 }
 
 # --- actualización del connector ---------------------------------------------------------------
@@ -251,6 +275,10 @@ case $sub in
   kill)
     [ "$#" -eq 2 ] || die_usage "kill requiere <pid> <sig>"
     cmd_kill "$1" "$2"
+    ;;
+  install-clamav)
+    [ "$#" -eq 0 ] || die_usage "install-clamav no admite argumentos"
+    cmd_install_clamav
     ;;
   self-update)
     [ "$#" -le 1 ] || die_usage "self-update admite como mucho una versión"

@@ -55,13 +55,15 @@ type connector struct {
 }
 
 func newConnector(cfg Config, opts runOptions, logger *slog.Logger) *connector {
+	actions := newActionManager(opts.allowActions, logger)
+	actions.setFileAccess(opts.allowFiles, opts.allowFilesWrite)
 	return &connector{
 		cfg:            cfg,
 		opts:           opts,
 		log:            logger,
 		metrics:        NewMetricsSampler(),
 		hermes:         NewHermesReader(opts.hermesHome),
-		actions:        newActionManager(opts.allowActions, logger),
+		actions:        actions,
 		heartbeatEvery: heartbeatInterval,
 		hermesEvery:    hermesInterval,
 		pingEvery:      pingInterval,

@@ -45,7 +45,9 @@ const (
 	updatesCheckTimeout = 110 * time.Second // el Worker marca timeout a los 120 s
 	updatesApplyTimeout = 29 * time.Minute  // ... y a los 30 min
 	avScanTimeout       = 29 * time.Minute  // ... idem (el brief dice 30 min; se deja margen al Worker)
-	helperQuickTimeout  = 12 * time.Second  // kill y reboot: el Worker corta a los 15 s / 30 s
+	// El Worker corta clamav.install a los 15 min (ACTION_TIMEOUT_MS).
+	clamavInstallTimeout = 14 * time.Minute
+	helperQuickTimeout   = 12 * time.Second // kill y reboot: el Worker corta a los 15 s / 30 s
 )
 
 // allowedRoots son las únicas rutas que av.scan puede recorrer.
@@ -53,7 +55,7 @@ var allowedRoots = []string{"/home", "/tmp", "/var/tmp", "/srv"}
 
 var processSignals = map[string]syscall.Signal{"TERM": syscall.SIGTERM, "KILL": syscall.SIGKILL, "HUP": syscall.SIGHUP}
 
-var actionNames = []string{"updates.check", "updates.apply", "av.scan", "reboot", "proc.list", "proc.signal", "connector.update"}
+var actionNames = []string{"updates.check", "updates.apply", "av.scan", "reboot", "proc.list", "proc.signal", "connector.update", "clamav.install"}
 
 // SupportedActions devuelve la lista cerrada de acciones (copia de SERVER_ACTIONS).
 func SupportedActions() []string { return append([]string(nil), actionNames...) }
@@ -130,6 +132,22 @@ type actionResultMessage struct {
 	ActionID string `json:"actionId"`
 	Status   string `json:"status"`
 	Summary  string `json:"summary"`
+	// Solo en el canal de almacenamiento: StorageResponse de la operación.
+	Data any `json:"data,omitempty"`
+}
+
+// helloActionsFields replica HelloActionsFields del contrato: lo que el connector anuncia.
+type helloActionsFields struct {
+	AllowActions   bool    `json:"allowActions"`
+	PackageManager *string `json:"packageManager"`
+	Clamav         bool    `json:"clamav"`
+}
+
+// capabilitiesMessage es el mensaje `capabilities`: el connector reanuncia lo que puede hacer sin
+// reconectar (p. ej. después de instalar ClamAV).
+type capabilitiesMessage struct {
+	Type string             `json:"type"`
+	Data helloActionsFields `json:"data"`
 }
 
 type autoSettings struct {
@@ -143,6 +161,8 @@ type actionRequest struct {
 	Pid    int
 	Signal string
 	Paths  []string
+	// Storage, si la acción es del canal de almacenamiento.
+	Storage *storageRequest
 }
 
 // ActionManager ejecuta las acciones. Vive tanto como el connector (sobrevive a reconexiones);
@@ -155,6 +175,10 @@ type ActionManager struct {
 	rebootFlagPath string
 	procRoot       string
 	roots          []string
+	// Raíces del almacenamiento (--allow-files) y si se puede escribir (--allow-files-write).
+	fsRoots    []string
+	fsWrite    bool
+	mountPoint string
 
 	// ganchos sustituibles en pruebas
 	run          cmdRunner
@@ -187,6 +211,7 @@ func newActionManager(allow bool, logger *slog.Logger) *ActionManager {
 		rebootFlagPath: rebootRequiredFlag,
 		procRoot:       "/proc",
 		roots:          append([]string(nil), allowedRoots...),
+		mountPoint:     "/",
 		run:            defaultRun,
 		lookPath:       defaultLookPath,
 		users:          lookupUserName,
@@ -214,6 +239,15 @@ func (m *ActionManager) root() context.Context {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.rootCtx
+}
+
+// setFileAccess fija las raíces del almacenamiento (--allow-files) y si se puede escribir dentro
+// de ellas (--allow-files-write). Sin raíces, toda operación de almacenamiento se rechaza.
+func (m *ActionManager) setFileAccess(roots []string, write bool) {
+	m.mu.Lock()
+	m.fsRoots = append([]string(nil), roots...)
+	m.fsWrite = write
+	m.mu.Unlock()
 }
 
 func (m *ActionManager) attach(send func(any) error) {
@@ -248,7 +282,21 @@ func (m *ActionManager) emitState(kind string, data any) {
 }
 
 func (m *ActionManager) emitResult(actionID, status, summary string) {
-	m.emit(actionResultMessage{Type: "action.result", ActionID: actionID, Status: status, Summary: summarize(summary)})
+	m.emitResultData(actionID, status, summary, nil)
+}
+
+// emitResultData lleva además la carga útil del canal de almacenamiento (StorageResponse).
+func (m *ActionManager) emitResultData(actionID, status, summary string, data any) {
+	m.emit(actionResultMessage{Type: "action.result", ActionID: actionID, Status: status, Summary: summarize(summary), Data: data})
+}
+
+// emitCapabilities reanuncia las capacidades sin reconectar (mensaje `capabilities` del contrato).
+func (m *ActionManager) emitCapabilities() {
+	m.emit(capabilitiesMessage{Type: "capabilities", Data: helloActionsFields{
+		AllowActions:   m.allow,
+		PackageManager: m.packageManager(),
+		Clamav:         m.hasClamAV(),
+	}})
 }
 
 func (m *ActionManager) measuredAt() string {
@@ -359,7 +407,7 @@ func (m *ActionManager) validate(action string, raw json.RawMessage) (actionRequ
 	return req, ""
 }
 
-// cleanPaths normaliza y exige que cada ruta quede dentro de las raíces permitidas.
+// cleanPaths normaliza y exige que cada ruta quede dentro de las raíces de av.scan.
 func (m *ActionManager) cleanPaths(in []string) ([]string, string) {
 	if len(in) > 8 {
 		return nil, "Demasiadas rutas"
@@ -367,21 +415,9 @@ func (m *ActionManager) cleanPaths(in []string) ([]string, string) {
 	seen := map[string]bool{}
 	var out []string
 	for _, p := range in {
-		if len(p) == 0 || len(p) > 4096 || strings.ContainsRune(p, 0) || !filepath.IsAbs(p) {
-			return nil, "Ruta no válida"
-		}
-		for _, el := range strings.Split(p, "/") {
-			if el == ".." {
-				return nil, "Ruta no válida"
-			}
-		}
-		clean := filepath.Clean(p)
-		if !m.insideRoots(clean) {
-			return nil, "Ruta fuera de las permitidas"
-		}
-		// Un enlace simbólico no puede sacar la ruta de las raíces permitidas.
-		if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != clean && !m.insideRootsResolved(resolved) {
-			return nil, "Ruta fuera de las permitidas"
+		clean, reason := cleanPath(m.roots, p)
+		if reason != "" {
+			return nil, reason
 		}
 		if !seen[clean] {
 			seen[clean] = true
@@ -391,8 +427,42 @@ func (m *ActionManager) cleanPaths(in []string) ([]string, string) {
 	return out, ""
 }
 
-func (m *ActionManager) insideRoots(path string) bool {
-	for _, root := range m.roots {
+// cleanPath valida UNA ruta contra las raíces dadas: absoluta, sin «..» y con el enlace resuelto
+// dentro de la raíz. Es la ÚNICA comprobación de rutas del connector (av.scan y almacenamiento).
+func cleanPath(roots []string, p string) (string, string) {
+	if len(p) == 0 || len(p) > 4096 || strings.ContainsRune(p, 0) || !filepath.IsAbs(p) {
+		return "", "Ruta no válida"
+	}
+	for _, el := range strings.Split(p, "/") {
+		if el == ".." {
+			return "", "Ruta no válida"
+		}
+	}
+	clean := filepath.Clean(p)
+	if !insideRoots(roots, clean) {
+		return "", "Ruta fuera de las permitidas"
+	}
+	// Un enlace simbólico no puede sacar la ruta de las raíces permitidas.
+	resolved, err := filepath.EvalSymlinks(clean)
+	if err != nil {
+		// La ruta puede no existir todavía (subir un fichero, crear uno nuevo): entonces manda el
+		// directorio REAL, porque un enlace dentro de la raíz apuntando fuera escribiría fuera.
+		// Si el directorio tampoco existe no hay nada que resolver: la escritura fallará más adelante
+		// con su propio mensaje.
+		parent, perr := filepath.EvalSymlinks(filepath.Dir(clean))
+		if perr == nil && !insideRootsResolved(roots, filepath.Join(parent, filepath.Base(clean))) {
+			return "", "Ruta fuera de las permitidas"
+		}
+		return clean, ""
+	}
+	if resolved != clean && !insideRootsResolved(roots, resolved) {
+		return "", "Ruta fuera de las permitidas"
+	}
+	return clean, ""
+}
+
+func insideRoots(roots []string, path string) bool {
+	for _, root := range roots {
 		if path == root || strings.HasPrefix(path, root+"/") {
 			return true
 		}
@@ -400,8 +470,8 @@ func (m *ActionManager) insideRoots(path string) bool {
 	return false
 }
 
-func (m *ActionManager) insideRootsResolved(path string) bool {
-	for _, root := range m.roots {
+func insideRootsResolved(roots []string, path string) bool {
+	for _, root := range roots {
 		resolved := root
 		if r, err := filepath.EvalSymlinks(root); err == nil {
 			resolved = r
@@ -441,7 +511,13 @@ func (m *ActionManager) handle(msg inboundMessage) {
 		m.emitResult(msg.ActionID, "rejected", "Acciones deshabilitadas en este servidor")
 		return
 	}
-	req, reason := m.validate(msg.Action, msg.Args)
+	var req actionRequest
+	var reason string
+	if strings.HasPrefix(msg.Action, "storage.") {
+		req, reason = m.validateStorage(msg.Action, msg.Args)
+	} else {
+		req, reason = m.validate(msg.Action, msg.Args)
+	}
 	if reason != "" {
 		m.log.Warn("acción rechazada", "action", truncateRunes(msg.Action, 40), "motivo", reason)
 		m.emitResult(msg.ActionID, "rejected", reason)
@@ -461,12 +537,12 @@ func (m *ActionManager) start(actionID string, req actionRequest, silent bool) {
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
-		status, summary, after := m.execute(req)
+		status, summary, data, after := m.execute(req)
 		if after == nil {
 			m.release() // antes del resultado: quien lo reciba ya puede pedir otra acción
 		}
 		if !silent {
-			m.emitResult(actionID, status, summary)
+			m.emitResultData(actionID, status, summary, data)
 		}
 		if after != nil {
 			// Un fallo posterior (p. ej. el reinicio) se reporta con el mismo actionId.
@@ -478,8 +554,9 @@ func (m *ActionManager) start(actionID string, req actionRequest, silent bool) {
 	}()
 }
 
-// execute corre la acción. `after`, si existe, se ejecuta tras enviar el resultado (reboot).
-func (m *ActionManager) execute(req actionRequest) (status, summary string, after func() (string, string)) {
+// execute corre la acción. `data` es la carga útil del canal de almacenamiento (nil en el resto).
+// `after`, si existe, se ejecuta tras enviar el resultado (reboot).
+func (m *ActionManager) execute(req actionRequest) (status, summary string, data any, after func() (string, string)) {
 	switch req.Action {
 	case "proc.list":
 		status, summary = m.actProcList()
@@ -491,14 +568,24 @@ func (m *ActionManager) execute(req actionRequest) (status, summary string, afte
 		status, summary = m.actUpdatesApply()
 	case "av.scan":
 		status, summary = m.actAVScan(req.Paths)
+	case "clamav.install":
+		status, summary = m.actClamavInstall()
 	case "connector.update":
 		status, summary = m.actConnectorUpdate()
 	case "reboot":
-		return m.actReboot()
+		status, summary, after = m.actReboot()
+		return status, summary, nil, after
+	case "storage.audit", "storage.list", "storage.read", "storage.text", "storage.write":
+		if req.Storage == nil {
+			return "rejected", "Acción no permitida", nil, nil
+		}
+		var response *StorageResponse
+		status, summary, response = m.executeStorage(*req.Storage)
+		return status, summary, response, nil
 	default:
 		status, summary = "rejected", "Acción no permitida"
 	}
-	return status, summary, nil
+	return status, summary, nil, nil
 }
 
 // --- helper privilegiado ---
@@ -534,6 +621,28 @@ func lastLine(outputs ...[]byte) string {
 		}
 	}
 	return ""
+}
+
+// --- clamav.install ---
+
+// actClamavInstall instala ClamAV con el subcomando CERRADO `install-clamav` del helper root. Tras
+// el éxito reanuncia las capacidades para que av.scan se habilite sin reinstalar el connector.
+func (m *ActionManager) actClamavInstall() (string, string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(m.root()), clamavInstallTimeout)
+	defer cancel()
+	res, problem := m.runHelper(ctx, "install-clamav")
+	if problem != "" {
+		return "failed", problem
+	}
+	if res.Err != nil || res.Code != 0 {
+		return "failed", helperFailure("La instalación de ClamAV falló", res)
+	}
+	m.emitCapabilities()
+	if !m.hasClamAV() {
+		// Honestidad: el helper terminó bien, pero sin clamscan el escaneo sigue sin poder ofrecerse.
+		return "failed", "El helper terminó pero clamscan no está disponible"
+	}
+	return "ok", "ClamAV instalado"
 }
 
 // --- reboot ---

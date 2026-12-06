@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -24,7 +25,8 @@ func TestSaveAndLoadConfigWith0600(t *testing.T) {
 		t.Fatalf("permisos del directorio %o, esperado 700", dirInfo.Mode().Perm())
 	}
 	got, err := loadConfig(path)
-	if err != nil || got != cfg {
+	// DeepEqual: Config ya no es comparable con != (lleva la lista AllowFiles).
+	if err != nil || !reflect.DeepEqual(got, cfg) {
 		t.Fatalf("roundtrip: %+v %v", got, err)
 	}
 	if err := os.Chmod(path, 0o644); err != nil {

@@ -211,7 +211,7 @@ describe("public/install.sh", () => {
     // Subcomandos explícitos: ninguna regla da al servicio el helper con argumentos arbitrarios.
     const rule = rules.find((l) => /^agentscity\s+ALL=\(root\)\s+NOPASSWD:/.test(l)) ?? "";
     const grants = rule.replace(/^.*NOPASSWD:\s*/, "").split(",").map((g) => g.trim());
-    expect(grants.map((g) => g.replace(/^\S*agents-city-helper\s*/, ""))).toEqual(["updates-apply", "reboot", "kill *", "self-update *"]);
+    expect(grants.map((g) => g.replace(/^\S*agents-city-helper\s*/, ""))).toEqual(["updates-apply", "reboot", "kill *", "self-update *", "install-clamav"]);
     expect(sudoers).not.toMatch(/ALL=\(ALL\)|NOPASSWD:\s*ALL/);
     expect(r.calls).toContain("visudo -cf");
     const unit = readFileSync(join(root, "etc/systemd/system/agents-city-connector.service"), "utf8");
@@ -223,6 +223,44 @@ describe("public/install.sh", () => {
     expect(unit).toContain("--allow-pty");
     expect(unit).toContain("--allow-actions=true");
     expect(r.calls.split("\n").find((l) => l.startsWith("runuser"))).toContain("--allow-actions");
+  });
+
+  // --allow-files implica --allow-actions: el almacenamiento es una acción de administración y sin
+  // acciones el connector no lo expone. El instalador lo activa solo, para no dejar el flag inútil.
+  it("--allow-files implica --allow-actions y llega al registro", () => {
+    const r = run([...base, "--allow-files=/srv/app,/var/www"]);
+    expect(r.status, r.out).toBe(0);
+    expect(installed("etc/sudoers.d/agents-city")).toBe(true);
+    expect(installed("usr/local/libexec/agents-city-helper")).toBe(true);
+    const register = r.calls.split("\n").filter((l) => l.startsWith("runuser"));
+    expect(register).toHaveLength(1);
+    expect(register[0]).toContain("--allow-actions");
+    expect(register[0]).toContain("--allow-files /srv/app,/var/www");
+    const unit = readFileSync(join(root, "etc/systemd/system/agents-city-connector.service"), "utf8");
+    expect(unit).toContain("--allow-actions=true");
+  });
+
+  it("--allow-files-write se persiste en el registro", () => {
+    const r = run([...base, "--allow-files=/srv/app", "--allow-files-write"]);
+    expect(r.status, r.out).toBe(0);
+    const register = r.calls.split("\n").find((l) => l.startsWith("runuser")) ?? "";
+    expect(register).toContain("--allow-files /srv/app");
+    expect(register).toContain("--allow-files-write");
+  });
+
+  it.each([
+    ["--allow-files-write sin --allow-files", [...base, "--allow-files-write"]],
+    ["ruta relativa", [...base, "--allow-files=srv/app"]],
+    ["ruta con ..", [...base, "--allow-files=/srv/../etc"]],
+    ["ruta raíz", [...base, "--allow-files=/"]],
+    ["lista vacía", [...base, "--allow-files="]],
+    ["caracteres no permitidos", [...base, "--allow-files=/srv/app;reboot"]],
+  ])("rechaza --allow-files inválido: %s", (_name, args) => {
+    const r = run(args);
+    expect(r.status).not.toBe(0);
+    expect(r.out).toMatch(/--allow-files/);
+    expect(r.calls).not.toContain("curl");
+    expect(installed("usr/local/bin/agents-city-connector")).toBe(false);
   });
 
   it("si visudo rechaza el sudoers, lo borra y aborta", () => {

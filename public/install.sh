@@ -2,7 +2,8 @@
 # Instalador del connector de Agents City (POSIX sh). Revisa este script antes de ejecutarlo.
 #
 #   curl -fsSL https://<worker>/install.sh | sudo sh -s -- --url https://<worker> --token <token> \
-#     [--allow-pty] [--allow-actions] [--version vX.Y.Z] [--with-clamav] [--run-as-current] [--no-docker-group]
+#     [--allow-pty] [--allow-actions] [--allow-files=<dir1,dir2>] [--allow-files-write] \
+#     [--version vX.Y.Z] [--with-clamav] [--run-as-current] [--no-docker-group]
 #   curl -fsSL https://<worker>/install.sh | sudo sh -s -- --uninstall [--purge]
 #
 # Qué hace: descarga el binario (y el helper con --allow-actions) de la Release de GitHub, VERIFICA la firma
@@ -32,6 +33,9 @@ TOKEN=""
 VERSION="latest"
 ALLOW_PTY=0
 ALLOW_ACTIONS=0
+ALLOW_FILES=""
+ALLOW_FILES_SET=0
+ALLOW_FILES_WRITE=0
 WITH_CLAMAV=0
 RUN_AS_CURRENT=0
 DOCKER_GROUP=1
@@ -56,12 +60,15 @@ while [ $# -gt 0 ]; do
     --version) need_value "$#" "$1"; VERSION="$2"; shift 2 ;;
     --allow-pty) ALLOW_PTY=1; shift ;;
     --allow-actions) ALLOW_ACTIONS=1; shift ;;
+    --allow-files=*) ALLOW_FILES="${1#--allow-files=}"; ALLOW_FILES_SET=1; shift ;;
+    --allow-files) need_value "$#" "$1"; ALLOW_FILES="$2"; ALLOW_FILES_SET=1; shift 2 ;;
+    --allow-files-write) ALLOW_FILES_WRITE=1; shift ;;
     --with-clamav) WITH_CLAMAV=1; shift ;;
     --run-as-current) RUN_AS_CURRENT=1; shift ;;
     --no-docker-group) DOCKER_GROUP=0; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --purge) PURGE=1; shift ;;
-    -h|--help) log "uso: ... | sudo sh -s -- --url https://<worker> --token <token> [--allow-pty] [--allow-actions] [--version vX.Y.Z] [--with-clamav] [--run-as-current] [--no-docker-group] | --uninstall [--purge]"; exit 0 ;;
+    -h|--help) log "uso: ... | sudo sh -s -- --url https://<worker> --token <token> [--allow-pty] [--allow-actions] [--allow-files=<dir1,dir2>] [--allow-files-write] [--version vX.Y.Z] [--with-clamav] [--run-as-current] [--no-docker-group] | --uninstall [--purge]"; exit 0 ;;
     *) die "opción desconocida: $1" ;;
   esac
 done
@@ -80,6 +87,39 @@ fi
 if [ -n "$TOKEN" ]; then
   case "$TOKEN" in -*) die "--token no es válido" ;; esac
   case "$TOKEN" in *[!A-Za-z0-9._~+=-]*) die "--token contiene caracteres no permitidos" ;; esac
+fi
+
+# --- Almacenamiento (--allow-files) ----------------------------------------------------------------
+# El almacenamiento es una acción de administración: --allow-files implica --allow-actions, así que el
+# instalador ACTIVA --allow-actions en vez de fallar (el flag solo quedaría inútil sin él). Los
+# directorios se validan aquí aunque el connector los revalidará: absolutos, sin «..» y separados por comas.
+if [ "$ALLOW_FILES_WRITE" -eq 1 ] && [ "$ALLOW_FILES_SET" -eq 0 ]; then
+  die "--allow-files-write exige --allow-files=<dir1,dir2>"
+fi
+if [ "$ALLOW_FILES_SET" -eq 1 ]; then
+  [ -n "$ALLOW_FILES" ] || die "--allow-files necesita al menos un directorio (p. ej. --allow-files=/srv/app)"
+  case "$ALLOW_FILES" in *[!A-Za-z0-9._/:,-]*) die "--allow-files contiene caracteres no permitidos" ;; esac
+  rest="$ALLOW_FILES"
+  while [ -n "$rest" ]; do
+    case "$rest" in
+      *,*) DIRS_ITEM="${rest%%,*}"; rest="${rest#*,}" ;;
+      *) DIRS_ITEM="$rest"; rest="" ;;
+    esac
+    [ -n "$DIRS_ITEM" ] || die "--allow-files tiene un directorio vacío: separa las rutas con comas"
+    case "$DIRS_ITEM" in
+      /) die "--allow-files no acepta «/»: declara los directorios concretos" ;;
+      /*) ;;
+      *) die "--allow-files exige rutas absolutas: $DIRS_ITEM" ;;
+    esac
+    case "/$DIRS_ITEM/" in */../*) die "--allow-files no admite «..»: $DIRS_ITEM" ;; esac
+  done
+  if [ "$ALLOW_ACTIONS" -eq 0 ]; then
+    ALLOW_ACTIONS=1
+    log "aviso: --allow-files activa --allow-actions (el almacenamiento es una acción de administración)"
+  fi
+  if [ -z "$TOKEN" ]; then
+    log "aviso: --allow-files se guarda al registrar; sin --token se conserva el registro anterior y el almacenamiento seguirá como estaba"
+  fi
 fi
 
 [ "$(id -u)" = "0" ] || die "este instalador necesita root (usa: ... | sudo sh -s -- ...)"
@@ -191,7 +231,7 @@ if [ "$ALLOW_ACTIONS" -eq 1 ]; then
     printf '%s\n' "# Agents City: el usuario del servicio solo puede ejecutar el helper (nada más)."
     printf '%s\n' "Defaults!$HELPER_PATH !requiretty"
     # Subcomandos explícitos (el helper valida además sus argumentos): nunca «helper *».
-    printf '%s\n' "$RUN_USER ALL=(root) NOPASSWD: $HELPER_PATH updates-apply, $HELPER_PATH reboot, $HELPER_PATH kill *, $HELPER_PATH self-update *"
+    printf '%s\n' "$RUN_USER ALL=(root) NOPASSWD: $HELPER_PATH updates-apply, $HELPER_PATH reboot, $HELPER_PATH kill *, $HELPER_PATH self-update *, $HELPER_PATH install-clamav"
   } > "$SUDOERS.new"
   chmod 0440 "$SUDOERS.new"
   if ! visudo -cf "$SUDOERS.new" >/dev/null 2>&1; then
@@ -211,6 +251,10 @@ fi
 # El registro nuevo se escribe aparte y solo sustituye al bueno si el servidor lo acepta.
 FLAGS=""
 if [ "$ALLOW_ACTIONS" -eq 1 ]; then FLAGS="$FLAGS --allow-actions"; fi
+# El almacenamiento se persiste en connector.json: la unidad no necesita estos flags. Sin espacios en
+# la lista (validada arriba), la expansión sin comillas de abajo sigue dando un solo argumento.
+if [ "$ALLOW_FILES_SET" -eq 1 ]; then FLAGS="$FLAGS --allow-files $ALLOW_FILES"; fi
+if [ "$ALLOW_FILES_WRITE" -eq 1 ]; then FLAGS="$FLAGS --allow-files-write"; fi
 if [ "$RUN_USER" = "root" ]; then ROOT_FLAG=" --allow-root"; else ROOT_FLAG=""; fi
 if [ -z "$TOKEN" ]; then
   log "sin --token: se conserva el registro existente en $CONFIG"

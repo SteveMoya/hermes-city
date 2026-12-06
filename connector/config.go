@@ -21,6 +21,44 @@ type Config struct {
 	BuildingID  string `json:"buildingId,omitempty"`
 	// AllowActions se fija con `register --allow-actions`; `run --allow-actions` también lo activa.
 	AllowActions bool `json:"allowActions,omitempty"`
+	// AllowFiles son los directorios absolutos del almacenamiento (`register --allow-files=<dirs>`);
+	// escribir dentro de ellos exige además AllowFilesWrite (`--allow-files-write`).
+	AllowFiles      []string `json:"allowFiles,omitempty"`
+	AllowFilesWrite bool     `json:"allowFilesWrite,omitempty"`
+}
+
+// parseAllowFiles valida la lista de --allow-files (rutas absolutas separadas por comas): nada de
+// relativas, «..» ni «/». Devuelve la lista limpia y sin duplicados.
+func parseAllowFiles(raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, item := range strings.Split(raw, ",") {
+		dir := strings.TrimSpace(item)
+		if dir == "" {
+			return nil, errors.New("--allow-files tiene un directorio vacío: separa las rutas con comas, sin huecos")
+		}
+		if len(dir) > 4096 || strings.ContainsRune(dir, 0) || !filepath.IsAbs(dir) {
+			return nil, fmt.Errorf("--allow-files exige rutas absolutas: %q", dir)
+		}
+		for _, el := range strings.Split(dir, "/") {
+			if el == ".." {
+				return nil, fmt.Errorf("--allow-files no admite «..»: %q", dir)
+			}
+		}
+		clean := filepath.Clean(dir)
+		if clean == "/" {
+			return nil, errors.New("--allow-files no acepta «/»: declara los directorios concretos")
+		}
+		if !seen[clean] {
+			seen[clean] = true
+			out = append(out, clean)
+		}
+	}
+	return out, nil
 }
 
 // defaultConfigPath → ~/.config/agents-city/connector.json (o $XDG_CONFIG_HOME).
