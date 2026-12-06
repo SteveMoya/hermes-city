@@ -5,6 +5,7 @@ import {
   ACTION_STATUSES,
   NOTIFICATION_KINDS,
   SERVER_ACTIONS,
+  STORAGE_OPS,
   type ActionArgs,
   type ActionRecord,
   type AppNotification,
@@ -16,6 +17,15 @@ import {
   type ServerAction,
   type ServerAdminBundle,
   type ServerSettings,
+  type StorageAudit,
+  type StorageDirSize,
+  type StorageDownload,
+  type StorageEntry,
+  type StorageListing,
+  type StorageRequest,
+  type StorageResponse,
+  type StorageText,
+  type StorageWritten,
   type UpdatesState,
 } from "./admin-protocol";
 import { ApiError, requestJson, type ApiOptions } from "./api-client";
@@ -92,6 +102,90 @@ function parseProcesses(v: unknown): ProcessesState | null {
     processes.push({ pid, name, user, cpuPercent, memBytes, cmd });
   }
   return { processes, measuredAt: v["measuredAt"] };
+}
+
+/* ------------------------------------------------------------------ */
+/* Almacenamiento (canal síncrono del connector)                        */
+/* ------------------------------------------------------------------ */
+
+function parseStorageEntry(v: unknown): StorageEntry | null {
+  if (!isRecord(v)) return null;
+  const { name, path, dir, sizeBytes, modifiedAt } = v;
+  if (!isString(name) || !isString(path) || typeof dir !== "boolean") return null;
+  if (!(sizeBytes === null || isNumber(sizeBytes))) return null;
+  if (!(modifiedAt === null || isIso(modifiedAt))) return null;
+  return { name, path, dir, sizeBytes, modifiedAt };
+}
+
+function parseStorageAudit(v: unknown): StorageAudit | null {
+  if (!isRecord(v) || !isRecord(v["usage"])) return null;
+  const usage = v["usage"];
+  const { mount, totalBytes, usedBytes, freeBytes, measuredAt } = usage;
+  if (!isString(mount) || !isNumber(totalBytes) || !isNumber(usedBytes) || !isNumber(freeBytes) || !isIso(measuredAt)) return null;
+  if (!Array.isArray(v["topDirs"]) || !Array.isArray(v["biggestFiles"]) || !Array.isArray(v["roots"]) || !isIso(v["measuredAt"])) return null;
+  const topDirs: StorageDirSize[] = [];
+  for (const raw of v["topDirs"]) {
+    if (isRecord(raw) && isString(raw["path"]) && isNumber(raw["bytes"])) topDirs.push({ path: raw["path"], bytes: raw["bytes"] });
+  }
+  const biggestFiles: StorageEntry[] = [];
+  for (const raw of v["biggestFiles"]) {
+    const entry = parseStorageEntry(raw);
+    if (entry) biggestFiles.push(entry);
+  }
+  return {
+    usage: { mount, totalBytes, usedBytes, freeBytes, measuredAt },
+    topDirs,
+    biggestFiles,
+    roots: v["roots"].filter(isString),
+    measuredAt: v["measuredAt"],
+  };
+}
+
+function parseStorageListing(v: unknown): StorageListing | null {
+  if (!isRecord(v) || !isString(v["path"]) || !Array.isArray(v["entries"]) || !isIso(v["measuredAt"])) return null;
+  const parent = strOrNull(v["parent"]);
+  if (parent === undefined) return null;
+  const entries: StorageEntry[] = [];
+  for (const raw of v["entries"]) {
+    const entry = parseStorageEntry(raw);
+    if (entry) entries.push(entry);
+  }
+  return { path: v["path"], parent, entries, measuredAt: v["measuredAt"] };
+}
+
+function parseStorageResponse(v: unknown): StorageResponse | null {
+  if (!isRecord(v)) return null;
+  const op = STORAGE_OPS.find((known) => known === v["op"]);
+  if (!op) return null;
+  switch (op) {
+    case "audit": {
+      const audit = parseStorageAudit(v["audit"]);
+      return audit ? { op, audit } : null;
+    }
+    case "list": {
+      const listing = parseStorageListing(v["listing"]);
+      return listing ? { op, listing } : null;
+    }
+    case "read": {
+      const file = v["file"];
+      if (!isRecord(file) || !isString(file["path"]) || !isString(file["base64"]) || !isNumber(file["sizeBytes"])) return null;
+      return { op, file: { path: file["path"], base64: file["base64"], sizeBytes: file["sizeBytes"] } };
+    }
+    case "text": {
+      const text = v["text"];
+      if (!isRecord(text) || !isString(text["path"]) || !isString(text["text"]) || !isNumber(text["sizeBytes"]) || typeof text["binary"] !== "boolean") return null;
+      const modifiedAt = strOrNull(text["modifiedAt"]);
+      if (modifiedAt === undefined) return null;
+      return { op, text: { path: text["path"], text: text["text"], sizeBytes: text["sizeBytes"], modifiedAt, binary: text["binary"] } };
+    }
+    case "write": {
+      const written = v["written"];
+      if (!isRecord(written) || !isString(written["path"]) || !isNumber(written["bytesWritten"]) || !isIso(written["writtenAt"])) return null;
+      const backupPath = strOrNull(written["backupPath"]);
+      if (backupPath === undefined) return null;
+      return { op, written: { path: written["path"], bytesWritten: written["bytesWritten"], backupPath, writtenAt: written["writtenAt"] } };
+    }
+  }
 }
 
 function parseArgs(v: unknown): ActionArgs | null {
@@ -217,6 +311,60 @@ export async function saveSettings(buildingId: string, settings: ServerSettings,
   const parsed = parseSettings(data);
   if (!parsed) throw new ApiError(UNEXPECTED, 200);
   return parsed;
+}
+
+/* ------------------------------------------------------------------ */
+/* Almacenamiento: POST /api/buildings/:id/storage                     */
+/* ------------------------------------------------------------------ */
+// Canal síncrono (sin D1): auditoría, explorador, descarga y escritura. Los errores llegan como
+// `{error}` con su estado (409 sin connector o sin permisos, 422 escritura sin confirmar, 503 sin
+// clave de auditoría) y se muestran tal cual: el 409 de `--allow-files` es información útil.
+
+/** `storage.write` exige confirmar el nombre del edificio (como las acciones confirmadas). */
+export type StorageWriteRequest = Extract<StorageRequest, { op: "write" }> & { confirm?: string };
+
+export function requestStorage(buildingId: string, request: { op: "audit" }, options?: ApiOptions): Promise<StorageAudit>;
+export function requestStorage(buildingId: string, request: Extract<StorageRequest, { op: "list" }>, options?: ApiOptions): Promise<StorageListing>;
+export function requestStorage(buildingId: string, request: Extract<StorageRequest, { op: "read" }>, options?: ApiOptions): Promise<StorageDownload>;
+export function requestStorage(buildingId: string, request: Extract<StorageRequest, { op: "text" }>, options?: ApiOptions): Promise<StorageText>;
+export function requestStorage(buildingId: string, request: StorageWriteRequest, options?: ApiOptions): Promise<StorageWritten>;
+export async function requestStorage(
+  buildingId: string,
+  request: StorageRequest | StorageWriteRequest,
+  options: ApiOptions = {},
+): Promise<StorageAudit | StorageListing | StorageDownload | StorageText | StorageWritten> {
+  const data = await requestJson("POST", `/api/buildings/${enc(buildingId)}/storage`, request, options);
+  const parsed = parseStorageResponse(data);
+  if (!parsed || parsed.op !== request.op) throw new ApiError(UNEXPECTED, 200);
+  // La forma validada se devuelve por `op`: quien pidió `text` recibe un `StorageText`, no una unión.
+  switch (parsed.op) {
+    case "audit":
+      return parsed.audit;
+    case "list":
+      return parsed.listing;
+    case "read":
+      return parsed.file;
+    case "text":
+      return parsed.text;
+    case "write":
+      return parsed.written;
+  }
+}
+
+/** ArrayBuffer → base64. Por trozos: `String.fromCharCode(...bytes)` revienta con ficheros grandes. */
+export function arrayBufferToBase64(buffer: ArrayBufferLike): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i] ?? 0);
+  return btoa(binary);
+}
+
+/** base64 → bytes, para reconstruir el blob de una descarga sin pasar por `any`. */
+export function base64ToBytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }
 
 /** GET /api/notifications?unread=1&limit=50. */

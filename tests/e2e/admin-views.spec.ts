@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { defaultBundle, installMockApi, makeBuilding, makeNotification, type MockApi } from "./helpers/mock-api";
 
-// Fase 5: vistas de administración por servidor (Actualizaciones, Seguridad, Procesos, Energía) y
+// Fase 5: vistas de administración por servidor (Actualizaciones, Seguridad, Procesos, Almacenamiento, Energía) y
 // campanita de notificaciones. Todo contra la API simulada; capturas en tests/e2e/captures/.
 
 const CAPTURES = "tests/e2e/captures";
@@ -111,7 +111,7 @@ test("vistas: pestañas accesibles con flechas y datos de cada una (con capturas
   await openAdminView(page);
 
   const tablist = page.getByRole("tablist");
-  await expect(tablist.getByRole("tab")).toHaveCount(4);
+  await expect(tablist.getByRole("tab")).toHaveCount(5);
   await expect(page.getByTestId("tab-updates")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("tabpanel")).toHaveCount(1);
 
@@ -141,6 +141,11 @@ test("vistas: pestañas accesibles con flechas y datos de cada una (con capturas
   await expect(page.getByTestId("proc-row")).toHaveCount(4);
   await expect(page.getByTestId("proc-row").first()).toContainText("node");
   await page.screenshot({ path: `${CAPTURES}/23-vista-procesos.png` });
+
+  // Almacenamiento
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByTestId("tab-storage")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("storage-panel")).toBeVisible();
 
   // Energía
   await page.keyboard.press("ArrowRight");

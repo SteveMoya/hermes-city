@@ -7,11 +7,22 @@
 /* Acciones (lista cerrada: nada de shell libre)                       */
 /* ------------------------------------------------------------------ */
 
-export const SERVER_ACTIONS = ["updates.check", "updates.apply", "av.scan", "reboot", "proc.list", "proc.signal", "connector.update"] as const;
+export const SERVER_ACTIONS = ["updates.check", "updates.apply", "av.scan", "reboot", "proc.list", "proc.signal", "connector.update", "clamav.install"] as const;
 export type ServerAction = (typeof SERVER_ACTIONS)[number];
 
 /** Acciones que exigen confirmar escribiendo el nombre del servidor (campo `confirm` del POST). */
-export const CONFIRMED_ACTIONS: readonly ServerAction[] = ["updates.apply", "reboot", "proc.signal", "connector.update"];
+export const CONFIRMED_ACTIONS: readonly ServerAction[] = ["updates.apply", "reboot", "proc.signal", "connector.update", "clamav.install"];
+
+/**
+ * Acciones INTERNAS del canal de almacenamiento. Viajan por el socket como `action`, pero no se
+ * registran en D1 ni se auditan (salvo `storage.write`, que el Worker audita antes de despachar);
+ * su resultado vuelve en el mismo mensaje `action.result` con `data`.
+ */
+export const STORAGE_ACTIONS = ["storage.audit", "storage.list", "storage.read", "storage.text", "storage.write"] as const;
+export type StorageAction = (typeof STORAGE_ACTIONS)[number];
+
+/** Lo que el Worker puede mandar al connector: acciones de la lista cerrada o del canal de almacenamiento. */
+export type WireAction = ServerAction | StorageAction;
 
 export const PROCESS_SIGNALS = ["TERM", "KILL", "HUP"] as const;
 export type ProcessSignal = (typeof PROCESS_SIGNALS)[number];
@@ -107,6 +118,103 @@ export interface ActionRecord {
   summary: string | null;
 }
 
+/* ------------------------------------------------------------------ */
+/* Almacenamiento (canal síncrono del connector, sin D1)                */
+/* ------------------------------------------------------------------ */
+// El connector solo opera dentro de los directorios declarados con `--allow-files=<dirs>`; escribir
+// exige además `--allow-files-write`. La comprobación de rutas vive en el connector (rutas resueltas
+// y prefijo real), no aquí: el Worker y la interfaz son intermediarios.
+
+/** Límite de la descarga que devuelve `storage.read` (base64). */
+export const STORAGE_MAX_READ_BYTES = 4 * 1024 * 1024;
+/** Límite del editor rápido: por encima de esto no es un fichero de configuración. */
+export const STORAGE_MAX_TEXT_BYTES = 256 * 1024;
+
+export const STORAGE_OPS = ["audit", "list", "read", "text", "write"] as const;
+export type StorageOp = (typeof STORAGE_OPS)[number];
+
+export interface StorageUsage {
+  /** Punto de montaje medido (normalmente `/`). */
+  mount: string;
+  totalBytes: number;
+  usedBytes: number;
+  freeBytes: number;
+  measuredAt: string;
+}
+
+export interface StorageDirSize {
+  path: string;
+  bytes: number;
+}
+
+export interface StorageEntry {
+  name: string;
+  /** Ruta absoluta ya resuelta (el conector comprueba que sigue dentro de sus raíces). */
+  path: string;
+  dir: boolean;
+  /** null en directorios. */
+  sizeBytes: number | null;
+  /** ISO 8601 UTC, o null si no se pudo leer. */
+  modifiedAt: string | null;
+}
+
+export interface StorageAudit {
+  usage: StorageUsage;
+  /** Mayores directorios (≤ 10), de mayor a menor. */
+  topDirs: StorageDirSize[];
+  /** Mayores ficheros (≤ 20), de mayor a menor. */
+  biggestFiles: StorageEntry[];
+  /** Raíces declaradas al instalar; vacío si el connector no se inició con --allow-files. */
+  roots: string[];
+  measuredAt: string;
+}
+
+export interface StorageListing {
+  path: string;
+  /** null en la raíz declarada. */
+  parent: string | null;
+  entries: StorageEntry[];
+  measuredAt: string;
+}
+
+export interface StorageDownload {
+  path: string;
+  /** Contenido en base64 (≤ STORAGE_MAX_READ_BYTES). */
+  base64: string;
+  sizeBytes: number;
+}
+
+export interface StorageText {
+  path: string;
+  text: string;
+  sizeBytes: number;
+  modifiedAt: string | null;
+  /** true si el fichero no parece texto: no se devuelve contenido y el editor no se ofrece. */
+  binary: boolean;
+}
+
+export interface StorageWritten {
+  path: string;
+  bytesWritten: number;
+  /** Copia previa `.bak` (el editor la deja; subir un fichero nuevo no genera copia). */
+  backupPath: string | null;
+  writtenAt: string;
+}
+
+export type StorageRequest =
+  | { op: "audit" }
+  | { op: "list"; path: string }
+  | { op: "read"; path: string }
+  | { op: "text"; path: string }
+  | { op: "write"; path: string; base64: string; backup?: boolean; confirm?: string };
+
+export type StorageResponse =
+  | { op: "audit"; audit: StorageAudit }
+  | { op: "list"; listing: StorageListing }
+  | { op: "read"; file: StorageDownload }
+  | { op: "text"; text: StorageText }
+  | { op: "write"; written: StorageWritten };
+
 export interface ServerSettings {
   /** Actualiza solo, con el connector, a la hora indicada. Desactivado por defecto. */
   autoUpdate: boolean;
@@ -187,11 +295,23 @@ export type ConnectorActionMessage =
   | { type: "state"; kind: "updates"; data: UpdatesState }
   | { type: "state"; kind: "security"; data: SecurityState }
   | { type: "state"; kind: "processes"; data: ProcessesState }
-  | { type: "action.result"; actionId: string; status: "ok" | "failed" | "rejected"; summary: string };
+  | {
+      type: "action.result";
+      actionId: string;
+      status: "ok" | "failed" | "rejected";
+      summary: string;
+      /** Solo en el canal de almacenamiento: carga útil de `storage.list`/`read`/`text`/`audit`/`write`. */
+      data?: StorageResponse;
+    }
+  | {
+      /** El connector vuelve a anunciar sus capacidades (p. ej. tras instalar ClamAV) sin reconectar. */
+      type: "capabilities";
+      data: HelloActionsFields;
+    };
 
 /** Worker → connector */
 export type WorkerActionMessage =
-  | { type: "action"; actionId: string; action: ServerAction; args: ActionArgs | null }
+  | { type: "action"; actionId: string; action: WireAction; args: ActionArgs | StorageRequest | null }
   | { type: "settings"; autoUpdate: boolean; autoUpdateHour: number };
 
 /* ------------------------------------------------------------------ */
@@ -203,6 +323,8 @@ export type WorkerActionMessage =
 //        409 connector sin conexión o sin allowActions; 422 argumentos inválidos o `confirm` distinto
 //        del nombre del edificio en las acciones de CONFIRMED_ACTIONS; 429 ya hay una acción en curso.
 //   GET  /api/buildings/:id/actions/:actionId  → ActionRecord
+//   POST /api/buildings/:id/storage            StorageRequest → StorageResponse
+//        (auditoría de espacio, explorador, descarga, editor y subida; el connector acota las rutas)
 //   PUT  /api/buildings/:id/settings           ServerSettings → ServerSettings
 //   GET  /api/notifications?unread=1&limit=50  → NotificationList
 //   POST /api/notifications/read               {ids?: string[], all?: boolean} → NotificationList
@@ -218,4 +340,5 @@ export const ACTION_TIMEOUT_MS: Record<ServerAction, number> = {
   "proc.list": 15_000,
   "proc.signal": 15_000,
   "connector.update": 300_000,
+  "clamav.install": 900_000,
 };

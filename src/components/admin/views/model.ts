@@ -30,6 +30,7 @@ export const ACTION_LABELS: Record<ServerAction, string> = {
   reboot: "Reiniciar",
   "proc.list": "Listar procesos",
   "connector.update": "Actualizar el connector",
+  "clamav.install": "Instalar ClamAV",
   "proc.signal": "Señal a proceso",
 };
 
@@ -148,6 +149,7 @@ export const VIEW_TABS = [
   { id: "updates", label: "Actualizaciones" },
   { id: "security", label: "Seguridad" },
   { id: "processes", label: "Procesos" },
+  { id: "storage", label: "Almacenamiento" },
   { id: "power", label: "Energía" },
 ] as const;
 export type ViewTabId = (typeof VIEW_TABS)[number]["id"];

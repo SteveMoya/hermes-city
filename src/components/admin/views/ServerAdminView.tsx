@@ -1,5 +1,6 @@
 // Vista de administración de un servidor: pestañas accesibles (Actualizaciones, Seguridad, Procesos,
-// Energía), acciones con sondeo hasta estado final e historial. Sin allowActions es solo lectura.
+// Almacenamiento, Energía), acciones con sondeo hasta estado final e historial. Sin allowActions es
+// solo lectura. La pestaña de almacenamiento vive aquí: su canal síncrono no pasa por D1.
 import { useCallback, useEffect, useId, useReducer, useRef, useState, type KeyboardEvent } from "react";
 import { getServerAdmin, pollAction, requestAction, type ActionRequest } from "../../../lib/admin-api";
 import type { ActionRecord, ServerAdminBundle } from "../../../lib/admin-protocol";
@@ -10,9 +11,12 @@ import { ErrorLine } from "../parts";
 import PowerTab from "./PowerTab";
 import ProcessesTab from "./ProcessesTab";
 import SecurityTab from "./SecurityTab";
+import StorageTab from "./StorageTab";
 import UpdatesTab from "./UpdatesTab";
 import { ACTION_LABELS, VIEW_TABS, actionAvailability, advanceReboot, isFinalStatus, tabAfterKey, type RebootEvent, type RebootState, type ViewTabId } from "./model";
 import { ActionHistory } from "./parts";
+
+type AdminTabId = ViewTabId;
 
 function isAbort(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
@@ -23,7 +27,7 @@ export default function ServerAdminView({ building, initialTab = "updates" }: { 
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [active, setActive] = useState<ActionRecord | null>(null);
-  const [tab, setTab] = useState<ViewTabId>(initialTab);
+  const [tab, setTab] = useState<AdminTabId>(initialTab);
   const [reboot, dispatchReboot] = useReducer((state: RebootState, event: RebootEvent) => advanceReboot(state, event), { phase: "idle", startedAt: 0 });
   const baseId = useId();
   const alive = useRef(true);
@@ -235,6 +239,7 @@ export default function ServerAdminView({ building, initialTab = "updates" }: { 
             )}
             {tab === t.id && t.id === "security" && <SecurityTab {...common} bundle={bundle} availability={availability} />}
             {tab === t.id && t.id === "processes" && <ProcessesTab {...common} bundle={bundle} availability={availability} refresh={refreshProcesses} />}
+            {tab === t.id && t.id === "storage" && <StorageTab {...common} buildingId={building.id} availability={availability} />}
             {tab === t.id && t.id === "power" && <PowerTab {...common} bundle={bundle} availability={availability} rebootPhase={reboot.phase} />}
           </div>
         ))}

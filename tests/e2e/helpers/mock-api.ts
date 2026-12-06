@@ -1,7 +1,7 @@
 // API y WebSockets simulados para las pruebas E2E de la Fase 4: no hace falta Worker.
 // Guarda todo lo que el navegador pide (rutas y cuerpos) para comprobar qué toca cada rol.
 import type { Page, Route, WebSocketRoute } from "@playwright/test";
-import type { ActionRecord, AppNotification, ServerAdminBundle, ServerSettings } from "../../../src/lib/admin-protocol";
+import type { ActionRecord, AppNotification, ServerAdminBundle, ServerSettings, StorageAudit, StorageEntry, StorageListing, StorageRequest } from "../../../src/lib/admin-protocol";
 
 const AT = "2026-11-26T12:00:00.000Z";
 
@@ -44,6 +44,21 @@ export interface MockApi {
   pushToAdminSockets: (message: unknown) => void;
   /** Fase 5: estado simulado de administración por servidor y notificaciones. */
   admin: MockAdmin;
+  /** Fase 7: canal de almacenamiento simulado (auditoría, explorador, editor). */
+  storage: MockStorage;
+}
+
+/** POST /api/buildings/:id/storage simulado: datos plausibles y escrituras que se pueden comprobar. */
+export interface MockStorage {
+  audit: StorageAudit;
+  /** Contenido por ruta absoluta. */
+  listings: Map<string, StorageListing>;
+  /** Ficheros de texto (o binarios) por ruta absoluta. */
+  files: Map<string, { text: string; binary?: boolean }>;
+  /** Escrituras aceptadas (`confirm` incluido), en orden. */
+  writes: Array<{ path: string; confirm: string | null; bytes: number }>;
+  /** Simula el connector arrancado sin `--allow-files`: todo responde 409. */
+  filesDisabled: boolean;
 }
 
 export interface MockAdmin {
@@ -102,6 +117,92 @@ export function defaultBundle(buildingId: string, over: Partial<ServerAdminBundl
     ],
     ...over,
   };
+}
+
+const GIB = 1024 ** 3;
+const MIB = 1024 * 1024;
+
+function storageEntry(name: string, path: string, dir: boolean, sizeBytes: number | null, modifiedAt: string | null): StorageEntry {
+  return { name, path, dir, sizeBytes, modifiedAt };
+}
+
+/** Almacenamiento plausible: un disco de 40 GiB, raíz `/var/www` y un fichero de texto editable. */
+export function defaultStorage(): MockStorage {
+  const measuredAt = ago(90_000);
+  const totalBytes = 40 * GIB;
+  const usedBytes = Math.round(31.4 * GIB);
+  const audit: StorageAudit = {
+    usage: { mount: "/", totalBytes, usedBytes, freeBytes: totalBytes - usedBytes, measuredAt },
+    topDirs: [
+      { path: "/var/lib/docker", bytes: Math.round(9.4 * GIB) },
+      { path: "/var/log", bytes: Math.round(6.1 * GIB) },
+      { path: "/srv/app", bytes: Math.round(4.7 * GIB) },
+      { path: "/home", bytes: Math.round(2.2 * GIB) },
+    ],
+    biggestFiles: [
+      storageEntry("syslog.1", "/var/log/syslog.1", false, Math.round(1.4 * GIB), ago(5 * 3600_000)),
+      storageEntry("media.tar", "/srv/app/media/media.tar", false, Math.round(900 * MIB), ago(26 * 3600_000)),
+      storageEntry("journal.log", "/var/log/journal.log", false, Math.round(640 * MIB), ago(2 * 3600_000)),
+    ],
+    roots: ["/var/www"],
+    measuredAt,
+  };
+  const listings = new Map<string, StorageListing>([
+    [
+      "/var/www",
+      {
+        path: "/var/www",
+        parent: null,
+        measuredAt,
+        entries: [
+          storageEntry("logs", "/var/www/logs", true, null, ago(3 * 3600_000)),
+          storageEntry("static", "/var/www/static", true, null, ago(30 * 60_000)),
+          storageEntry("config.yml", "/var/www/config.yml", false, 4096, ago(2 * 3600_000)),
+          storageEntry("app.log", "/var/www/app.log", false, 1_258_291, ago(45_000)),
+        ],
+      },
+    ],
+    [
+      "/var/www/logs",
+      {
+        path: "/var/www/logs",
+        parent: "/var/www",
+        measuredAt,
+        entries: [
+          storageEntry("app.log", "/var/www/logs/app.log", false, 5_242_880, ago(20_000)),
+          storageEntry("error.log", "/var/www/logs/error.log", false, 311_296, ago(24 * 3600_000)),
+        ],
+      },
+    ],
+    [
+      "/var/www/static",
+      {
+        path: "/var/www/static",
+        parent: "/var/www",
+        measuredAt,
+        entries: [storageEntry("logo.png", "/var/www/static/logo.png", false, 18_432, ago(4 * 3600_000))],
+      },
+    ],
+  ]);
+  const files = new Map<string, { text: string; binary?: boolean }>([
+    ["/var/www/config.yml", { text: "port: 8080\nworkers: 4\n" }],
+    ["/var/www/app.log", { text: "2026-12-06T12:00:00Z GET / 200\n2026-12-06T12:00:01Z GET /static/logo.png 304\n" }],
+    ["/var/www/logs/app.log", { text: "2026-12-06T11:58:00Z listening on :8080\n" }],
+    ["/var/www/logs/error.log", { text: "" }],
+    ["/var/www/static/logo.png", { text: "", binary: true }],
+  ]);
+  return { audit, listings, files, writes: [], filesDisabled: false };
+}
+
+/** Copia el tamaño nuevo a la entrada visible en los listados (como el connector tras escribir). */
+function touchStorageEntry(storage: MockStorage, path: string, bytes: number, at: string): void {
+  for (const listing of storage.listings.values()) {
+    const entry = listing.entries.find((e) => e.path === path);
+    if (entry) {
+      entry.sizeBytes = bytes;
+      entry.modifiedAt = at;
+    }
+  }
 }
 
 export function makeNotification(index: number, over: Partial<AppNotification> = {}): AppNotification {
@@ -214,6 +315,7 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
     loginOverrides: [],
     storageLimited: false,
     admin: { bundles: new Map(), notifications: [], actionRequests: [], settingsSaved: [], runningPolls: 1 },
+    storage: defaultStorage(),
     pushToAdminSockets: (message) => {
       for (const s of api.sockets) if (s.path === "/ws/world") s.ws.send(JSON.stringify(message));
     },
@@ -380,6 +482,60 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
       bundleOf(id).settings = settings;
       admin.settingsSaved.push({ buildingId: id, settings });
       return json(route, 200, settings);
+    }
+    // --- Fase 7: almacenamiento (auditoría, explorador, editor y subida) ---
+    const storagePost = /^\/api\/buildings\/([^/]+)\/storage$/.exec(path);
+    if (storagePost && method === "POST") {
+      const id = decodeURIComponent(storagePost[1] ?? "");
+      const building = api.buildings.find((b) => b.id === id);
+      const input = body as StorageRequest | null;
+      const confirm = (body as { confirm?: unknown } | null)?.confirm;
+      if (!building || !input || typeof input.op !== "string") return json(route, 422, { error: "Solicitud de almacenamiento no válida" });
+      const store = api.storage;
+      if (store.filesDisabled) return json(route, 409, { error: "El connector no se inició con --allow-files: no puede leer ni escribir archivos" });
+      if (building.connector?.status !== "online") return json(route, 409, { error: "El connector no está conectado" });
+
+      switch (input.op) {
+        case "audit":
+          return json(route, 200, { op: "audit", audit: store.audit });
+        case "list": {
+          const listing = store.listings.get(input.path);
+          if (!listing) return json(route, 404, { error: "La carpeta no existe dentro de las rutas permitidas" });
+          return json(route, 200, { op: "list", listing });
+        }
+        case "read": {
+          const file = store.files.get(input.path);
+          if (!file) return json(route, 404, { error: "El fichero no existe dentro de las rutas permitidas" });
+          return json(route, 200, { op: "read", file: { path: input.path, base64: btoa(file.text), sizeBytes: file.text.length } });
+        }
+        case "text": {
+          const file = store.files.get(input.path);
+          if (!file) return json(route, 404, { error: "El fichero no existe dentro de las rutas permitidas" });
+          const entry = [...store.listings.values()].flatMap((l) => l.entries).find((e) => e.path === input.path);
+          return json(route, 200, {
+            op: "text",
+            text: { path: input.path, text: file.binary ? "" : file.text, sizeBytes: file.text.length, modifiedAt: entry?.modifiedAt ?? null, binary: file.binary === true },
+          });
+        }
+        case "write": {
+          if (typeof confirm !== "string" || confirm !== building.name) return json(route, 422, { error: "Escribe el nombre exacto del servidor para confirmar la escritura" });
+          const text = input.base64.length > 0 ? new TextDecoder().decode(Uint8Array.from(atob(input.base64), (c) => c.charCodeAt(0))) : "";
+          store.files.set(input.path, { text });
+          const at = new Date().toISOString();
+          store.writes.push({ path: input.path, confirm, bytes: text.length });
+          touchStorageEntry(store, input.path, text.length, at);
+          const parentPath = input.path.slice(0, input.path.lastIndexOf("/")) || "/";
+          const parent = store.listings.get(parentPath);
+          const name = input.path.slice(input.path.lastIndexOf("/") + 1);
+          if (parent && !parent.entries.some((e) => e.path === input.path)) {
+            parent.entries.push(storageEntry(name, input.path, false, text.length, at));
+          }
+          return json(route, 200, {
+            op: "write",
+            written: { path: input.path, bytesWritten: text.length, backupPath: input.backup ? `${input.path}.bak` : null, writtenAt: at },
+          });
+        }
+      }
     }
     if (path === "/api/notifications" && method === "GET") {
       const onlyUnread = url.searchParams.get("unread") === "1";
