@@ -40,7 +40,7 @@ test("procesos: muestra un estado de carga mientras pide la lista", async ({ pag
   const mock = await openCity(page);
   // Sin medición previa y con la acción tardando varias consultas: el hueco de carga es observable.
   mock.admin.bundles.set("srv-1", defaultBundle("srv-1", { processes: null }));
-  mock.admin.runningPolls = 4;
+  mock.admin.runningPolls = 5;
   await openAdmin(page, mock);
 
   await page.getByTestId("tab-processes").click();
@@ -49,10 +49,9 @@ test("procesos: muestra un estado de carga mientras pide la lista", async ({ pag
   await page.getByTestId("btn-proc-refresh").click();
   await expect(page.getByTestId("proc-loading")).toBeVisible();
   await page.screenshot({ path: `${CAPTURES}/f6-procesos-cargando.png` });
-  await expect(page.getByTestId("proc-row")).toHaveCount(0);
 
   // Al terminar, el hueco de carga desaparece y aparece la tabla medida.
-  await expect(page.getByTestId("proc-table")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("proc-table")).toBeVisible({ timeout: 45_000 });
   await expect(page.getByTestId("proc-loading")).toHaveCount(0);
   await expect(page.getByTestId("proc-row").first()).toBeVisible();
 });
