@@ -30,10 +30,12 @@ export interface InspectorProps {
   onOpenTerminal?: (buildingId: string, mode: TerminalMode, trigger: HTMLElement | null) => void;
   /** Resultado de revocar o conmutar la terminal completa (actualización inmediata del mundo). */
   onConnectorChange?: (buildingId: string, connector: ConnectorInfo | null) => void;
+  /** Abre la administración de ese servidor sin pasar por la lista de Servidores. */
+  onOpenServerAdmin?: (buildingId: string) => void;
 }
 
 /** Acciones de Fase 3 que el inspector pasa a la ficha del servidor. */
-type ConnectorActions = Pick<InspectorProps, "onOpenTerminal" | "onConnectorChange"> & {
+type ConnectorActions = Pick<InspectorProps, "onOpenTerminal" | "onConnectorChange" | "onOpenServerAdmin"> & {
   sourceKind: WorldSourceKind;
 };
 
@@ -349,6 +351,7 @@ function BuildingLevel({
           relativeTime={(iso) => formatRelativeTime(iso, now)}
           {...(actions.onOpenTerminal ? { onOpenTerminal: actions.onOpenTerminal } : {})}
           {...(actions.onConnectorChange ? { onConnectorChange: actions.onConnectorChange } : {})}
+          {...(actions.onOpenServerAdmin ? { onOpenAdmin: actions.onOpenServerAdmin } : {})}
         />
       </Section>
     </>
@@ -468,6 +471,7 @@ export default function Inspector({
   sourceKind = "demo",
   onOpenTerminal,
   onConnectorChange,
+  onOpenServerAdmin,
 }: InspectorProps) {
   const now = useNow(30_000);
   const { building, floor, agent } = resolveSelection(world, selection);
@@ -530,6 +534,7 @@ export default function Inspector({
       sourceKind,
       ...(onOpenTerminal ? { onOpenTerminal } : {}),
       ...(onConnectorChange ? { onConnectorChange } : {}),
+      ...(onOpenServerAdmin ? { onOpenServerAdmin } : {}),
     };
     body = <BuildingLevel building={building} alerts={alerts} now={now} onSelect={onSelect} actions={actions} />;
   }

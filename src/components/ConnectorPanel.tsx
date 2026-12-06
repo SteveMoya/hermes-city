@@ -297,6 +297,8 @@ export interface ConnectorPanelProps {
   onOpenTerminal?: (buildingId: string, mode: TerminalMode, trigger: HTMLElement | null) => void;
   /** Resultado de revocar/conmutar: el mundo se actualiza sin esperar al WebSocket. */
   onConnectorChange?: (buildingId: string, connector: ConnectorInfo | null) => void;
+  /** Abre la administración del servidor (Actualizaciones, Seguridad, Procesos, Energía). */
+  onOpenAdmin?: (buildingId: string) => void;
 }
 
 type Pending = "token" | "toggle" | "revoke" | "audit" | null;
@@ -311,6 +313,7 @@ export default function ConnectorPanel({
   relativeTime,
   onOpenTerminal,
   onConnectorChange,
+  onOpenAdmin,
 }: ConnectorPanelProps) {
   const connector = building.connector ?? null;
   const isApi = sourceKind === "api";
@@ -575,6 +578,18 @@ export default function ConnectorPanel({
 
       {/* Gestión del connector */}
       <div className="flex flex-wrap gap-2">
+        {onOpenAdmin && (
+          <button
+            type="button"
+            data-testid="admin-open"
+            className={secondaryButton}
+            disabled={!isApi}
+            aria-describedby={isApi ? undefined : noteId}
+            onClick={() => onOpenAdmin(building.id)}
+          >
+            Administrar
+          </button>
+        )}
         <button
           type="button"
           data-testid="generate-token"

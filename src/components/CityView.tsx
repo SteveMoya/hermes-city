@@ -607,6 +607,7 @@ export default function CityView({ source, role, auth = null, demo = false, onRe
           sourceKind={source.kind}
           onOpenTerminal={openTerminal}
           onConnectorChange={changeConnector}
+          onOpenServerAdmin={(buildingId) => setManager({ kind: "admin", buildingId })}
         />
       </div>
 
