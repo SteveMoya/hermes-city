@@ -191,7 +191,7 @@ if [ "$ALLOW_ACTIONS" -eq 1 ]; then
     printf '%s\n' "# Agents City: el usuario del servicio solo puede ejecutar el helper (nada más)."
     printf '%s\n' "Defaults!$HELPER_PATH !requiretty"
     # Subcomandos explícitos (el helper valida además sus argumentos): nunca «helper *».
-    printf '%s\n' "$RUN_USER ALL=(root) NOPASSWD: $HELPER_PATH updates-apply, $HELPER_PATH reboot, $HELPER_PATH kill *"
+    printf '%s\n' "$RUN_USER ALL=(root) NOPASSWD: $HELPER_PATH updates-apply, $HELPER_PATH reboot, $HELPER_PATH kill *, $HELPER_PATH self-update *"
   } > "$SUDOERS.new"
   chmod 0440 "$SUDOERS.new"
   if ! visudo -cf "$SUDOERS.new" >/dev/null 2>&1; then
