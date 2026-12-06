@@ -130,14 +130,33 @@ ese poder. Para evitarlo: `--no-docker-group` (también retira una pertenencia a
 
 El token (un solo uso, caduca a los 10 min) sí aparece en la línea de comandos del propio instalador mientras
 corre; el registro interno lo recibe por stdin. Con `--allow-actions`, sudoers solo permite al servicio
-`agents-city-helper updates-apply`, `reboot`, `kill <pid> <señal>` y `self-update [latest|vX.Y.Z]`; el helper
-valida además sus argumentos.
+`agents-city-helper updates-apply`, `reboot`, `kill <pid> <señal>`, `self-update [latest|vX.Y.Z]` e
+`install-clamav`; el helper valida además sus argumentos.
+
+**ClamAV desde el panel.** Con `--allow-actions`, la pestaña **Seguridad** ofrece **Instalar ClamAV** si el
+servidor no lo tiene (antes solo avisaba de que no se podía escanear). Ejecuta el subcomando cerrado
+`install-clamav` del helper: instala el paquete con el gestor del sistema (apt/dnf/pacman), intenta `freshclam`
+sin fallar si no hay red y, al terminar, el connector reanuncia sus capacidades para que «Escanear» se habilite
+sin reinstalar nada.
 
 Qué hace: detecta la arquitectura (amd64/arm64), descarga el binario, el helper y `SHA256SUMS` de la
 Release de GitHub y **verifica el checksum antes de instalar nada** (si no coincide, aborta sin tocar el
 sistema), crea el usuario de sistema `agentscity`, registra el connector con el token (solo como argumento
 de `register`; nunca se imprime ni queda en la unidad) y arranca el servicio systemd
-`agents-city-connector`. La configuración queda en `/var/lib/agents-city/connector.json` (0600).
+`agents-city-connector`. La configuración queda en `/var/lib/agents-city/connector.json` (0600). Al final
+comprueba que el servicio quedó activo: si no, muestra el `journalctl` del fallo y termina con error en vez de
+decir «listo». Reejecutarlo con `--token` vuelve a registrar (sustituye el anterior) y sin `--token` conserva el
+registro, que es la vía para actualizar el binario.
+
+**Almacenamiento y editor de ficheros.** La pestaña **Almacenamiento** solo funciona si el connector declara
+carpetas: `--allow-files=/var/www,/srv/app` (rutas absolutas, separadas por comas; `/` no se acepta). Eso habilita
+explorar, descargar y el editor rápido dentro de esas carpetas; subir ficheros y guardar cambios exige además
+`--allow-files-write`. `--allow-files` implica `--allow-actions` (el almacenamiento es una acción de
+administración) y los flags se guardan al **registrar**, así que para habilitarlo hay que reinstalar con un token
+nuevo: `curl -fsSL <origen>/install.sh | sudo sh -s -- --url <origen> --token <token> --allow-files=/var/www`.
+Los límites están en el connector, no en el navegador: descarga ≤ 4 MB, editor ≤ 256 KB (binarios rechazados) y
+copia `<fichero>.bak-<AAAAMMDDhhmmss>` antes de sobrescribir. Cada escritura se audita y pide escribir el nombre
+del servidor.
 
 **Modelo de privilegios:** el connector corre como `agentscity`, sin shell ni sudo general, con
 `ProtectSystem=strict`, `ProtectHome=read-only` y `PrivateTmp`. Con `--allow-actions` se instala
