@@ -2,6 +2,7 @@
 import { useState } from "react";
 import type { ServerAdminBundle } from "../../../lib/admin-protocol";
 import type { Availability, RebootPhase } from "./model";
+import { ConfirmNameChip } from "../parts";
 import { ActionButton, TypedConfirm } from "./parts";
 import type { TabActions } from "./types";
 
@@ -53,7 +54,7 @@ export default function PowerTab({
           }}
         >
           <p>
-            Vas a reiniciar <strong>{serverName}</strong>. Estará fuera de línea unos minutos y se perderán las sesiones abiertas.
+            Vas a reiniciar <ConfirmNameChip name={serverName} />. Estará fuera de línea unos minutos y se perderán las sesiones abiertas.
           </p>
         </TypedConfirm>
       )}

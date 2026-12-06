@@ -9,7 +9,7 @@ import EditServer from "./EditServer";
 import InstallStep from "./InstallStep";
 import Wizard from "./Wizard";
 import ServerAdminView from "./views/ServerAdminView";
-import { ErrorLine, inputClass, useAction } from "./parts";
+import { ConfirmNameChip, ErrorLine, inputClass, useAction } from "./parts";
 import { deleteConfirmMatches } from "./model";
 
 export type ManagerView = { kind: "list" } | { kind: "wizard" } | { kind: "edit"; buildingId: string } | { kind: "install"; buildingId: string } | { kind: "audit" } | { kind: "admin"; buildingId: string };
@@ -99,7 +99,7 @@ function DeleteServerDialog({ building, onCancel, onDeleted }: { building: Build
       }
     >
       <p>
-        Vas a eliminar <strong>{building.name}</strong>. Esto
+        Vas a eliminar <ConfirmNameChip name={building.name} />. Esto
         {connector && connector.status !== "revoked" ? " revoca su connector (se cortan sus sockets al instante)," : ""} borra sus
         pisos, agentes y métricas. El registro de auditoría se conserva.
       </p>

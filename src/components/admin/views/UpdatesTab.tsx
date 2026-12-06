@@ -3,7 +3,7 @@ import { useId, useState } from "react";
 import { saveSettings } from "../../../lib/admin-api";
 import type { ServerAdminBundle, ServerSettings } from "../../../lib/admin-protocol";
 import { labelClass } from "../../ConnectorPanel";
-import { ErrorLine, inputClass, useAction } from "../parts";
+import { ConfirmNameChip, ErrorLine, inputClass, useAction } from "../parts";
 import { autoUpdateHourLabel, type Availability } from "./model";
 import { ActionButton, MeasuredAt, TypedConfirm, tableWrap } from "./parts";
 import type { TabActions } from "./types";
@@ -197,7 +197,7 @@ export default function UpdatesTab({
           }}
         >
           <p>
-            Se instalará la última Release firmada en <strong>{serverName}</strong> y el servicio se reiniciará en unos
+            Se instalará la última Release firmada en <ConfirmNameChip name={serverName} /> y el servicio se reiniciará en unos
             segundos. Si la Release no tiene firma válida, no se toca nada.
           </p>
         </TypedConfirm>
@@ -215,7 +215,7 @@ export default function UpdatesTab({
           }}
         >
           <p>
-            Se instalarán {pending} {pending === 1 ? "actualización" : "actualizaciones"} en <strong>{serverName}</strong>. Puede tardar varios
+            Se instalarán {pending} {pending === 1 ? "actualización" : "actualizaciones"} en <ConfirmNameChip name={serverName} />. Puede tardar varios
             minutos y algunos servicios podrían reiniciarse.
           </p>
         </TypedConfirm>

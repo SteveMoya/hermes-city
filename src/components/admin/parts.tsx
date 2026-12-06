@@ -61,6 +61,56 @@ export function ErrorLine({ message }: { message: string | null }) {
   );
 }
 
+/**
+ * Ficha con el nombre del servidor dentro del párrafo de un diálogo de confirmación: tiene borde y
+ * fondo propios para que se vea qué hay que escribir, y al pulsarla copia el nombre. Si el
+ * navegador niega el portapapeles (HTTP o permisos), deja el nombre seleccionado para copiarlo a
+ * mano y lo dice; nunca anuncia «Copiado» cuando no se copió.
+ */
+export function ConfirmNameChip({ name }: { name: string }) {
+  const [note, setNote] = useState<"copied" | "selected" | null>(null);
+  const timer = useRef<number | null>(null);
+  const textRef = useRef<HTMLSpanElement>(null);
+  useEffect(
+    () => () => {
+      if (timer.current !== null) window.clearTimeout(timer.current);
+    },
+    [],
+  );
+  const copy = async () => {
+    let copied = true;
+    try {
+      await navigator.clipboard.writeText(name);
+    } catch {
+      copied = false;
+      const node = textRef.current;
+      if (node) window.getSelection()?.selectAllChildren(node);
+    }
+    setNote(copied ? "copied" : "selected");
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setNote(null), 3000);
+  };
+  return (
+    <span className="inline-flex flex-wrap items-baseline gap-1.5">
+      <button
+        type="button"
+        data-testid="confirm-name-chip"
+        aria-label={`Copiar el nombre del servidor: ${name}`}
+        title="Pulsa para copiar el nombre"
+        onClick={() => void copy()}
+        className="inline-flex max-w-full items-center border border-line bg-panel-2 px-1.5 py-0.5 font-mono text-[11px] tracking-[0.06em] text-ink hover:border-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+      >
+        <span ref={textRef} className="min-w-0 break-all">
+          {name}
+        </span>
+      </button>
+      <span role="status" aria-live="polite" data-testid="confirm-name-chip-status" className="text-[11px] text-ink-dim">
+        {note === "copied" ? "Copiado" : note === "selected" ? "No se pudo copiar: el nombre quedó seleccionado" : ""}
+      </span>
+    </span>
+  );
+}
+
 export function Field({
   label,
   value,

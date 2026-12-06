@@ -6,6 +6,7 @@ import { revokeConnector } from "../../lib/api-client";
 import { SITE_URL } from "../../lib/site";
 import type { Building, ConnectorInfo } from "../../lib/types";
 import { dangerButton, errorText, labelClass, primaryButton, secondaryButton, useModalDialog } from "../ConnectorPanel";
+import { ConfirmNameChip } from "./parts";
 
 type Step = 1 | 2 | 3;
 type InstallMode = "service" | "manual";
@@ -122,7 +123,7 @@ export function UninstallFlow({ building, connector, onRevoked, onClose }: Unins
           {step === 1 && (
             <>
               <p>
-                Primero se corta el acceso desde aquí: la conexión de <strong>{building.name}</strong> se cierra en el
+                Primero se corta el acceso desde aquí: la conexión de <ConfirmNameChip name={building.name} /> se cierra en el
                 acto y el connector no podrá volver a entrar. Después te doy el comando para borrar sus ficheros en el
                 servidor.
               </p>
