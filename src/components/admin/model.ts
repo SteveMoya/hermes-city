@@ -160,6 +160,29 @@ export interface InstallOptions {
   allowPty?: boolean;
   /** Acciones de administración (--allow-actions: instala el helper con sudoers mínimo). */
   allowActions?: boolean;
+  /** `--allow-files-all`: abre TODO el sistema de ficheros (implica --allow-actions). */
+  allowFilesAll?: boolean;
+  /** Directorios del almacenamiento (`--allow-files=<dir1,dir2>`). */
+  allowFiles?: string[];
+  /** `--allow-files-write`: permite escribir (sin root sigue mandando el usuario del servicio). */
+  allowFilesWrite?: boolean;
+}
+
+/**
+ * Directorios válidos para `--allow-files`: absolutos, sin «..» y con el mismo juego de caracteres
+ * que acepta install.sh. Se descartan en silencio los que no cumplen, porque este texto acaba en un
+ * comando que corre con sudo: mejor un flag que no aparece que uno construido con basura.
+ */
+export function sanitizeFileDirs(dirs: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const raw of dirs) {
+    const dir = raw.trim();
+    if (dir.length === 0 || dir.length > 4096 || dir === "/") continue;
+    if (!dir.startsWith("/") || /[^A-Za-z0-9._/:-]/.test(dir)) continue;
+    if (dir.split("/").includes("..")) continue;
+    if (!out.includes(dir)) out.push(dir);
+  }
+  return out;
 }
 
 export interface InstallCommands {
@@ -176,12 +199,21 @@ export interface InstallCommands {
 /** Comandos que se ejecutan en el servidor. El token solo aparece tras `--token` (y entre comillas). */
 export function installCommands(origin: string, token: string, options: InstallOptions = {}): InstallCommands {
   const scriptUrl = `${origin}/install.sh`;
+  const dirs = sanitizeFileDirs(options.allowFiles ?? []);
+  const all = options.allowFilesAll === true;
+  // `--allow-files-all` y `--allow-files=<dirs>` son excluyentes; con todo el sistema, la lista no se usa.
+  const storage = all ? " --allow-files-all" : dirs.length > 0 ? ` --allow-files ${dirs.join(",")}` : "";
+  const storageWrite = (all || dirs.length > 0) && options.allowFilesWrite ? " --allow-files-write" : "";
+  // El almacenamiento es una acción: el instalador activa --allow-actions igual, así que el comando lo
+  // dice en vez de sorprender al ejecutarlo.
+  const actions = options.allowActions || (all || dirs.length > 0) ? " --allow-actions" : "";
   const pty = options.allowPty ? " --allow-pty" : "";
-  const actions = options.allowActions ? " --allow-actions" : "";
+  const files = `${storage}${storageWrite}`;
   return {
-    oneLiner: `curl -fsSL ${shellQuote(scriptUrl)} | sudo sh -s -- --url ${shellQuote(origin)} --token ${shellQuote(token)}${pty}${actions}`,
+    oneLiner: `curl -fsSL ${shellQuote(scriptUrl)} | sudo sh -s -- --url ${shellQuote(origin)} --token ${shellQuote(token)}${pty}${actions}${files}`,
     scriptUrl,
-    register: `agents-city-connector register --url ${shellQuote(origin)} --token ${shellQuote(token)}${actions}`,
+    // Los flags de almacenamiento se guardan al registrar: la unidad no los necesita.
+    register: `agents-city-connector register --url ${shellQuote(origin)} --token ${shellQuote(token)}${actions}${files}`,
     run: `agents-city-connector run${pty}${actions}`,
   };
 }

@@ -12,6 +12,7 @@ import {
   floorPayloads,
   installCommands,
   moveFloor,
+  sanitizeFileDirs,
   nextFloorPosition,
   sessionExpiry,
   validateServerStep,
@@ -166,5 +167,40 @@ describe("paletas de aspecto del edificio", () => {
 
   it("la paleta por defecto del asistente es una de las predefinidas", () => {
     expect(matchSkinPalette(DEFAULT_DRAFT.facadeColor, DEFAULT_DRAFT.accentColor)).not.toBeNull();
+  });
+});
+
+describe("comando de instalación con ficheros (Fase 8)", () => {
+  it("sin ficheros no aparece ningún flag de almacenamiento", () => {
+    const cmd = installCommands("https://agents.city", "tok_1");
+    expect(cmd.oneLiner).not.toContain("--allow-files");
+  });
+
+  it("carpetas concretas: --allow-files con la lista y --allow-actions implícito", () => {
+    const cmd = installCommands("https://agents.city", "tok_1", { allowFiles: ["/var/www", "/srv/app"] });
+    expect(cmd.oneLiner.endsWith("--allow-actions --allow-files /var/www,/srv/app")).toBe(true);
+    expect(cmd.register).toContain("--allow-files /var/www,/srv/app");
+    // La unidad no necesita los flags: se guardan al registrar.
+    expect(cmd.run).not.toContain("--allow-files");
+  });
+
+  it("todo el sistema usa --allow-files-all y nunca una lista", () => {
+    const cmd = installCommands("https://agents.city", "tok_1", { allowFilesAll: true, allowFiles: ["/srv"] });
+    expect(cmd.oneLiner).toContain("--allow-files-all");
+    expect(cmd.oneLiner).not.toContain("--allow-files ");
+    expect(cmd.oneLiner).toContain("--allow-actions");
+  });
+
+  it("--allow-files-write solo aparece si hay raíces declaradas", () => {
+    const sinRaiz = installCommands("https://agents.city", "tok_1", { allowFilesWrite: true });
+    expect(sinRaiz.oneLiner).not.toContain("--allow-files-write");
+    const conRaiz = installCommands("https://agents.city", "tok_1", { allowFiles: ["/srv"], allowFilesWrite: true });
+    expect(conRaiz.oneLiner.endsWith("--allow-files /srv --allow-files-write")).toBe(true);
+    const conTodo = installCommands("https://agents.city", "tok_1", { allowFilesAll: true, allowFilesWrite: true });
+    expect(conTodo.oneLiner.endsWith("--allow-files-all --allow-files-write")).toBe(true);
+  });
+
+  it("descarta carpetas que no pueden ir en un comando con sudo", () => {
+    expect(sanitizeFileDirs([" /srv/app ", "srv/relativa", "/", "/srv/../etc", "/srv/ap p", "/srv/a;b", "/srv/app"])).toEqual(["/srv/app"]);
   });
 });
