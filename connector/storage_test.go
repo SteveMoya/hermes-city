@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/base64"
+	"flag"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -514,9 +515,17 @@ func TestStorageAuditMeasuresUsageDirsAndFiles(t *testing.T) {
 	if usage["usedBytes"].(float64)+usage["freeBytes"].(float64) != usage["totalBytes"].(float64) {
 		t.Fatalf("usado + libre debe sumar el total: %+v", usage)
 	}
+	// El único agregado que se descarta es el punto de montaje: la auditoría mide el disco real, no
+	// las carpetas declaradas, así que los directorios de dentro se informan todos.
 	dirs, _ := audit["topDirs"].([]any)
-	if len(dirs) != 1 || dirs[0].(map[string]any)["path"] != sub || dirs[0].(map[string]any)["bytes"] != float64(4*1024) {
+	if len(dirs) != 2 {
 		t.Fatalf("directorios: %+v", dirs)
+	}
+	if dirs[0].(map[string]any)["path"] != root || dirs[0].(map[string]any)["bytes"] != float64(8*1024) {
+		t.Fatalf("mayor directorio: %+v", dirs[0])
+	}
+	if dirs[1].(map[string]any)["path"] != sub || dirs[1].(map[string]any)["bytes"] != float64(4*1024) {
+		t.Fatalf("segundo directorio: %+v", dirs[1])
 	}
 	files, _ := audit["biggestFiles"].([]any)
 	if len(files) != 3 {
@@ -533,7 +542,8 @@ func TestStorageAuditMeasuresUsageDirsAndFiles(t *testing.T) {
 		t.Fatalf("raíces: %+v", audit)
 	}
 	call := runner.called()[0]
-	if call.Name != "du" || !containsArg(call.Args, "-x") || call.Args[len(call.Args)-1] != root {
+	// La auditoría mide el PUNTO DE MONTAJE (el disco real), no las carpetas del explorador.
+	if call.Name != "du" || !containsArg(call.Args, "-x") || call.Args[len(call.Args)-1] != m.mountPoint {
 		t.Fatalf("du con argumentos inesperados: %+v", call)
 	}
 }
@@ -595,5 +605,68 @@ func TestFileAccessStoresRootResolved(t *testing.T) {
 	m := newStorageManager(t, []string{link}, false)
 	if len(m.fsRoots) != 1 || m.fsRoots[0] != real {
 		t.Fatalf("la raíz se guardó sin resolver: %+v", m.fsRoots)
+	}
+}
+
+func TestFileAccessAllOpensWholeSystem(t *testing.T) {
+	m := newStorageManager(t, []string{"/"}, false)
+	if len(m.fsRoots) != 1 || m.fsRoots[0] != "/" {
+		t.Fatalf("la raíz / debe conservarse cuando se declara: %+v", m.fsRoots)
+	}
+	// Cualquier ruta absoluta cuelga de `/`; lo que sigue prohibido es lo relativo y los «..».
+	if clean, reason := cleanPath(m.fsRoots, "/etc/hostname"); reason != "" || clean != "/etc/hostname" {
+		t.Fatalf("ruta absoluta con raíz /: %q %q", clean, reason)
+	}
+	if _, reason := cleanPath(m.fsRoots, "/etc/../etc/hostname"); reason == "" {
+		t.Fatal("«..» debe seguir rechazándose con raíz /")
+	}
+	if _, reason := cleanPath(m.fsRoots, "etc/hostname"); reason == "" {
+		t.Fatal("una ruta relativa debe seguir rechazándose con raíz /")
+	}
+}
+
+func TestResolveFileAccessAllAndList(t *testing.T) {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs.Bool("allow-files-all", false, "")
+	fs.String("allow-files", "", "")
+	fs.Bool("allow-files-write", false, "")
+	if err := fs.Parse([]string{"--allow-files-all"}); err != nil {
+		t.Fatal(err)
+	}
+	files, write, err := resolveFileAccess(fs, "", false, true, true, Config{AllowActions: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0] != "/" || write {
+		t.Fatalf("files=%+v write=%v", files, write)
+	}
+
+	// `--allow-files-all` y `--allow-files=<dirs>` no se combinan: son dos intenciones distintas.
+	fs2 := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs2.Bool("allow-files-all", false, "")
+	fs2.String("allow-files", "", "")
+	fs2.Bool("allow-files-write", false, "")
+	if err := fs2.Parse([]string{"--allow-files-all", "--allow-files=/srv"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := resolveFileAccess(fs2, "/srv", false, true, true, Config{AllowActions: true}); err == nil {
+		t.Fatal("combinar los dos flags debe fallar")
+	}
+}
+
+func TestResolveFileAccessAllFromConfig(t *testing.T) {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs.Bool("allow-files-all", false, "")
+	fs.String("allow-files", "", "")
+	fs.Bool("allow-files-write", false, "")
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	files, _, err := resolveFileAccess(fs, "", false, false, true, Config{AllowActions: true, AllowFilesAll: true, AllowFilesWrite: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0] != "/" {
+		t.Fatalf("la configuración guardada debe abrir /: %+v", files)
 	}
 }

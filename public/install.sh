@@ -2,7 +2,8 @@
 # Instalador del connector de Agents City (POSIX sh). Revisa este script antes de ejecutarlo.
 #
 #   curl -fsSL https://<worker>/install.sh | sudo sh -s -- --url https://<worker> --token <token> \
-#     [--allow-pty] [--allow-actions] [--allow-files=<dir1,dir2>] [--allow-files-write] \
+#     [--allow-pty] [--allow-actions] [--allow-files=<dir1,dir2> | --allow-files-all] \
+#     [--allow-files-write] \
 #     [--version vX.Y.Z] [--with-clamav] [--run-as-current] [--no-docker-group]
 #   curl -fsSL https://<worker>/install.sh | sudo sh -s -- --uninstall [--purge]
 #
@@ -36,6 +37,7 @@ ALLOW_ACTIONS=0
 ALLOW_FILES=""
 ALLOW_FILES_SET=0
 ALLOW_FILES_WRITE=0
+ALLOW_FILES_ALL=0
 WITH_CLAMAV=0
 RUN_AS_CURRENT=0
 DOCKER_GROUP=1
@@ -62,13 +64,14 @@ while [ $# -gt 0 ]; do
     --allow-actions) ALLOW_ACTIONS=1; shift ;;
     --allow-files=*) ALLOW_FILES="${1#--allow-files=}"; ALLOW_FILES_SET=1; shift ;;
     --allow-files) need_value "$#" "$1"; ALLOW_FILES="$2"; ALLOW_FILES_SET=1; shift 2 ;;
+    --allow-files-all) ALLOW_FILES_ALL=1; shift ;;
     --allow-files-write) ALLOW_FILES_WRITE=1; shift ;;
     --with-clamav) WITH_CLAMAV=1; shift ;;
     --run-as-current) RUN_AS_CURRENT=1; shift ;;
     --no-docker-group) DOCKER_GROUP=0; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --purge) PURGE=1; shift ;;
-    -h|--help) log "uso: ... | sudo sh -s -- --url https://<worker> --token <token> [--allow-pty] [--allow-actions] [--allow-files=<dir1,dir2>] [--allow-files-write] [--version vX.Y.Z] [--with-clamav] [--run-as-current] [--no-docker-group] | --uninstall [--purge]"; exit 0 ;;
+    -h|--help) log "uso: ... | sudo sh -s -- --url https://<worker> --token <token> [--allow-pty] [--allow-actions] [--allow-files=<dir1,dir2> | --allow-files-all] [--allow-files-write] [--version vX.Y.Z] [--with-clamav] [--run-as-current] [--no-docker-group] | --uninstall [--purge]"; exit 0 ;;
     *) die "opción desconocida: $1" ;;
   esac
 done
@@ -93,8 +96,23 @@ fi
 # El almacenamiento es una acción de administración: --allow-files implica --allow-actions, así que el
 # instalador ACTIVA --allow-actions en vez de fallar (el flag solo quedaría inútil sin él). Los
 # directorios se validan aquí aunque el connector los revalidará: absolutos, sin «..» y separados por comas.
-if [ "$ALLOW_FILES_WRITE" -eq 1 ] && [ "$ALLOW_FILES_SET" -eq 0 ]; then
-  die "--allow-files-write exige --allow-files=<dir1,dir2>"
+if [ "$ALLOW_FILES_WRITE" -eq 1 ] && [ "$ALLOW_FILES_SET" -eq 0 ] && [ "$ALLOW_FILES_ALL" -eq 0 ]; then
+  die "--allow-files-write exige --allow-files=<dir1,dir2> o --allow-files-all"
+fi
+# Todo el sistema es un flag APARTE de --allow-files: un `/` pegado por descuido no debe abrirlo, y así
+# el comando dice en voz alta lo que hace.
+if [ "$ALLOW_FILES_ALL" -eq 1 ] && [ "$ALLOW_FILES_SET" -eq 1 ]; then
+  die "--allow-files-all y --allow-files=<dir1,dir2> no se combinan: elige uno"
+fi
+if [ "$ALLOW_FILES_ALL" -eq 1 ]; then
+  log "aviso: --allow-files-all abre TODO el sistema de ficheros al panel (lectura; escritura solo donde pueda el usuario del servicio)"
+  if [ "$ALLOW_ACTIONS" -eq 0 ]; then
+    ALLOW_ACTIONS=1
+    log "aviso: --allow-files-all activa --allow-actions (el almacenamiento es una acción de administración)"
+  fi
+  if [ -z "$TOKEN" ]; then
+    log "aviso: --allow-files-all se guarda al registrar; sin --token se conserva el registro anterior"
+  fi
 fi
 if [ "$ALLOW_FILES_SET" -eq 1 ]; then
   [ -n "$ALLOW_FILES" ] || die "--allow-files necesita al menos un directorio (p. ej. --allow-files=/srv/app)"
@@ -254,6 +272,7 @@ if [ "$ALLOW_ACTIONS" -eq 1 ]; then FLAGS="$FLAGS --allow-actions"; fi
 # El almacenamiento se persiste en connector.json: la unidad no necesita estos flags. Sin espacios en
 # la lista (validada arriba), la expansión sin comillas de abajo sigue dando un solo argumento.
 if [ "$ALLOW_FILES_SET" -eq 1 ]; then FLAGS="$FLAGS --allow-files $ALLOW_FILES"; fi
+if [ "$ALLOW_FILES_ALL" -eq 1 ]; then FLAGS="$FLAGS --allow-files-all"; fi
 if [ "$ALLOW_FILES_WRITE" -eq 1 ]; then FLAGS="$FLAGS --allow-files-write"; fi
 if [ "$RUN_USER" = "root" ]; then ROOT_FLAG=" --allow-root"; else ROOT_FLAG=""; fi
 if [ -z "$TOKEN" ]; then

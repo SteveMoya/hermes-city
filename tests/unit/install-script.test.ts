@@ -248,6 +248,26 @@ describe("public/install.sh", () => {
     expect(register).toContain("--allow-files-write");
   });
 
+  // Todo el sistema es un flag aparte: `--allow-files=/` sigue rechazado para que un slash pegado por
+  // descuido no abra el servidor entero.
+  it("--allow-files-all abre todo el sistema y llega al registro", () => {
+    const r = run([...base, "--allow-files-all"]);
+    expect(r.status, r.out).toBe(0);
+    const register = r.calls.split("\n").find((l) => l.startsWith("runuser")) ?? "";
+    expect(register).toContain("--allow-actions");
+    expect(register).toContain("--allow-files-all");
+    expect(register).not.toContain("--allow-files ");
+    expect(r.out).toMatch(/--allow-files-all activa --allow-actions/);
+  });
+
+  it("--allow-files-all con --allow-files-write se persiste", () => {
+    const r = run([...base, "--allow-files-all", "--allow-files-write"]);
+    expect(r.status, r.out).toBe(0);
+    const register = r.calls.split("\n").find((l) => l.startsWith("runuser")) ?? "";
+    expect(register).toContain("--allow-files-all");
+    expect(register).toContain("--allow-files-write");
+  });
+
   it.each([
     ["--allow-files-write sin --allow-files", [...base, "--allow-files-write"]],
     ["ruta relativa", [...base, "--allow-files=srv/app"]],

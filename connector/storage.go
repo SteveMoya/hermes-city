@@ -242,19 +242,21 @@ func (m *ActionManager) storageUsage() (StorageUsage, error) {
 	return StorageUsage{Mount: m.mountPoint, TotalBytes: total, UsedBytes: total - free, FreeBytes: free, MeasuredAt: m.measuredAt()}, nil
 }
 
-// storageTopDirs corre `du -x -k -d1` sobre las raíces declaradas (equivale a `du -x -d1`).
+// storageTopDirs corre `du -x -k -d1` sobre el PUNTO DE MONTAJE, no sobre las raíces del explorador:
+// lo que llena el disco está fuera de las carpetas declaradas, y esta medición es de solo lectura.
+// `-x` la mantiene en el mismo sistema de ficheros (sin contar /proc, /sys ni otros montajes).
 func (m *ActionManager) storageTopDirs(ctx context.Context) []StorageDirSize {
 	bin, err := m.lookPath("du")
 	if err != nil {
 		return []StorageDirSize{}
 	}
-	args := append([]string{"-x", "-k", "-d", "1"}, m.fsRoots...)
+	args := []string{"-x", "-k", "-d", "1", m.mountPoint}
 	res := m.run(ctx, bin, args...)
 	if res.Err != nil || (res.Code != 0 && res.Code != 1) {
 		// du sale 1 si algún subdirectorio no se pudo leer: lo medido sigue siendo real.
 		return []StorageDirSize{}
 	}
-	return parseDu(string(res.Stdout), m.fsRoots)
+	return parseDu(string(res.Stdout), []string{m.mountPoint})
 }
 
 // parseDu lee la salida de `du -x -k -d1` («KiB<TAB>ruta») y devuelve los mayores directorios;

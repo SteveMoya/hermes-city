@@ -25,6 +25,10 @@ type Config struct {
 	// escribir dentro de ellos exige además AllowFilesWrite (`--allow-files-write`).
 	AllowFiles      []string `json:"allowFiles,omitempty"`
 	AllowFilesWrite bool     `json:"allowFilesWrite,omitempty"`
+	// AllowFilesAll abre el sistema de ficheros completo (`--allow-files-all`). Es un flag aparte a
+	// propósito: un `--allow-files=/` pegado por descuido no debe abrir el servidor entero, y así el
+	// comando dice lo que hace al leerlo.
+	AllowFilesAll bool `json:"allowFilesAll,omitempty"`
 }
 
 // parseAllowFiles valida la lista de --allow-files (rutas absolutas separadas por comas): nada de

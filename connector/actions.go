@@ -244,16 +244,21 @@ func (m *ActionManager) root() context.Context {
 // setFileAccess fija las raíces del almacenamiento (--allow-files) y si se puede escribir dentro
 // de ellas (--allow-files-write). Sin raíces, toda operación de almacenamiento se rechaza.
 func (m *ActionManager) setFileAccess(roots []string, write bool) {
-	// Una raíz que resuelve a `/` deja el sistema entero a la vista del panel: se descarta siempre,
-	// aunque llegue como enlace (`/srv/app -> /`). El resto se guarda ya resuelto, para comparar
-	// contra la ruta real y no contra el nombre del enlace.
+	// `/` solo se acepta si se declaró tal cual (`--allow-files-all`): llegar a `/` por un enlace
+	// (`/srv/app -> /`) abriría el sistema entero sin que nadie lo dijera, así que esa raíz se
+	// descarta. El resto se guarda ya resuelto, para comparar contra la ruta real y no contra el
+	// nombre del enlace.
 	kept := make([]string, 0, len(roots))
 	for _, root := range roots {
+		if root == "/" {
+			kept = append(kept, "/")
+			continue
+		}
 		resolved := root
 		if r, err := filepath.EvalSymlinks(root); err == nil {
 			resolved = r
 		}
-		if resolved == "/" || root == "/" {
+		if resolved == "/" {
 			continue
 		}
 		kept = append(kept, resolved)
@@ -475,9 +480,22 @@ func cleanPath(roots []string, p string) (string, string) {
 	return clean, ""
 }
 
+// underRoot dice si path cuelga de root. Con la raíz `/` (sistema completo) cualquier ruta absoluta
+// cuelga de ella; con cualquier otra raíz el prefijo lleva su separador, así que `/srv/app` NO casa
+// `/srv/app-otro`.
+func underRoot(root, path string) bool {
+	if path == root {
+		return true
+	}
+	if root == "/" {
+		return strings.HasPrefix(path, "/")
+	}
+	return strings.HasPrefix(path, root+"/")
+}
+
 func insideRoots(roots []string, path string) bool {
 	for _, root := range roots {
-		if path == root || strings.HasPrefix(path, root+"/") {
+		if underRoot(root, path) {
 			return true
 		}
 	}
@@ -490,7 +508,7 @@ func insideRootsResolved(roots []string, path string) bool {
 		if r, err := filepath.EvalSymlinks(root); err == nil {
 			resolved = r
 		}
-		if path == resolved || strings.HasPrefix(path, resolved+"/") {
+		if underRoot(resolved, path) {
 			return true
 		}
 	}

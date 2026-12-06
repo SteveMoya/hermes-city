@@ -78,10 +78,10 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `agents-city-connector — conecta este servidor con agents.city
 
   register --url https://… (--token <token> | --token-stdin) [--config ruta] [--allow-actions]
-           [--allow-files=<dir1,dir2>] [--allow-files-write]
+           [--allow-files=<dir1,dir2> | --allow-files-all] [--allow-files-write]
                                                              registra con un token de un solo uso
   run [--config ruta] [--hermes-home ruta] [--allow-pty] [--allow-actions]
-      [--allow-files=<dir1,dir2>] [--allow-files-write]
+      [--allow-files=<dir1,dir2> | --allow-files-all] [--allow-files-write]
                                                              conecta y envía métricas y agentes
   version                                                    muestra la versión
 
@@ -90,6 +90,9 @@ Opciones comunes: --allow-root (desaconsejado). La terminal completa exige --all
 escaneo ClamAV e instalarlo, reinicio). Lo que exige root pasa por el helper agents-city-helper (sudo -n).
 --allow-files=<dir1,dir2> abre el almacenamiento SOLO en esos directorios absolutos (exige
 --allow-actions) y --allow-files-write permite escribir dentro de ellos.
+--allow-files-all abre el sistema de ficheros COMPLETO. Es un flag aparte para que se lea en el
+comando: leer todo funciona, escribir sigue limitado por el usuario del connector (sin root no se
+escribe en /etc ni en /usr, y el panel lo dice con el error real del sistema).
 `)
 }
 
@@ -155,6 +158,7 @@ func cmdRegister(args []string, stdout, stderr io.Writer) int {
 	allowActions := fs.Bool("allow-actions", false, "habilita las acciones de administración (se guarda en la configuración)")
 	allowFilesFlag := fs.String("allow-files", "", "directorios absolutos del almacenamiento, separados por comas (se guarda en la configuración)")
 	allowFilesWrite := fs.Bool("allow-files-write", false, "permite escribir dentro de --allow-files (se guarda en la configuración)")
+	allowFilesAll := fs.Bool("allow-files-all", false, "abre el almacenamiento en TODO el sistema de ficheros (se guarda en la configuración)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -166,12 +170,16 @@ func cmdRegister(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return exitUsage
 	}
-	if len(allowFiles) > 0 && !*allowActions {
-		fmt.Fprintln(stderr, "--allow-files exige --allow-actions: el almacenamiento es una acción de administración")
+	if *allowFilesAll && len(allowFiles) > 0 {
+		fmt.Fprintln(stderr, "--allow-files-all y --allow-files=<dir1,dir2> no se combinan: elige uno")
 		return exitUsage
 	}
-	if *allowFilesWrite && len(allowFiles) == 0 {
-		fmt.Fprintln(stderr, "--allow-files-write exige --allow-files=<dir1,dir2>")
+	if (len(allowFiles) > 0 || *allowFilesAll) && !*allowActions {
+		fmt.Fprintln(stderr, "--allow-files/--allow-files-all exigen --allow-actions: el almacenamiento es una acción de administración")
+		return exitUsage
+	}
+	if *allowFilesWrite && len(allowFiles) == 0 && !*allowFilesAll {
+		fmt.Fprintln(stderr, "--allow-files-write exige --allow-files=<dir1,dir2> o --allow-files-all")
 		return exitUsage
 	}
 	base, err := normalizeBaseURL(*baseURL)
@@ -207,7 +215,7 @@ func cmdRegister(args []string, stdout, stderr io.Writer) int {
 		}
 		return exitError
 	}
-	cfg := Config{URL: base, ConnectorID: res.ConnectorID, Secret: res.Secret, BuildingID: res.BuildingID, AllowActions: *allowActions, AllowFiles: allowFiles, AllowFilesWrite: *allowFilesWrite && len(allowFiles) > 0}
+	cfg := Config{URL: base, ConnectorID: res.ConnectorID, Secret: res.Secret, BuildingID: res.BuildingID, AllowActions: *allowActions, AllowFiles: allowFiles, AllowFilesWrite: *allowFilesWrite && (len(allowFiles) > 0 || *allowFilesAll), AllowFilesAll: *allowFilesAll}
 	if err := saveConfig(path, cfg); err != nil {
 		fmt.Fprintf(stderr, "no se pudo guardar la configuración: %v\n", err)
 		return exitError
@@ -308,6 +316,7 @@ func cmdRun(args []string, stderr io.Writer) int {
 	allowActions := fs.Bool("allow-actions", false, "habilita las acciones de administración (actualizar, reiniciar, escanear, señalar procesos)")
 	allowFilesFlag := fs.String("allow-files", "", "directorios absolutos del almacenamiento, separados por comas (por defecto, los registrados)")
 	allowFilesWrite := fs.Bool("allow-files-write", false, "permite escribir dentro de --allow-files (por defecto, lo registrado)")
+	allowFilesAll := fs.Bool("allow-files-all", false, "abre el almacenamiento en TODO el sistema de ficheros (por defecto, lo registrado)")
 	allowRoot := fs.Bool("allow-root", false, "permite ejecutar como root (desaconsejado)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -330,7 +339,7 @@ func cmdRun(args []string, stderr io.Writer) int {
 	defer stop()
 
 	allowActionsResolved := resolveAllowActions(flagWasSet(fs, "allow-actions"), *allowActions, cfg.AllowActions)
-	files, filesWrite, err := resolveFileAccess(fs, *allowFilesFlag, *allowFilesWrite, allowActionsResolved, cfg)
+	files, filesWrite, err := resolveFileAccess(fs, *allowFilesFlag, *allowFilesWrite, *allowFilesAll, allowActionsResolved, cfg)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitUsage
@@ -389,7 +398,12 @@ func resolveAllowActions(flagSet, flagValue, stored bool) bool {
 // explícito manda (también --allow-files= para revocarlo); sin flag, manda connector.json. Sin
 // --allow-actions el almacenamiento queda apagado aunque la configuración lo declarase: así una
 // reinstalación sin acciones no deja un servicio que no arranca.
-func resolveFileAccess(fs *flag.FlagSet, flagFiles string, flagWrite bool, allowActions bool, cfg Config) ([]string, bool, error) {
+func resolveFileAccess(fs *flag.FlagSet, flagFiles string, flagWrite, flagAll, allowActions bool, cfg Config) ([]string, bool, error) {
+	// `--allow-files-all` significa raíz `/`: el sistema completo.
+	all := cfg.AllowFilesAll
+	if flagWasSet(fs, "allow-files-all") {
+		all = flagAll
+	}
 	files := cfg.AllowFiles
 	if flagWasSet(fs, "allow-files") {
 		parsed, err := parseAllowFiles(flagFiles)
@@ -404,15 +418,21 @@ func resolveFileAccess(fs *flag.FlagSet, flagFiles string, flagWrite bool, allow
 		}
 		files = parsed
 	}
+	if all && len(files) > 0 {
+		return nil, false, errors.New("--allow-files-all y --allow-files=<dir1,dir2> no se combinan: elige uno")
+	}
+	if all {
+		files = []string{"/"}
+	}
 	write := cfg.AllowFilesWrite
 	if flagWasSet(fs, "allow-files-write") {
 		write = flagWrite
 	}
 	if write && len(files) == 0 {
-		return nil, false, errors.New("--allow-files-write exige --allow-files=<dir1,dir2>")
+		return nil, false, errors.New("--allow-files-write exige --allow-files=<dir1,dir2> o --allow-files-all")
 	}
 	if !allowActions {
-		if flagWasSet(fs, "allow-files") || flagWasSet(fs, "allow-files-write") {
+		if flagWasSet(fs, "allow-files") || flagWasSet(fs, "allow-files-all") || flagWasSet(fs, "allow-files-write") {
 			return nil, false, errors.New("el almacenamiento exige --allow-actions")
 		}
 		return nil, false, nil
