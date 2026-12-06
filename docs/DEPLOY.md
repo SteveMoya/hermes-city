@@ -149,7 +149,8 @@ decir «listo». Reejecutarlo con `--token` vuelve a registrar (sustituye el ant
 registro, que es la vía para actualizar el binario.
 
 **Almacenamiento y editor de ficheros.** La pestaña **Almacenamiento** solo funciona si el connector declara
-carpetas: `--allow-files=/var/www,/srv/app` (rutas absolutas, separadas por comas; `/` no se acepta). Eso habilita
+carpetas: `--allow-files=/var/www,/srv/app` (rutas absolutas, separadas por comas; `/` no se acepta) o todo el
+sistema con `--allow-files-all`. Eso habilita
 explorar, descargar y el editor rápido dentro de esas carpetas; subir ficheros y guardar cambios exige además
 `--allow-files-write`. `--allow-files` implica `--allow-actions` (el almacenamiento es una acción de
 administración) y los flags se guardan al **registrar**, así que para habilitarlo hay que reinstalar con un token
@@ -165,8 +166,13 @@ del servidor.
   siendo dueño del fichero, edítalo por SSH, no desde el panel.
 - Solo se escriben ficheros **regulares**: un FIFO o un dispositivo se rechaza.
 - Solo se navega dentro de las raíces declaradas; una raíz que resuelva a `/` se descarta aunque llegue como enlace.
-- Las **lecturas** (`audit`, `list`, `read`, `text`) no se auditan —solo las escrituras— para no gastar la cuota de
-  D1. Es una decisión explícita: si quieres rastro de las descargas, hay que auditar también esas operaciones.
+- **Descargar y abrir en el editor se audita** (`read`/`text`), no así la navegación (`audit`/`list`): con
+  `--allow-files-all` leer equivale a poder copiar el servidor, y sin rastro no habría forma de saber qué se sacó.
+  La navegación se queda sin auditar porque se pulsa al recorrer carpetas y gastaría la cuota de D1 sin aportar.
+- `--allow-files-all` y `--allow-files=<dirs>` son excluyentes. Se eligió un flag aparte en vez de aceptar
+  `--allow-files=/` para que un slash pegado por descuido no abra el servidor entero, y para que el comando lo diga.
+- Con `--allow-files-all` **escribir sigue limitado por el usuario del servicio**: leer todo funciona, pero sin root no
+  se escribe en `/etc`, `/usr` ni en una unidad de systemd, y el panel muestra el error real del sistema.
 - `--allow-files` activa `--allow-actions` (el almacenamiento es una acción): no es un permiso «solo ficheros».
 
 **Modelo de privilegios:** el connector corre como `agentscity`, sin shell ni sudo general, con
