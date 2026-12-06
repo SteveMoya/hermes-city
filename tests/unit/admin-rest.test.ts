@@ -606,10 +606,10 @@ describe("POST /api/buildings/:id/storage (canal síncrono, Fase 7)", () => {
     expect(r.storageCalls).toEqual([]);
   });
 
-  it("las consultas (audit/list/read/text) van al objeto y NO tocan D1 ni se auditan", async () => {
+  it("la navegación (audit/list) va al objeto y NO toca D1 ni se audita", async () => {
     const r = await rig();
     connect(r.h);
-    const requests: StorageRequest[] = [{ op: "audit" }, { op: "list", path: "/srv" }, { op: "read", path: "/srv/a.bin" }, { op: "text", path: "/srv/a.conf" }];
+    const requests: StorageRequest[] = [{ op: "audit" }, { op: "list", path: "/srv" }];
     for (const request of requests) {
       const counter = countD1(r.h);
       const res = await postStorage(r, request);
@@ -626,6 +626,22 @@ describe("POST /api/buildings/:id/storage (canal síncrono, Fase 7)", () => {
     expect(r.storageCalls.map((c) => c.request)).toEqual(requests);
     expect(rows(r.h, "SELECT id FROM server_actions")).toEqual([]);
     expect(rows(r.h, "SELECT id FROM audit_log WHERE kind = 'action.request'")).toEqual([]);
+  });
+
+  it("leer contenido (read/text) se AUDITA antes de despachar: qué se descargó queda registrado", async () => {
+    const r = await rig();
+    connect(r.h);
+    for (const request of [{ op: "read", path: "/srv/a.bin" }, { op: "text", path: "/srv/a.conf" }] as StorageRequest[]) {
+      const res = await postStorage(r, request);
+      expect(res.status, JSON.stringify(request)).toBe(200);
+      expect(r.storageCalls.at(-1)?.auditedBefore, JSON.stringify(request)).toBeGreaterThan(0);
+    }
+    const audit = (await (await r.h.request(`${ORIGIN}/api/audit?buildingId=${BUILDING}`, { headers: r.headers })).json()) as Array<{ kind: string; detail: string | null }>;
+    const details = audit.filter((e) => e.kind === "action.request").map((e) => e.detail ?? "");
+    expect(details.some((d) => d.includes("storage.read") && d.includes("/srv/a.bin"))).toBe(true);
+    expect(details.some((d) => d.includes("storage.text") && d.includes("/srv/a.conf"))).toBe(true);
+    // Ni acciones registradas ni contenido en el detalle.
+    expect(rows(r.h, "SELECT id FROM server_actions")).toEqual([]);
   });
 
   it("write se AUDITA antes de despachar y el detalle lleva la ruta, no el contenido", async () => {

@@ -6,10 +6,13 @@
 // --allow-files / --allow-files-write) vive en el connector: aquí solo se descarta lo que nunca es
 // una ruta válida.
 //
-// - `audit`, `list`, `read` y `text` son consultas de SOLO LECTURA: no tocan D1 ni se auditan (mismo
-//   criterio que `proc.list`, que existe para no gastar cuota del plan gratuito).
-// - `write` modifica el servidor: exige confirmar el nombre y se AUDITA ANTES de despacharse; si la
-//   auditoría falla, no se envía nada (500). Se usa el tipo de auditoría ya existente `action.request`
+// - `audit` y `list` son navegación: no tocan D1 ni se auditan (mismo criterio que `proc.list`, que
+//   existe para no gastar cuota del plan gratuito con algo que se pulsa al navegar).
+// - `read` y `text` TRANSPORTAN contenido (descarga y editor): se AUDITAN antes de despachar. Leer un
+//   fichero del servidor es exactamente el dato sensible de esta superficie, y con `--allow-files-all`
+//   equivale a poder copiar el servidor: sin rastro no habría forma de saber qué se sacó.
+// - `write` modifica el servidor: exige confirmar el nombre y también se AUDITA antes de despachar; si
+//   la auditoría falla, no se envía nada. Se usa el tipo de auditoría ya existente `action.request`
 //   (`audit_log.kind` es un CHECK cerrado y el detalle va cifrado): el prefijo `canal=storage` lo
 //   distingue en el registro. El contenido NUNCA se audita, solo la ruta y el tamaño.
 import { Hono, type Context } from "hono";
@@ -59,7 +62,7 @@ storageRoutes.post("/api/buildings/:id/storage", async (c) => {
   const request = parsed.value;
   const room = c.env.WORLD_ROOM.get(c.env.WORLD_ROOM.idFromName(c.env.WORLD_ID));
 
-  if (request.op === "write") {
+  if (request.op === "write" || request.op === "read" || request.op === "text") {
     // Mismo orden que /actions: connector en línea y con --allow-actions (409) → auditoría → despacho.
     const [capabilities, online] = await Promise.all([store.getCapabilities(buildingId), store.connectorOnline(buildingId)]);
     if (!online) return c.json({ error: "El connector de este servidor no está en línea." }, 409);
@@ -73,8 +76,12 @@ storageRoutes.post("/api/buildings/:id/storage", async (c) => {
       actor: c.get("actor") ?? "desconocido",
       kind: "action.request",
       mode: null,
-      // Ni una gota del contenido: ruta y tamaño, nada más.
-      detail: `canal=storage accion=storage.write ruta=${request.path} base64=${request.base64.length}${request.backup === true ? " copia=true" : ""}`,
+      // Ni una gota del contenido: en la escritura, la ruta y el tamaño en base64; en la lectura,
+      // solo la ruta (lo que se descarga se deduce de ahí, el contenido no se guarda).
+      detail:
+        request.op === "write"
+          ? `canal=storage accion=storage.write ruta=${request.path} base64=${request.base64.length}${request.backup === true ? " copia=true" : ""}`
+          : `canal=storage accion=storage.${request.op} ruta=${request.path}`,
     });
   }
 
