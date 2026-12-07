@@ -94,10 +94,16 @@ func (m *ActionManager) actAVScan(requested []string) (string, string) {
 	if errors.Is(res.Err, context.DeadlineExceeded) {
 		return "failed", "El escaneo superó el tiempo máximo"
 	}
-	if res.Err != nil || (res.Code != 0 && res.Code != 1) {
+	if res.Err != nil {
 		return "failed", helperFailure("clamscan falló", res)
 	}
 	infected, scanned, ok := parseClamscan(string(res.Stdout))
+	// Código 2 = «no pude leer algo». Si aun así hay resumen con ficheros escaneados, el escaneo sirvió:
+	// se informa con el aviso en vez de tirar el resultado (es lo que pasa al recorrer /home sin root).
+	partial := res.Code == 2 && ok && scanned > 0
+	if res.Code != 0 && res.Code != 1 && !partial {
+		return "failed", "clamscan falló: " + clamscanDiagnosis(res) + clamscanHint(clamscanDiagnosis(res))
+	}
 	if !ok {
 		return "failed", "clamscan no devolvió el resumen del escaneo"
 	}
@@ -119,5 +125,62 @@ func (m *ActionManager) actAVScan(requested []string) (string, string) {
 	m.lastScan = scan
 	m.mu.Unlock()
 	m.emitState("security", m.securityState(true))
+	if partial {
+		return "ok", fmt.Sprintf("Escaneo completado con avisos: %d archivos, %d infectados (%s)", scanned, total, truncateRunes(clamscanDiagnosis(res), 160))
+	}
 	return "ok", fmt.Sprintf("Escaneo completado: %d archivos, %d infectados", scanned, total)
+}
+
+// clamscanDiagnosis busca la PRIMERA línea que explica el fallo. La última de la salida es el «End Date»
+// del resumen, que no dice nada útil: eso es lo que se mostraba antes con el código 2.
+func clamscanDiagnosis(res cmdResult) string {
+	// Dos pasadas: primero las líneas que señalan la causa de fondo (base de firmas), porque un
+	// «Can't open file or directory» genérico va antes y no dice dónde está el problema.
+	for _, out := range [][]byte{res.Stderr, res.Stdout} {
+		for _, line := range strings.Split(string(out), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			lower := strings.ToLower(line)
+			for _, marker := range []string{"database", "failed to load", "freshclam", "/var/lib/clamav"} {
+				if strings.Contains(lower, marker) {
+					return truncateRunes(line, 300)
+				}
+			}
+		}
+	}
+	interesting := []string{"ERROR:", "Can't open", "Permission denied", "No such file", "WARNING:"}
+	for _, out := range [][]byte{res.Stderr, res.Stdout} {
+		for _, line := range strings.Split(string(out), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "-----------") {
+				continue
+			}
+			for _, marker := range interesting {
+				if strings.Contains(line, marker) {
+					return truncateRunes(line, 300)
+				}
+			}
+		}
+	}
+	for _, out := range [][]byte{res.Stderr, res.Stdout} {
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		if line := strings.TrimSpace(lines[len(lines)-1]); line != "" {
+			return truncateRunes(line, 300)
+		}
+	}
+	return "sin salida"
+}
+
+// clamscanHint añade el arreglo cuando el fallo apunta a la base de firmas (lo más habitual en una
+// instalación recién hecha: pacman/dnf instalan clamscan pero freshclam no ha corrido todavía).
+func clamscanHint(diagnosis string) string {
+	lower := strings.ToLower(diagnosis)
+	for _, marker := range []string{"database", "failed to load", "freshclam", "/var/lib/clamav"} {
+		if strings.Contains(lower, marker) {
+			return ". La base de firmas no es legible por el usuario del servicio: ejecuta `sudo freshclam` y reintenta"
+		}
+	}
+	return ""
 }

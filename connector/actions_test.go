@@ -858,3 +858,49 @@ func TestDetectPackageManagerOrder(t *testing.T) {
 		t.Fatalf("%v", pm)
 	}
 }
+
+func TestAVScanPartialWhenClamscanCannotReadSomething(t *testing.T) {
+	m := newTestManager(t, true)
+	// Código 2 real de clamscan al recorrer /home sin root: avisos de permiso, pero sí escaneó.
+	runner := &fakeRunner{reply: func(string, []string) cmdResult {
+		return cmdResult{Code: 2, Stdout: []byte("WARNING: Permission denied: /home/otro/.ssh\n/var/tmp/eicar: Win.Test.EICAR_HDB-1 FOUND\n----------- SCAN SUMMARY -----------\nScanned files: 42\nInfected files: 1\nEnd Date: 2026-12-06 20:40:33\n")}
+	}}
+	m.run = runner.run
+	withBinaries(m, "clamscan")
+	m.roots = []string{t.TempDir()}
+	col := newMsgCollector()
+	m.attach(col.send)
+	m.handle(action("s-4", "av.scan", ""))
+	res := col.waitFor(t, isResult("s-4"))
+	summary := res["summary"].(string)
+	if res["status"] != "ok" || !strings.Contains(summary, "42") || !strings.Contains(summary, "avisos") {
+		t.Fatalf("%+v", res)
+	}
+	// El aviso dice la causa, no el «End Date» del resumen.
+	if !strings.Contains(summary, "Permission denied") || strings.Contains(summary, "End Date") {
+		t.Fatalf("el aviso no explica nada: %s", summary)
+	}
+	m.wait()
+}
+
+func TestAVScanExplainsMissingSignatureDatabase(t *testing.T) {
+	m := newTestManager(t, true)
+	runner := &fakeRunner{reply: func(string, []string) cmdResult {
+		return cmdResult{Code: 2, Stderr: []byte("ERROR: Can't open file or directory\nERROR: Failed to load database: /var/lib/clamav/main.cvd: Permission denied\n")}
+	}}
+	m.run = runner.run
+	withBinaries(m, "clamscan")
+	m.roots = []string{t.TempDir()}
+	col := newMsgCollector()
+	m.attach(col.send)
+	m.handle(action("s-5", "av.scan", ""))
+	res := col.waitFor(t, isResult("s-5"))
+	summary := res["summary"].(string)
+	if res["status"] != "failed" {
+		t.Fatalf("%+v", res)
+	}
+	if !strings.Contains(summary, "Failed to load database") || !strings.Contains(summary, "freshclam") {
+		t.Fatalf("sin causa ni arreglo: %s", summary)
+	}
+	m.wait()
+}
