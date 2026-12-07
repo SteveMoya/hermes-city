@@ -226,6 +226,13 @@ else
       gpasswd -d "$SERVICE_USER" docker >/dev/null 2>&1 || true
     fi
   fi
+  # Grupo clamav: permite al servicio LEER la base de firmas (freshclam la escribe como root). Sin esta
+  # pertenencia, `clamscan` sale con código 2 «Failed to load database» y el panel no puede escanear nada.
+  # Es lectura de firmas, no privilegio de root: solo se añade si el grupo existe.
+  if command -v getent >/dev/null 2>&1 && getent group clamav >/dev/null 2>&1; then
+    usermod -aG clamav "$SERVICE_USER" || true
+    log "usuario $SERVICE_USER añadido al grupo clamav (lectura de la base de firmas)"
+  fi
 fi
 
 # --- Instalación de ficheros -----------------------------------------------------------------------

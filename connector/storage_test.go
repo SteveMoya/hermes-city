@@ -670,3 +670,21 @@ func TestResolveFileAccessAllFromConfig(t *testing.T) {
 		t.Fatalf("la configuración guardada debe abrir /: %+v", files)
 	}
 }
+
+func TestStorageDoesNotWaitForRunningAction(t *testing.T) {
+	// Un escaneo de 29 minutos ocupa el hueco de acciones: navegar por las carpetas no puede quedarse
+	// detrás de él (era el 504 del panel al entrar en un subdirectorio mientras se escaneaba).
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("hola"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := newStorageManager(t, []string{root}, false)
+	if !m.acquire() {
+		t.Fatal("el hueco debía estar libre")
+	}
+	defer m.release() // el escaneo sigue «en curso» durante toda la prueba
+	res := storageCall(t, m, "st-busy", "list", `{"path":"`+root+`"}`)
+	if res["status"] != "ok" {
+		t.Fatalf("la navegación esperó al escaneo: %+v", res)
+	}
+}

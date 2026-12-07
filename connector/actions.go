@@ -194,8 +194,10 @@ type ActionManager struct {
 	rootCtx context.Context
 	wg      sync.WaitGroup
 
-	mu           sync.Mutex
-	busy         bool
+	mu   sync.Mutex
+	busy bool
+	// writeMu serializa las escrituras del almacenamiento, que ya no ocupan el hueco de acciones.
+	writeMu      sync.Mutex
 	send         func(any) error
 	settings     autoSettings
 	lastAutoDate string
@@ -555,12 +557,34 @@ func (m *ActionManager) handle(msg inboundMessage) {
 		m.emitResult(msg.ActionID, "rejected", reason)
 		return
 	}
+	if strings.HasPrefix(req.Action, "storage.") {
+		m.log.Info("almacenamiento", "id", msg.ActionID, "op", req.Action)
+		m.startStorage(msg.ActionID, req)
+		return
+	}
 	if !m.acquire() {
 		m.emitResult(msg.ActionID, "rejected", "Hay otra acción en curso")
 		return
 	}
 	m.log.Info("acción", "id", msg.ActionID, "action", req.Action)
 	m.start(msg.ActionID, req, false)
+}
+
+// startStorage ejecuta una operación de almacenamiento SIN ocupar el hueco de acciones: navegar por las
+// carpetas o abrir un fichero no puede esperar a que termine un escaneo de 29 minutos. Antes compartían
+// hueco y el panel devolvía «Hay otra acción en curso» o, si el escaneo era largo, un 504 del Durable
+// Object al no recibir respuesta a tiempo. Las escrituras se serializan entre sí para no pisarse.
+func (m *ActionManager) startStorage(actionID string, req actionRequest) {
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		if req.Storage != nil && req.Storage.Op == "write" {
+			m.writeMu.Lock()
+			defer m.writeMu.Unlock()
+		}
+		status, summary, data, _ := m.execute(req)
+		m.emitResultData(actionID, status, summary, data)
+	}()
 }
 
 // start lanza la acción ya validada. El llamador ha tomado la ocupación (acquire).

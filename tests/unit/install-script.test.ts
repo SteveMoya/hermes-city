@@ -66,7 +66,10 @@ echo "$url" >> "$STUB_LOG"
 [ -n "\${FAKE_CURL_FAIL:-}" ] && exit 22
 cp "$FIXTURES/$(basename "$url")" "$out"`);
   // getent group docker: existe solo si FAKE_DOCKER_GROUP está definida (Docker instalado en el servidor).
-  stub("getent", `[ "$1" = group ] && [ "$2" = docker ] && [ -n "\${FAKE_DOCKER_GROUP:-}" ]`);
+  stub(
+    "getent",
+    `[ "$1" = group ] && { { [ "$2" = docker ] && [ -n "\${FAKE_DOCKER_GROUP:-}" ]; } || { [ "$2" = clamav ] && [ -n "\${FAKE_CLAMAV_GROUP:-}" ]; }; }`,
+  );
   for (const name of ["usermod", "gpasswd"]) stub(name, `echo "${name} $*" >> "$STUB_LOG"\nexit 0`);
   for (const name of ["useradd", "userdel", "groupdel", "chown", "visudo", "apt-get", "dnf", "pacman"]) {
     stub(name, `echo "${name} $*" >> "$STUB_LOG"\n[ "${name}" = visudo ] && [ -n "\${FAKE_VISUDO_FAIL:-}" ] && exit 1\nexit 0`);
@@ -444,6 +447,21 @@ describe("grupo docker del usuario de servicio", () => {
     expect(r.calls).toContain("usermod -aG docker agentscity");
     expect(r.out).toMatch(/docker/i);
     expect(r.out).toContain("--no-docker-group");
+  });
+
+  // Sin pertenencia al grupo clamav, `clamscan` no puede leer la base de firmas y el escaneo del panel
+  // muere con código 2 «Failed to load database».
+  it("con ClamAV instalado añade al usuario del servicio al grupo clamav", () => {
+    const r = run([...base, "--allow-actions"], { FAKE_CLAMAV_GROUP: "1" });
+    expect(r.status, r.out).toBe(0);
+    expect(r.calls).toContain("usermod -aG clamav agentscity");
+    expect(r.out).toMatch(/grupo clamav/);
+  });
+
+  it("sin grupo clamav no lo menciona", () => {
+    const r = run([...base, "--allow-actions"]);
+    expect(r.status, r.out).toBe(0);
+    expect(r.calls).not.toContain("usermod -aG clamav agentscity");
   });
 
   it("sin grupo docker (Docker no instalado) no toca grupos", () => {
