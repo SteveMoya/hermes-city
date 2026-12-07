@@ -91,9 +91,17 @@ export default function StorageTab({
 
   const measureAction = useAction();
   const browseAction = useAction();
+  const removeAction = useAction();
+  // Selección múltiple del explorador (como una bandeja de archivos): rutas absolutas ya listadas.
+  const [selected, setSelected] = useState<string[]>([]);
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const openAction = useAction();
   const downloadAction = useAction();
   const uploadAction = useAction();
+
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
+  const toggleSelected = (path: string) =>
+    setSelected((prev) => (prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path]));
 
   const gated = availability.enabled && !busy;
   const gatedReason = availability.reason ?? (busy ? "Hay otra acción en curso en este servidor." : null);
@@ -221,7 +229,21 @@ export default function StorageTab({
     const list = listing?.entries ?? [];
     return [...list].sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name, "es") : a.dir ? -1 : 1));
   }, [listing]);
+  const selectedEntry = entries.find((entry) => entry.path === selected[0]);
   const draftBytes = editor ? new TextEncoder().encode(editor.draft).length : 0;
+
+  /** Borrado definitivo (ficheros y carpetas con su contenido): confirma el nombre y recarga la carpeta. */
+  const removeSelected = (typed: string): Promise<void> =>
+    removeAction.run(async () => {
+      const result = await requestStorage(buildingId, { op: "remove", paths: selected, confirm: typed });
+      setConfirmRemove(false);
+      setSelected([]);
+      setEditor((current) => (current && selected.includes(current.file.path) ? null : current));
+      setNotice(
+        `${result.removed.length} elemento${result.removed.length === 1 ? "" : "s"} eliminado${result.removed.length === 1 ? "" : "s"}: ${result.removed.join(", ")}`,
+      );
+      if (listing) setListing(await requestStorage(buildingId, { op: "list", path: listing.path }));
+    }).then(() => undefined);
   const upReason = listing === null ? "Abre una carpeta para poder subir de nivel." : listing.parent === null ? "Ya estás en la raíz declarada." : null;
   const uploadBlocked = !gated || listing === null || blockedByFiles;
 
@@ -372,57 +394,111 @@ export default function StorageTab({
                 La carpeta está vacía.
               </p>
             ) : (
-              <div className={`${tableWrap} max-h-[42dvh] overflow-y-auto`}>
-                <table className="w-full min-w-[520px] text-left text-[11px]">
-                  <caption className="sr-only">Contenido de {listing.path}</caption>
-                  <thead className="sticky top-0 bg-panel text-ink-dim">
-                    <tr>
-                      <th scope="col" className="px-2 py-1 font-normal">Nombre</th>
-                      <th scope="col" className="px-2 py-1 text-right font-normal">Tamaño</th>
-                      <th scope="col" className="px-2 py-1 font-normal">Modificado</th>
-                      <th scope="col" className="px-2 py-1 font-normal">Acciones</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {entries.map((entry) => (
-                      <tr key={entry.path} className="border-t border-line" data-testid="storage-entry" data-dir={entry.dir ? "true" : "false"}>
-                        <td className="max-w-56 px-2 py-1">
-                          {entry.dir ? (
-                            <button
-                              type="button"
-                              data-testid={`btn-storage-open-${entry.name}`}
-                              onClick={() => navigate(entry.path)}
-                              className="inline-flex max-w-full items-center gap-1.5 text-ink hover:text-accent hover:underline"
+              <>
+                <div className="mb-2 flex flex-wrap items-center gap-2 border border-line bg-night px-2 py-1.5" data-testid="storage-actions">
+                  <label className="flex items-center gap-1.5 text-[11px] text-ink">
+                    <input
+                      type="checkbox"
+                      data-testid="storage-select-all"
+                      checked={entries.length > 0 && entries.every((entry) => selectedSet.has(entry.path))}
+                      onChange={() =>
+                        setSelected(entries.every((entry) => selectedSet.has(entry.path)) ? [] : entries.map((entry) => entry.path))
+                      }
+                      disabled={entries.length === 0}
+                    />
+                    Seleccionar todo
+                  </label>
+                  <span className="text-[11px] text-ink-dim" data-testid="storage-selected-count">
+                    {selected.length === 0 ? "Nada seleccionado" : `${selected.length} seleccionado${selected.length === 1 ? "" : "s"}`}
+                  </span>
+                  <span className="ml-auto flex gap-1">
+                    <ActionButton
+                      compact
+                      testId="btn-storage-download-selected"
+                      enabled={gated && !blockedByFiles && selected.length === 1 && selectedEntry?.dir === false && !downloadAction.pending}
+                      reason={gatedReason ?? (selected.length === 1 ? "Selecciona un fichero (no una carpeta) para descargarlo" : "Selecciona un fichero")}
+                      onClick={() => {
+                        if (selectedEntry) download(selectedEntry);
+                      }}
+                    >
+                      Descargar
+                    </ActionButton>
+                    <ActionButton
+                      compact
+                      testId="btn-storage-remove"
+                      enabled={gated && !blockedByFiles && selected.length > 0 && !removeAction.pending}
+                      reason={gatedReason ?? "Selecciona algo para eliminar"}
+                      onClick={() => setConfirmRemove(true)}
+                    >
+                      Eliminar
+                    </ActionButton>
+                  </span>
+                </div>
+                <div className="grid max-h-[46dvh] grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3 lg:grid-cols-4" data-testid="storage-grid">
+                  {entries.map((entry) => {
+                    const isSelected = selectedSet.has(entry.path);
+                    return (
+                      <div
+                        key={entry.path}
+                        data-testid="storage-entry"
+                        data-dir={entry.dir ? "true" : "false"}
+                        data-selected={isSelected ? "true" : "false"}
+                        className={`min-w-0 border p-2 ${isSelected ? "border-accent bg-accent/10" : "border-line bg-night"}`}
+                      >
+                        <div className="flex items-start gap-2">
+                          <input
+                            type="checkbox"
+                            data-testid={`storage-select-${entry.name}`}
+                            checked={isSelected}
+                            onChange={() => toggleSelected(entry.path)}
+                            aria-label={`Seleccionar ${entry.name}`}
+                            className="mt-1"
+                          />
+                          <button
+                            type="button"
+                            data-testid={entry.dir ? `btn-storage-open-${entry.name}` : `btn-storage-open-file-${entry.name}`}
+                            onClick={() => (entry.dir ? navigate(entry.path) : openEditor(entry))}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <span className="flex items-center gap-1.5 text-ink">
+                              {entry.dir ? <FolderIcon /> : <FileIcon />}
+                              <span className="truncate text-[11px]" title={entry.name}>
+                                {entry.name}
+                              </span>
+                            </span>
+                            <span className="mt-0.5 block truncate text-[10px] text-ink-dim">
+                              {entry.dir ? "Carpeta" : formatBytes(entry.sizeBytes ?? 0)}
+                              {entry.modifiedAt ? ` · ${exactTime(entry.modifiedAt)}` : ""}
+                            </span>
+                          </button>
+                        </div>
+                        {!entry.dir && (
+                          <div className="mt-1.5 flex gap-1">
+                            <ActionButton
+                              compact
+                              testId={`btn-storage-download-${entry.name}`}
+                              enabled={gated && !blockedByFiles && !downloadAction.pending}
+                              reason={gatedReason}
+                              onClick={() => download(entry)}
                             >
-                              <FolderIcon />
-                              <span className="truncate">{entry.name}</span>
-                            </button>
-                          ) : (
-                            <span className="inline-flex max-w-full items-center gap-1.5 text-ink">
-                              <FileIcon />
-                              <span className="truncate" title={entry.name}>{entry.name}</span>
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-2 py-1 text-right tabular-nums text-ink-dim">{entry.sizeBytes === null ? "—" : formatBytes(entry.sizeBytes)}</td>
-                        <td className="whitespace-nowrap px-2 py-1 text-ink-dim">{entry.modifiedAt ? <time dateTime={entry.modifiedAt} title={exactTime(entry.modifiedAt)}>{exactTime(entry.modifiedAt)}</time> : "—"}</td>
-                        <td className="whitespace-nowrap px-2 py-1">
-                          {!entry.dir && (
-                            <span className="inline-flex gap-1">
-                              <ActionButton compact testId={`btn-storage-download-${entry.name}`} enabled={gated && !blockedByFiles && !downloadAction.pending} reason={gatedReason} onClick={() => download(entry)}>
-                                Descargar
-                              </ActionButton>
-                              <ActionButton compact testId={`btn-storage-edit-${entry.name}`} enabled={gated && !blockedByFiles && !openAction.pending} reason={gatedReason} onClick={() => openEditor(entry)}>
-                                Abrir en el editor
-                              </ActionButton>
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                              Descargar
+                            </ActionButton>
+                            <ActionButton
+                              compact
+                              testId={`btn-storage-edit-${entry.name}`}
+                              enabled={gated && !blockedByFiles && !openAction.pending}
+                              reason={gatedReason}
+                              onClick={() => openEditor(entry)}
+                            >
+                              Editar
+                            </ActionButton>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
             )}
 
             <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -461,6 +537,27 @@ export default function StorageTab({
               </p>
             )}
           </div>
+        )}
+        {confirmRemove && (
+          <TypedConfirm
+            title="Eliminar definitivamente"
+            serverName={serverName}
+            confirmLabel="Eliminar"
+            onCancel={() => setConfirmRemove(false)}
+            onConfirm={removeSelected}
+          >
+            <p className="text-xs leading-relaxed text-ink">
+              Se van a eliminar <strong>{selected.length}</strong> elemento{selected.length === 1 ? "" : "s"} en{" "}
+              <strong>{serverName}</strong>. Una carpeta se borra con TODO su contenido y no hay papelera: esto no se puede deshacer.
+            </p>
+            <ul className="max-h-32 overflow-y-auto border border-line bg-night p-2 font-mono text-[11px] text-ink-dim" data-testid="storage-remove-list">
+              {selected.map((path) => (
+                <li key={path} className="break-all">
+                  {path}
+                </li>
+              ))}
+            </ul>
+          </TypedConfirm>
         )}
       </section>
 

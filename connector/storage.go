@@ -37,6 +37,7 @@ const (
 	storageAuditTimeout  = 120 * time.Second
 	storageDuLineLimit   = 4000 // líneas de du que se llegan a mirar
 	storageWalkLimit     = 200_000
+	storageMaxRemove     = 20 // rutas por operación de borrado
 )
 
 // Formas de src/lib/admin-protocol.ts.
@@ -94,6 +95,11 @@ type StorageText struct {
 	Binary bool `json:"binary"`
 }
 
+type StorageRemoved struct {
+	Removed   []string `json:"removed"`
+	RemovedAt string   `json:"removedAt"`
+}
+
 type StorageWritten struct {
 	Path         string  `json:"path"`
 	BytesWritten int     `json:"bytesWritten"`
@@ -109,6 +115,7 @@ type StorageResponse struct {
 	File    *StorageDownload `json:"file,omitempty"`
 	Text    *StorageText     `json:"text,omitempty"`
 	Written *StorageWritten  `json:"written,omitempty"`
+	Removed *StorageRemoved  `json:"removed,omitempty"`
 }
 
 // storageRequest es una petición ya validada contra las raíces declaradas.
@@ -117,16 +124,18 @@ type storageRequest struct {
 	Path   string
 	Base64 string
 	Backup bool
+	Paths  []string // solo en `remove`
 }
 
 // --- validación ---
 
 // rawStorageArgs es lo que llega en `args`; los punteros distinguen «ausente» de «vacío».
 type rawStorageArgs struct {
-	Op     *string `json:"op"`
-	Path   *string `json:"path"`
-	Base64 *string `json:"base64"`
-	Backup *bool   `json:"backup"`
+	Op     *string   `json:"op"`
+	Path   *string   `json:"path"`
+	Base64 *string   `json:"base64"`
+	Backup *bool     `json:"backup"`
+	Paths  *[]string `json:"paths"`
 }
 
 // validateStorage comprueba una acción `storage.*` y sus argumentos (el Worker no es de fiar).
@@ -178,6 +187,34 @@ func (m *ActionManager) validateStorage(action string, raw json.RawMessage) (act
 		req.Storage.Path = clean
 		req.Storage.Base64 = *args.Base64
 		req.Storage.Backup = args.Backup != nil && *args.Backup
+	case "remove":
+		if args.Paths == nil || args.Path != nil || args.Base64 != nil {
+			return actionRequest{}, "Argumentos no válidos: se requiere paths"
+		}
+		if !m.fsWrite {
+			return actionRequest{}, "El borrado no está habilitado en este servidor (falta --allow-files-write)"
+		}
+		if len(*args.Paths) == 0 || len(*args.Paths) > storageMaxRemove {
+			return actionRequest{}, fmt.Sprintf("Se pueden borrar entre 1 y %d rutas por operación", storageMaxRemove)
+		}
+		clean := make([]string, 0, len(*args.Paths))
+		for _, raw := range *args.Paths {
+			c, reason := cleanPath(m.fsRoots, raw)
+			if reason != "" {
+				return actionRequest{}, reason
+			}
+			// La raíz declarada no se borra: dejaría el almacenamiento apuntando a la nada.
+			if c == "/" {
+				return actionRequest{}, "No se puede borrar la raíz del sistema"
+			}
+			for _, root := range m.fsRoots {
+				if c == root {
+					return actionRequest{}, "No se puede borrar la raíz declarada del almacenamiento"
+				}
+			}
+			clean = append(clean, c)
+		}
+		req.Storage.Paths = clean
 	default:
 		return actionRequest{}, "Acción no permitida"
 	}
@@ -199,6 +236,8 @@ func (m *ActionManager) executeStorage(req storageRequest) (string, string, *Sto
 		return m.storageText(req.Path)
 	case "write":
 		return m.storageWrite(req)
+	case "remove":
+		return m.storageRemove(req)
 	}
 	return "rejected", "Operación de almacenamiento no permitida", nil
 }
@@ -583,3 +622,51 @@ func (m *ActionManager) isFileRoot(path string) bool {
 }
 
 func ptr(s string) *string { return &s }
+
+// storageRemove borra ficheros y carpetas (una carpeta se lleva su contenido: es lo que pide el panel).
+// Primero se comprueba TODO y solo después se borra: un path inválido no debe dejar media lista borrada
+// sin devolver nada. `Lstat` no sigue enlaces, así que borrar un enlace borra el enlace, nunca su destino.
+func (m *ActionManager) storageRemove(req storageRequest) (string, string, *StorageResponse) {
+	if !m.fsWrite {
+		return "rejected", "El borrado no está habilitado en este servidor (falta --allow-files-write)", nil
+	}
+	if len(req.Paths) == 0 {
+		return "rejected", "No hay rutas que borrar", nil
+	}
+	type target struct {
+		path string
+		dir  bool
+	}
+	targets := make([]target, 0, len(req.Paths))
+	for _, p := range req.Paths {
+		info, err := os.Lstat(p)
+		if err != nil {
+			// Ni se empieza: nada borrado y el motivo real (permiso, no existe…).
+			return "failed", "No se pudo leer " + truncateRunes(p, 300) + ": " + err.Error(), nil
+		}
+		targets = append(targets, target{path: p, dir: info.IsDir()})
+	}
+	removed := make([]string, 0, len(targets))
+	for _, t := range targets {
+		var err error
+		if t.dir {
+			err = os.RemoveAll(t.path)
+		} else {
+			err = os.Remove(t.path)
+		}
+		if err != nil {
+			// Se dice cuántos se borraron: el resultado parcial es un hecho, no se disimula.
+			return "failed", fmt.Sprintf("Se borraron %d de %d elementos; falló %s: %v", len(removed), len(targets), truncateRunes(t.path, 300), err), nil
+		}
+		removed = append(removed, t.path)
+	}
+	status := "ok"
+	summary := fmt.Sprintf("Borrados %d elementos", len(removed))
+	if len(removed) == 1 {
+		summary = "Borrado 1 elemento"
+	}
+	if len(targets) == 1 && targets[0].dir {
+		summary += " (carpeta con su contenido)"
+	}
+	return status, summary, &StorageResponse{Op: "remove", Removed: &StorageRemoved{Removed: removed, RemovedAt: m.measuredAt()}}
+}

@@ -18,7 +18,7 @@ export const CONFIRMED_ACTIONS: readonly ServerAction[] = ["updates.apply", "reb
  * registran en D1 ni se auditan (salvo `storage.write`, que el Worker audita antes de despachar);
  * su resultado vuelve en el mismo mensaje `action.result` con `data`.
  */
-export const STORAGE_ACTIONS = ["storage.audit", "storage.list", "storage.read", "storage.text", "storage.write"] as const;
+export const STORAGE_ACTIONS = ["storage.audit", "storage.list", "storage.read", "storage.text", "storage.write", "storage.remove"] as const;
 export type StorageAction = (typeof STORAGE_ACTIONS)[number];
 
 /** Lo que el Worker puede mandar al connector: acciones de la lista cerrada o del canal de almacenamiento. */
@@ -130,7 +130,7 @@ export const STORAGE_MAX_READ_BYTES = 4 * 1024 * 1024;
 /** Límite del editor rápido: por encima de esto no es un fichero de configuración. */
 export const STORAGE_MAX_TEXT_BYTES = 256 * 1024;
 
-export const STORAGE_OPS = ["audit", "list", "read", "text", "write"] as const;
+export const STORAGE_OPS = ["audit", "list", "read", "text", "write", "remove"] as const;
 export type StorageOp = (typeof STORAGE_OPS)[number];
 
 export interface StorageUsage {
@@ -193,6 +193,12 @@ export interface StorageText {
   binary: boolean;
 }
 
+export interface StorageRemoved {
+  /** Rutas borradas (las mismas que se pidieron, ya limpias y dentro de las raíces). */
+  removed: string[];
+  removedAt: string;
+}
+
 export interface StorageWritten {
   path: string;
   bytesWritten: number;
@@ -206,14 +212,17 @@ export type StorageRequest =
   | { op: "list"; path: string }
   | { op: "read"; path: string }
   | { op: "text"; path: string }
-  | { op: "write"; path: string; base64: string; backup?: boolean; confirm?: string };
+  | { op: "write"; path: string; base64: string; backup?: boolean; confirm?: string }
+  /** Borrado definitivo: ficheros y carpetas (una carpeta se lleva su contenido). */
+  | { op: "remove"; paths: string[]; confirm?: string };
 
 export type StorageResponse =
   | { op: "audit"; audit: StorageAudit }
   | { op: "list"; listing: StorageListing }
   | { op: "read"; file: StorageDownload }
   | { op: "text"; text: StorageText }
-  | { op: "write"; written: StorageWritten };
+  | { op: "write"; written: StorageWritten }
+  | { op: "remove"; removed: StorageRemoved };
 
 export interface ServerSettings {
   /** Actualiza solo, con el connector, a la hora indicada. Desactivado por defecto. */

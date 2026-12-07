@@ -590,6 +590,7 @@ export const MAX_STORAGE_PATH_LENGTH = 4096;
  * Tope del `base64` de `storage.write`: 4 MiB de contenido son ~5,6 MB en base64 (los mismos 4 MiB
  * de STORAGE_MAX_READ_BYTES; subir y descargar comparten límite).
  */
+export const MAX_STORAGE_REMOVE_PATHS = 20;
 export const MAX_STORAGE_BASE64_LENGTH = Math.ceil(STORAGE_MAX_READ_BYTES / 3) * 4;
 const STORAGE_BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
@@ -629,6 +630,24 @@ export function parseStorageRequest(body: unknown, buildingName: string): Storag
     return { ok: true, value: { op: "audit" } };
   }
 
+  if (op === "remove") {
+    const unknown = extra(["op", "paths", "confirm"]);
+    if (unknown !== null) return denyStorage(422, `storage.remove no admite el campo ${unknown}`);
+    const paths = body["paths"];
+    if (!Array.isArray(paths) || paths.length === 0 || paths.length > MAX_STORAGE_REMOVE_PATHS) {
+      return denyStorage(422, `paths debe ser una lista de 1 a ${MAX_STORAGE_REMOVE_PATHS} rutas`);
+    }
+    for (const candidate of paths) {
+      if (!isValidStoragePath(candidate)) return denyStorage(422, "paths solo admite rutas absolutas, sin «..» ni caracteres de control");
+    }
+    // Borrar es definitivo: se confirma escribiendo el nombre del servidor, igual que la escritura.
+    const removeConfirm = body["confirm"];
+    if (typeof removeConfirm !== "string" || removeConfirm !== buildingName) {
+      return denyStorage(422, "Escribe el nombre del servidor para confirmar el borrado");
+    }
+    return { ok: true, value: { op: "remove", paths: paths as string[] } };
+  }
+
   // El resto de operaciones llevan la ruta tal cual; solo `write` lleva contenido y confirmación.
   const path = body["path"];
   if (!isValidStoragePath(path)) return denyStorage(422, "path debe ser una ruta absoluta, sin «..» ni caracteres de control");
@@ -648,8 +667,9 @@ export function parseStorageRequest(body: unknown, buildingName: string): Storag
     return { ok: true, value: backup === undefined ? { op: "write", path, base64 } : { op: "write", path, base64, backup } };
   }
 
+
   const unknown = extra(["op", "path"]);
   if (unknown !== null) return denyStorage(422, `storage.${op} no admite el campo ${unknown}`);
   // Quedan solo las consultas con ruta (la lista cerrada ya se comprobó arriba).
-  return { ok: true, value: { op: op as Exclude<StorageRequest["op"], "audit" | "write">, path } };
+  return { ok: true, value: { op: op as Exclude<StorageRequest["op"], "audit" | "write" | "remove">, path } };
 }

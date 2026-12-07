@@ -177,3 +177,68 @@ test("sin --allow-files: muestra el mensaje del backend y el comando que lo habi
   await expect(page.getByTestId("btn-storage-up")).toHaveAttribute("aria-disabled", "true");
   expect(errors).toEqual([]);
 });
+
+test("rejilla tipo Drive: selección múltiple y borrado definitivo confirmando el nombre", async ({ page }) => {
+  const errors = trackErrors(page);
+  const mock = await openStorage(page);
+  await page.getByTestId("btn-storage-audit").click();
+
+  // Tarjetas, no tabla: nombre, tipo/tamaño, fecha y casilla.
+  await expect(page.getByTestId("storage-grid")).toBeVisible();
+  await expect(page.getByTestId("storage-entry")).toHaveCount(4);
+  await expect(page.getByTestId("storage-selected-count")).toHaveText("Nada seleccionado");
+  await expect(page.getByTestId("btn-storage-remove")).toHaveAttribute("aria-disabled", "true");
+
+  // La casilla selecciona SIN navegar: la ruta sigue siendo la misma.
+  await page.getByTestId("storage-select-config.yml").check();
+  await page.getByTestId("storage-select-app.log").check();
+  await expect(page.getByTestId("storage-selected-count")).toHaveText("2 seleccionados");
+  await expect(page.getByTestId("storage-path")).toHaveText("/var/www");
+  await expect(page.getByTestId("storage-entry").filter({ hasText: "config.yml" })).toHaveAttribute("data-selected", "true");
+
+  // «Seleccionar todo» y volver a vaciar.
+  await page.getByTestId("storage-select-all").check();
+  await expect(page.getByTestId("storage-selected-count")).toHaveText("4 seleccionados");
+  await page.getByTestId("storage-select-all").uncheck();
+  await expect(page.getByTestId("storage-selected-count")).toHaveText("Nada seleccionado");
+  await page.getByTestId("storage-select-config.yml").check();
+  await page.getByTestId("storage-select-app.log").check();
+
+  // Borrar: diálogo con lo que se va a eliminar y aviso de que una carpeta se lleva su contenido.
+  await page.getByTestId("btn-storage-remove").click();
+  const dialog = page.getByTestId("typed-confirm");
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("TODO su contenido");
+  await expect(page.getByTestId("storage-remove-list")).toContainText("/var/www/config.yml");
+  await expect(page.getByTestId("storage-remove-list")).toContainText("/var/www/app.log");
+  // Sin el nombre exacto del servidor no se confirma.
+  await expect(page.getByTestId("typed-confirm-confirm")).toBeDisabled();
+  await page.getByTestId("typed-confirm-input").fill("server-1");
+  await page.getByTestId("typed-confirm-confirm").click();
+
+  // Los dos ficheros desaparecen de la rejilla y el connector recibió las rutas.
+  await expect(page.getByTestId("storage-entry")).toHaveCount(2);
+  await expect(page.getByTestId("btn-storage-open-file-config.yml")).toHaveCount(0);
+  await expect(page.getByTestId("btn-storage-open-file-app.log")).toHaveCount(0);
+  expect(mock.storage.removes).toEqual(["/var/www/config.yml", "/var/www/app.log"]);
+  expect(storageRequests(mock)).toContainEqual({ op: "remove", paths: ["/var/www/config.yml", "/var/www/app.log"], confirm: "server-1" });
+  await expect(page.getByTestId("storage-notice")).toContainText("2 elementos eliminados");
+  expect(errors).toEqual([]);
+});
+
+test("rejilla: una carpeta se borra con su contenido", async ({ page }) => {
+  const errors = trackErrors(page);
+  const mock = await openStorage(page);
+  await page.getByTestId("btn-storage-audit").click();
+
+  await page.getByTestId("storage-select-logs").check();
+  await page.getByTestId("btn-storage-remove").click();
+  await page.getByTestId("typed-confirm-input").fill("server-1");
+  await page.getByTestId("typed-confirm-confirm").click();
+
+  await expect(page.getByTestId("storage-entry")).toHaveCount(3);
+  expect(mock.storage.removes).toEqual(["/var/www/logs"]);
+  // Entrar en la carpeta borrada ya no es posible desde la rejilla.
+  await expect(page.getByTestId("btn-storage-open-logs")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

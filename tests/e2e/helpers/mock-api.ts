@@ -57,6 +57,8 @@ export interface MockStorage {
   files: Map<string, { text: string; binary?: boolean }>;
   /** Escrituras aceptadas (`confirm` incluido), en orden. */
   writes: Array<{ path: string; confirm: string | null; bytes: number }>;
+  /** Rutas borradas por `storage.remove` (para comprobar la petición). */
+  removes: string[];
   /** Simula el connector arrancado sin `--allow-files`: todo responde 409. */
   filesDisabled: boolean;
 }
@@ -191,7 +193,7 @@ export function defaultStorage(): MockStorage {
     ["/var/www/logs/error.log", { text: "" }],
     ["/var/www/static/logo.png", { text: "", binary: true }],
   ]);
-  return { audit, listings, files, writes: [], filesDisabled: false };
+  return { audit, listings, files, writes: [], removes: [], filesDisabled: false };
 }
 
 /** Copia el tamaño nuevo a la entrada visible en los listados (como el connector tras escribir). */
@@ -516,6 +518,21 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
             op: "text",
             text: { path: input.path, text: file.binary ? "" : file.text, sizeBytes: file.text.length, modifiedAt: entry?.modifiedAt ?? null, binary: file.binary === true },
           });
+        }
+        case "remove": {
+          if (typeof confirm !== "string" || confirm !== building.name) return json(route, 422, { error: "Escribe el nombre exacto del servidor para confirmar el borrado" });
+          const paths = Array.isArray((input as { paths?: unknown }).paths) ? ((input as { paths: string[] }).paths) : [];
+          // Como el connector real: se quitan las entradas borradas y, si era una carpeta, lo que cuelga de ella.
+          for (const [listedPath, listing] of [...store.listings]) {
+            if (paths.some((removed) => listedPath === removed || listedPath.startsWith(`${removed}/`))) {
+              store.listings.delete(listedPath);
+              continue;
+            }
+            listing.entries = listing.entries.filter((entry) => !paths.includes(entry.path));
+          }
+          for (const one of paths) store.files.delete(one);
+          store.removes.push(...paths);
+          return json(route, 200, { op: "remove", removed: { removed: paths, removedAt: new Date().toISOString() } });
         }
         case "write": {
           if (typeof confirm !== "string" || confirm !== building.name) return json(route, 422, { error: "Escribe el nombre exacto del servidor para confirmar la escritura" });

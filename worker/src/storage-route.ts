@@ -62,7 +62,8 @@ storageRoutes.post("/api/buildings/:id/storage", async (c) => {
   const request = parsed.value;
   const room = c.env.WORLD_ROOM.get(c.env.WORLD_ROOM.idFromName(c.env.WORLD_ID));
 
-  if (request.op === "write" || request.op === "read" || request.op === "text") {
+  // `remove` es destructivo: se audita ANTES de despachar, como `write`.
+  if (request.op === "write" || request.op === "read" || request.op === "text" || request.op === "remove") {
     // Mismo orden que /actions: connector en línea y con --allow-actions (409) → auditoría → despacho.
     const [capabilities, online] = await Promise.all([store.getCapabilities(buildingId), store.connectorOnline(buildingId)]);
     if (!online) return c.json({ error: "El connector de este servidor no está en línea." }, 409);
@@ -81,7 +82,9 @@ storageRoutes.post("/api/buildings/:id/storage", async (c) => {
       detail:
         request.op === "write"
           ? `canal=storage accion=storage.write ruta=${request.path} base64=${request.base64.length}${request.backup === true ? " copia=true" : ""}`
-          : `canal=storage accion=storage.${request.op} ruta=${request.path}`,
+          : request.op === "remove"
+            ? `canal=storage accion=storage.remove rutas=${request.paths.join(",")}`
+            : `canal=storage accion=storage.${request.op} ruta=${request.path}`,
     });
   }
 

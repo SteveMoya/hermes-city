@@ -139,6 +139,7 @@ export const STORAGE_TIMEOUT_MS: Record<StorageOp, number> = {
   read: 60_000,
   audit: 120_000,
   write: 120_000,
+  remove: 30_000,
 };
 /** Filas de `pending` por batch de D1. */
 const FLUSH_CHUNK = 100;

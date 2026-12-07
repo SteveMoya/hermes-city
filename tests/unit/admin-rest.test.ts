@@ -54,6 +54,8 @@ function storageEcho(request: StorageRequest): unknown {
       return { op: "text", text: { path: request.path, text: "hola", sizeBytes: 4, modifiedAt: at, binary: false } };
     case "write":
       return { op: "write", written: { path: request.path, bytesWritten: 4, backupPath: `${request.path}.bak`, writtenAt: at } };
+    case "remove":
+      return { op: "remove", removed: { removed: request.paths, removedAt: at } };
   }
 }
 
@@ -642,6 +644,26 @@ describe("POST /api/buildings/:id/storage (canal síncrono, Fase 7)", () => {
     expect(details.some((d) => d.includes("storage.text") && d.includes("/srv/a.conf"))).toBe(true);
     // Ni acciones registradas ni contenido en el detalle.
     expect(rows(r.h, "SELECT id FROM server_actions")).toEqual([]);
+  });
+
+  it("remove exige confirmar el nombre y se AUDITA antes de despachar (borrado definitivo)", async () => {
+    const r = await rig();
+    connect(r.h);
+    const sinConfirm = await postStorage(r, { op: "remove", paths: ["/srv/a.conf"] });
+    expect(sinConfirm.status).toBe(422);
+    expect(r.storageCalls).toEqual([]);
+    const demasiadas = await postStorage(r, { op: "remove", paths: Array.from({ length: 21 }, (_, i) => `/srv/f${i}`), confirm: BUILDING });
+    expect(demasiadas.status).toBe(422);
+    expect(r.storageCalls).toEqual([]);
+    const res = await postStorage(r, { op: "remove", paths: ["/srv/a.conf", "/srv/b"], confirm: BUILDING });
+    expect(res.status).toBe(200);
+    expect(r.storageCalls).toHaveLength(1);
+    expect(r.storageCalls[0]).toMatchObject({ buildingId: BUILDING, auditedBefore: 1 });
+    expect(r.storageCalls[0]?.request).toEqual({ op: "remove", paths: ["/srv/a.conf", "/srv/b"] });
+    const audit = (await (await r.h.request(`${ORIGIN}/api/audit?buildingId=${BUILDING}`, { headers: r.headers })).json()) as Array<{ kind: string; detail: string | null }>;
+    const entry = audit.find((e) => e.kind === "action.request");
+    expect(entry?.detail).toContain("storage.remove");
+    expect(entry?.detail).toContain("/srv/a.conf");
   });
 
   it("write se AUDITA antes de despachar y el detalle lleva la ruta, no el contenido", async () => {

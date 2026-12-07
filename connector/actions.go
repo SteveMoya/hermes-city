@@ -653,7 +653,7 @@ func (m *ActionManager) execute(req actionRequest) (status, summary string, data
 	case "reboot":
 		status, summary, after = m.actReboot()
 		return status, summary, nil, after
-	case "storage.audit", "storage.list", "storage.read", "storage.text", "storage.write":
+	case "storage.audit", "storage.list", "storage.read", "storage.text", "storage.write", "storage.remove":
 		if req.Storage == nil {
 			return "rejected", "Acción no permitida", nil, nil
 		}

@@ -714,3 +714,86 @@ func TestFailedStorageResultHasNoNullData(t *testing.T) {
 		t.Fatalf("no debe viajar data en un fallo: %s", encoded)
 	}
 }
+
+func TestStorageRemoveDeletesFilesAndFolders(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "suelto.txt")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "carpeta")
+	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sub", "dentro.txt"), []byte("y"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := newStorageManager(t, []string{root}, true)
+	res := storageCall(t, m, "rm-1", "remove", `{"paths":["`+file+`","`+dir+`"]}`)
+	if res["status"] != "ok" {
+		t.Fatalf("%+v", res)
+	}
+	data := storageData(t, res, "removed")
+	if len(data["removed"].([]any)) != 2 {
+		t.Fatalf("%+v", data)
+	}
+	// Una carpeta se lleva su contenido: es lo que pide el panel.
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("la carpeta sigue ahí: %v", err)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("el fichero sigue ahí: %v", err)
+	}
+}
+
+func TestStorageRemoveRefusesRootsAndOutsidePaths(t *testing.T) {
+	root := t.TempDir()
+	m := newStorageManager(t, []string{root}, true)
+	// La raíz declarada no se borra: dejaría el almacenamiento apuntando a la nada.
+	res := storageCall(t, m, "rm-2", "remove", `{"paths":["`+root+`"]}`)
+	if res["status"] != "rejected" || !strings.Contains(res["summary"].(string), "raíz") {
+		t.Fatalf("%+v", res)
+	}
+	// Fuera de las raíces: ni se toca.
+	res = storageCall(t, m, "rm-3", "remove", `{"paths":["/etc/hostname"]}`)
+	if res["status"] != "rejected" {
+		t.Fatalf("%+v", res)
+	}
+	// Y nada se borró de verdad.
+	if _, err := os.Stat("/etc/hostname"); err != nil {
+		t.Fatalf("se tocó /etc: %v", err)
+	}
+}
+
+func TestStorageRemoveNeedsWritePermission(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "a.txt")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := newStorageManager(t, []string{root}, false) // sin --allow-files-write
+	res := storageCall(t, m, "rm-4", "remove", `{"paths":["`+file+`"]}`)
+	if res["status"] != "rejected" || !strings.Contains(res["summary"].(string), "allow-files-write") {
+		t.Fatalf("%+v", res)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("borró sin permiso: %v", err)
+	}
+}
+
+func TestStorageRemoveIsAllOrNothingOnRead(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "b.txt")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := newStorageManager(t, []string{root}, true)
+	// La segunda ruta no existe: la primera NO debe borrarse (se comprueba todo antes de tocar nada).
+	res := storageCall(t, m, "rm-5", "remove", `{"paths":["`+file+`","`+filepath.Join(root, "fantasma")+`"]}`)
+	if res["status"] != "failed" {
+		t.Fatalf("%+v", res)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("se borró pese al fallo: %v", err)
+	}
+}

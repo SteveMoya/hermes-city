@@ -22,6 +22,7 @@ import {
   type StorageDownload,
   type StorageEntry,
   type StorageListing,
+  type StorageRemoved,
   type StorageRequest,
   type StorageResponse,
   type StorageText,
@@ -185,6 +186,11 @@ function parseStorageResponse(v: unknown): StorageResponse | null {
       if (backupPath === undefined) return null;
       return { op, written: { path: written["path"], bytesWritten: written["bytesWritten"], backupPath, writtenAt: written["writtenAt"] } };
     }
+    case "remove": {
+      const removed = v["removed"];
+      if (!isRecord(removed) || !Array.isArray(removed["removed"]) || !isIso(removed["removedAt"])) return null;
+      return { op, removed: { removed: removed["removed"].filter(isString), removedAt: removed["removedAt"] } };
+    }
   }
 }
 
@@ -328,11 +334,16 @@ export function requestStorage(buildingId: string, request: Extract<StorageReque
 export function requestStorage(buildingId: string, request: Extract<StorageRequest, { op: "read" }>, options?: ApiOptions): Promise<StorageDownload>;
 export function requestStorage(buildingId: string, request: Extract<StorageRequest, { op: "text" }>, options?: ApiOptions): Promise<StorageText>;
 export function requestStorage(buildingId: string, request: StorageWriteRequest, options?: ApiOptions): Promise<StorageWritten>;
+export function requestStorage(
+  buildingId: string,
+  request: Extract<StorageRequest, { op: "remove" }> & { confirm?: string },
+  options?: ApiOptions,
+): Promise<StorageRemoved>;
 export async function requestStorage(
   buildingId: string,
   request: StorageRequest | StorageWriteRequest,
   options: ApiOptions = {},
-): Promise<StorageAudit | StorageListing | StorageDownload | StorageText | StorageWritten> {
+): Promise<StorageAudit | StorageListing | StorageDownload | StorageText | StorageWritten | StorageRemoved> {
   const data = await requestJson("POST", `/api/buildings/${enc(buildingId)}/storage`, request, options);
   const parsed = parseStorageResponse(data);
   if (!parsed || parsed.op !== request.op) throw new ApiError(UNEXPECTED, 200);
@@ -348,6 +359,8 @@ export async function requestStorage(
       return parsed.text;
     case "write":
       return parsed.written;
+    case "remove":
+      return parsed.removed;
   }
 }
 
