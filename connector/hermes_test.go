@@ -146,9 +146,13 @@ func agentByKey(t *testing.T, snap HermesSnapshot, key string) HermesAgent {
 func TestHermesWorkingWithToolAndSubagents(t *testing.T) {
 	home, db := fixtureHome(t, true)
 	now := time.Now()
-	insertSession(t, db, "main-1", "local", nil, now.Add(-10*time.Minute), now.Add(-5*time.Second), nil, longTitle, "delegate_task: subagent receiving stream response (iteration 8/250)", 1000)
+	// `started_at` al mediodía local (siempre es «hoy») y la actividad reciente aparte: los tokens del
+	// día se suman desde la MEDIANOCHE LOCAL, así que con `now.Add(-10m)` la prueba se rompía cuando
+	// corría en los diez minutos siguientes a la medianoche (el CI falló a las 00:04 UTC).
+	started := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, now.Location())
+	insertSession(t, db, "main-1", "local", nil, started, now.Add(-5*time.Second), nil, longTitle, "delegate_task: subagent receiving stream response (iteration 8/250)", 1000)
 	insertMessage(t, db, "main-1", now.Add(-5*time.Second), nil)
-	insertSession(t, db, "20261126_180625_7a30fb", "subagent", "main-1", now.Add(-2*time.Minute), now.Add(-30*time.Second), nil, "Subagent: CONTEXT: #7", "receiving stream response", 300)
+	insertSession(t, db, "20261126_180625_7a30fb", "subagent", "main-1", started, now.Add(-30*time.Second), nil, "Subagent: CONTEXT: #7", "receiving stream response", 300)
 	if _, err := db.Exec(`INSERT INTO session_turn_leases VALUES ('20261126_180625_7a30fb', 'pid=1', ?, ?)`, sec(now.Add(-time.Minute)), sec(now.Add(5*time.Minute))); err != nil {
 		t.Fatal(err)
 	}
