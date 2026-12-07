@@ -42,9 +42,8 @@ ALLOW_FILES_SET=0
 ALLOW_FILES_WRITE=0
 ALLOW_FILES_ALL=0
 WITH_CLAMAV=0
-# Por defecto, la cuenta que ejecutó sudo (heredar su configuración). RUN_AS_CURRENT queda como alias.
+# Por defecto, la cuenta que ejecutó sudo (heredar su configuración); --run-as-service lo desactiva.
 RUN_AS_SERVICE=0
-RUN_AS_CURRENT=0
 PATH_EXTRA=""
 DOCKER_GROUP=1
 UNINSTALL=0
@@ -73,8 +72,8 @@ while [ $# -gt 0 ]; do
     --allow-files-all) ALLOW_FILES_ALL=1; shift ;;
     --allow-files-write) ALLOW_FILES_WRITE=1; shift ;;
     --with-clamav) WITH_CLAMAV=1; shift ;;
-    # --run-as-current se mantiene como alias: el modo por defecto ya es «la cuenta que hizo sudo».
-    --run-as-current) RUN_AS_CURRENT=1; shift ;;
+    # --run-as-current se mantiene como alias del modo por defecto (gana el último flag que se pase).
+    --run-as-current) RUN_AS_SERVICE=0; shift ;;
     --run-as-service) RUN_AS_SERVICE=1; shift ;;
     --path-extra=*) PATH_EXTRA="${1#--path-extra=}"; shift ;;
     --path-extra) need_value "$#" "$1"; PATH_EXTRA="$2"; shift 2 ;;
