@@ -309,7 +309,17 @@ func (m *ActionManager) emitResult(actionID, status, summary string) {
 
 // emitResultData lleva además la carga útil del canal de almacenamiento (StorageResponse).
 func (m *ActionManager) emitResultData(actionID, status, summary string, data any) {
-	m.emit(actionResultMessage{Type: "action.result", ActionID: actionID, Status: status, Summary: summarize(summary), Data: nilablePayload(data)})
+	m.emitAction(actionID, status, summarize(summary), data)
+}
+
+// emitPathResult es igual que emitResultData pero sanea el resumen SIN la heurística base64: sus
+// resúmenes son rutas del sistema (almacenamiento y escaneo), no títulos de sesión (ver summarizePaths).
+func (m *ActionManager) emitPathResult(actionID, status, summary string, data any) {
+	m.emitAction(actionID, status, summarizePaths(summary), data)
+}
+
+func (m *ActionManager) emitAction(actionID, status, summary string, data any) {
+	m.emit(actionResultMessage{Type: "action.result", ActionID: actionID, Status: status, Summary: summary, Data: nilablePayload(data)})
 }
 
 // nilablePayload convierte un puntero nulo tipado en nil de verdad: dentro de un `any`, un
@@ -370,6 +380,16 @@ var (
 // summarize redacta, aplana y corta a 300 caracteres (la redacción va ANTES del corte).
 func summarize(text string) string {
 	flat := strings.TrimSpace(whitespaceRun.ReplaceAllString(redactSecrets(text), " "))
+	return truncateRunes(flat, summaryMax)
+}
+
+// summarizePaths aplana y corta igual, pero solo aplica la redacción por prefijo conocido y rachas
+// hex. La heurística base64 de summarize existe para títulos y tareas, y aplicada a una ruta la
+// destruye: «/home/usuario/Proyecto2024/app.log» es una racha de 32+ caracteres con mayúsculas,
+// minúsculas y dígitos, así que el mensaje de error llegaba al panel como «[redactado]» y sin la
+// única información que explicaba el fallo.
+func summarizePaths(text string) string {
+	flat := strings.TrimSpace(whitespaceRun.ReplaceAllString(redactKnownSecrets(text), " "))
 	return truncateRunes(flat, summaryMax)
 }
 
@@ -571,7 +591,11 @@ func (m *ActionManager) handle(msg inboundMessage) {
 	}
 	if reason != "" {
 		m.log.Warn("acción rechazada", "action", truncateRunes(msg.Action, 40), "motivo", reason)
-		m.emitResult(msg.ActionID, "rejected", reason)
+		if strings.HasPrefix(msg.Action, "storage.") {
+			m.emitPathResult(msg.ActionID, "rejected", reason, nil)
+		} else {
+			m.emitResult(msg.ActionID, "rejected", reason)
+		}
 		return
 	}
 	if strings.HasPrefix(req.Action, "storage.") {
@@ -605,7 +629,7 @@ func (m *ActionManager) startStorage(actionID string, req actionRequest) {
 			// ve en el panel como un 504 del Durable Object y en el servidor no queda ni rastro.
 			m.log.Warn("almacenamiento fallido", "id", truncateRunes(actionID, 40), "op", truncateRunes(req.Action, 40), "estado", status, "motivo", truncateRunes(summary, 120))
 		}
-		m.emitResultData(actionID, status, summary, data)
+		m.emitPathResult(actionID, status, summary, data)
 	}()
 }
 
@@ -620,7 +644,12 @@ func (m *ActionManager) start(actionID string, req actionRequest, silent bool) {
 			m.release() // antes del resultado: quien lo reciba ya puede pedir otra acción
 		}
 		if !silent {
-			m.emitResultData(actionID, status, summary, data)
+			// El escaneo resume rutas del sistema: misma excepción que el almacenamiento.
+			if req.Action == "av.scan" {
+				m.emitPathResult(actionID, status, summary, data)
+			} else {
+				m.emitResultData(actionID, status, summary, data)
+			}
 		}
 		if after != nil {
 			// Un fallo posterior (p. ej. el reinicio) se reporta con el mismo actionId.

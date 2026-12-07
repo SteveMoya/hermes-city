@@ -337,7 +337,7 @@ describe("api-client", () => {
     );
   });
 
-  it("usa el texto del Worker en 4xx y uno genérico en 5xx", () => {
+  it("usa el texto del Worker en 4xx y en 502/503; un 500 se queda genérico", () => {
     expect(describeHttpError(409, "Ya hay un connector activo")).toBe("Ya hay un connector activo");
     expect(describeHttpError(500, "stack interno")).toBe("Error del servidor (500)");
     expect(describeHttpError(503, "terminal deshabilitada: falta AES_KEY")).toBe("terminal deshabilitada: falta AES_KEY");

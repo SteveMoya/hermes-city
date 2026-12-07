@@ -188,6 +188,51 @@ func TestStorageListRejectsPathsOutsideRoots(t *testing.T) {
 	}
 }
 
+// El panel decía «Error del servidor (502)» cuando la carpeta existía pero el usuario del servicio no
+// podía leerla, o cuando la ruta ya no estaba. La causa tiene que viajar en el mensaje: sin ella, el
+// administrador no puede distinguir un fallo del connector de un permiso del sistema operativo.
+func TestStorageListSaysWhyItCouldNotRead(t *testing.T) {
+	root := t.TempDir()
+	m := newStorageManager(t, []string{root}, false)
+
+	missing := storageCall(t, m, "causa-1", "list", `{"path":"`+filepath.Join(root, "no-existe")+`"}`)
+	if missing["status"] != "failed" || !strings.Contains(missing["summary"].(string), "no existe") {
+		t.Fatalf("ruta inexistente sin causa: %+v", missing)
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("como root los permisos no se aplican: la carpeta 0000 seguiría siendo legible")
+	}
+	privada := filepath.Join(root, "privada")
+	if err := os.Mkdir(privada, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Chmod(privada, 0o000); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	// t.TempDir borra al final: sin devolver el permiso, RemoveAll no puede entrar y el test falla.
+	t.Cleanup(func() { _ = os.Chmod(privada, 0o700) })
+
+	res := storageCall(t, m, "causa-2", "list", `{"path":"`+privada+`"}`)
+	summary, _ := res["summary"].(string)
+	if res["status"] != "failed" || !strings.Contains(summary, "permiso denegado") || !strings.Contains(summary, privada) {
+		t.Fatalf("permiso denegado sin causa ni ruta: %+v", res)
+	}
+}
+
+// El resumen del almacenamiento lleva rutas: la heurística base64 de summarize las convertía en
+// «[redactado]» y el mensaje de error llegaba al panel sin decir dónde había fallado.
+func TestStorageSummaryKeepsPathsAndStillRedactsSecrets(t *testing.T) {
+	path := "/home/usuario/Proyecto2024/BackupFinal/app.log"
+	if got := summarizePaths("No se pudo leer el directorio " + path); !strings.Contains(got, path) {
+		t.Fatalf("la ruta se perdió en el resumen: %q", got)
+	}
+	secret := "sk-abcdefghijklmnopqrstuvwx"
+	if got := summarizePaths("falló con " + secret); strings.Contains(got, secret) {
+		t.Fatalf("una credencial con prefijo conocido debe seguir redactada: %q", got)
+	}
+}
+
 func TestStorageReadLimits(t *testing.T) {
 	root := t.TempDir()
 	big := filepath.Join(root, "grande.bin")

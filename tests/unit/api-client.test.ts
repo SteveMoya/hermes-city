@@ -76,6 +76,16 @@ describe("CRUD de servidores", () => {
     expect(calls[0]?.url).toBe("/api/buildings/a%2Fb");
   });
 
+  it("un 502 del connector muestra su causa; un 500 se queda genérico", () => {
+    // El caso real: el connector no podía leer una carpeta y el panel solo decía «Error del servidor
+    // (502)». La causa viajaba en el cuerpo y se tiraba por ser 5xx.
+    expect(describeHttpError(502, "No se pudo leer el directorio /home/usuario: permiso denegado")).toBe(
+      "No se pudo leer el directorio /home/usuario: permiso denegado",
+    );
+    expect(describeHttpError(504, "El connector no respondió a tiempo")).toBe("El connector no respondió a tiempo");
+    expect(describeHttpError(500, "stack interno")).toBe("Error del servidor (500)");
+  });
+
   it("un 400 del Worker muestra su texto; un 201 sin id es inesperado", async () => {
     const bad = await createBuilding({ name: "" }, { fetchImpl: fakeFetch(400, { error: "name no puede estar vacío" }).fetchImpl }).catch((e: unknown) => e);
     expect((bad as ApiError).message).toBe("name no puede estar vacío");

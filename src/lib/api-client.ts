@@ -135,7 +135,11 @@ export function describeHttpError(status: number, serverMessage: string | null =
   // 401 siempre con el mismo texto: es la señal de que hay que volver a iniciar sesión.
   if (status === 401) return SESSION_INVALID_MESSAGE;
   if (status === 429) return "Demasiadas solicitudes: espera un momento";
-  if (serverMessage && status < 500) return serverMessage;
+  // Los 502/503/504 del Worker NO son fallos internos: llevan la causa en español («el connector no
+  // pudo leer la carpeta: permiso denegado», «no respondió a tiempo»). Descartarlos dejaba al
+  // administrador con «Error del servidor (502)» y sin la única información que explicaba el fallo.
+  // Un 500 sigue genérico: es un fallo no controlado y su texto puede ser interno.
+  if (serverMessage && status !== 500) return serverMessage;
   switch (status) {
     case 403:
       return "Sin permiso para esta acción";

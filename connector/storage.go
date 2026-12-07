@@ -377,14 +377,14 @@ func (m *ActionManager) storageBiggestFiles() []StorageEntry {
 func (m *ActionManager) storageList(path string) (string, string, *StorageResponse) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return "failed", "No se pudo abrir la ruta", nil
+		return "failed", storageFailure("No se pudo abrir", path, err), nil
 	}
 	if !info.IsDir() {
 		return "rejected", "La ruta no es un directorio", nil
 	}
 	raw, err := os.ReadDir(path)
 	if err != nil {
-		return "failed", "No se pudo leer el directorio", nil
+		return "failed", storageFailure("No se pudo leer el directorio", path, err), nil
 	}
 	entries := make([]StorageEntry, 0, len(raw))
 	for _, de := range raw {
@@ -443,7 +443,7 @@ func (m *ActionManager) storageEntry(dir string, de fs.DirEntry) (StorageEntry, 
 func (m *ActionManager) storageRead(path string) (string, string, *StorageResponse) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return "failed", "No se pudo leer la ruta", nil
+		return "failed", storageFailure("No se pudo leer", path, err), nil
 	}
 	if info.IsDir() {
 		return "rejected", "La ruta es un directorio", nil
@@ -458,7 +458,7 @@ func (m *ActionManager) storageRead(path string) (string, string, *StorageRespon
 	}
 	data, err := readAtMost(path, storageMaxReadBytes)
 	if err != nil {
-		return "failed", "No se pudo leer el fichero", nil
+		return "failed", storageFailure("No se pudo leer el fichero", path, err), nil
 	}
 	if len(data) > storageMaxReadBytes {
 		return "rejected", "El fichero supera el límite de 4 MiB", nil
@@ -470,7 +470,7 @@ func (m *ActionManager) storageRead(path string) (string, string, *StorageRespon
 func (m *ActionManager) storageText(path string) (string, string, *StorageResponse) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return "failed", "No se pudo leer la ruta", nil
+		return "failed", storageFailure("No se pudo leer", path, err), nil
 	}
 	if info.IsDir() {
 		return "rejected", "La ruta es un directorio", nil
@@ -483,7 +483,7 @@ func (m *ActionManager) storageText(path string) (string, string, *StorageRespon
 	}
 	data, err := readAtMost(path, storageMaxTextBytes)
 	if err != nil {
-		return "failed", "No se pudo leer el fichero", nil
+		return "failed", storageFailure("No se pudo leer el fichero", path, err), nil
 	}
 	if len(data) > storageMaxTextBytes {
 		return "rejected", "El fichero supera el límite de 256 KiB", nil
@@ -528,8 +528,10 @@ func (m *ActionManager) storageWrite(req storageRequest) (string, string, *Stora
 		return "rejected", "El contenido supera el límite de 4 MiB", nil
 	}
 	dir := filepath.Dir(req.Path)
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		return "failed", "El directorio de destino no existe", nil
+	if info, err := os.Stat(dir); err != nil {
+		return "failed", storageFailure("No se pudo acceder al directorio de destino", dir, err), nil
+	} else if !info.IsDir() {
+		return "failed", "El destino no es un directorio: " + truncateRunes(dir, 300), nil
 	}
 	perm := os.FileMode(0o644)
 	var backupPath *string
@@ -542,7 +544,7 @@ func (m *ActionManager) storageWrite(req storageRequest) (string, string, *Stora
 			// La copia lleva marca de tiempo y se escribe completa antes de tocar el original.
 			name, err := copyFile(req.Path, req.Path+".bak-"+m.now().UTC().Format("20060102150405"), perm)
 			if err != nil {
-				return "failed", "No se pudo crear la copia de seguridad", nil
+				return "failed", storageFailure("No se pudo crear la copia de seguridad de", req.Path, err), nil
 			}
 			backupPath = &name
 		}
@@ -550,24 +552,24 @@ func (m *ActionManager) storageWrite(req storageRequest) (string, string, *Stora
 	// Escritura atómica: temporal en el MISMO directorio y rename (nunca un fichero a medias).
 	tmp, err := os.CreateTemp(dir, ".agents-city-*.tmp")
 	if err != nil {
-		return "failed", "No se pudo crear el fichero temporal", nil
+		return "failed", storageFailure("No se pudo crear el fichero temporal en", dir, err), nil
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName) // no-op tras el rename
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
-		return "failed", "No se pudo escribir el fichero", nil
+		return "failed", storageFailure("No se pudo escribir", tmpName, err), nil
 	}
 	// El chmod va DESPUÉS de escribir: en POSIX, escribir en un fichero le quita setuid/setgid.
 	if err := tmp.Chmod(perm); err != nil {
 		tmp.Close()
-		return "failed", "No se pudo preparar el fichero temporal", nil
+		return "failed", storageFailure("No se pudo preparar el fichero temporal", tmpName, err), nil
 	}
 	if err := tmp.Close(); err != nil {
-		return "failed", "No se pudo escribir el fichero", nil
+		return "failed", storageFailure("No se pudo escribir", tmpName, err), nil
 	}
 	if err := os.Rename(tmpName, req.Path); err != nil {
-		return "failed", "No se pudo reemplazar el fichero", nil
+		return "failed", storageFailure("No se pudo reemplazar", req.Path, err), nil
 	}
 	written := StorageWritten{Path: req.Path, BytesWritten: len(data), BackupPath: backupPath, WrittenAt: m.measuredAt()}
 	return "ok", fmt.Sprintf("%d bytes escritos", len(data)), &StorageResponse{Op: "write", Written: &written}
@@ -612,6 +614,41 @@ func copyFile(origin, base string, perm os.FileMode) (string, error) {
 
 // --- utilidades ---
 
+// serviceUser es el usuario con el que corre el servicio (lo crea install.sh). Aparece en los
+// mensajes de permiso porque «permiso denegado» a secas no dice quién necesita el permiso.
+const serviceUser = "agentscity"
+
+// storageCause traduce el error del sistema a una causa concreta. Sin esto, un fallo de permisos se
+// resumía en «No se pudo abrir la ruta» y en el panel se veía como un 502 sin motivo: el
+// administrador no podía saber que el problema era del sistema operativo y no del connector.
+func storageCause(err error) string {
+	switch {
+	case errors.Is(err, fs.ErrPermission):
+		return "permiso denegado para el usuario del servicio (" + serviceUser + ")"
+	case errors.Is(err, fs.ErrNotExist):
+		return "la ruta no existe"
+	case errors.Is(err, syscall.ENOTDIR):
+		return "un componente de la ruta no es un directorio"
+	case errors.Is(err, syscall.ELOOP):
+		return "demasiados enlaces simbólicos"
+	case errors.Is(err, syscall.ENOSPC):
+		return "no queda espacio en el disco"
+	case errors.Is(err, syscall.EROFS):
+		return "el sistema de ficheros es de solo lectura"
+	case errors.Is(err, syscall.EMFILE), errors.Is(err, syscall.ENFILE):
+		return "el servicio agotó sus descriptores de fichero"
+	}
+	if msg := err.Error(); msg != "" {
+		return msg
+	}
+	return "error desconocido"
+}
+
+// storageFailure arma el mensaje con la ruta y la causa: qué falló, dónde y por qué.
+func storageFailure(prefix, path string, err error) string {
+	return prefix + " " + truncateRunes(path, 300) + ": " + storageCause(err)
+}
+
 func (m *ActionManager) isFileRoot(path string) bool {
 	for _, root := range m.fsRoots {
 		if path == root {
@@ -642,7 +679,7 @@ func (m *ActionManager) storageRemove(req storageRequest) (string, string, *Stor
 		info, err := os.Lstat(p)
 		if err != nil {
 			// Ni se empieza: nada borrado y el motivo real (permiso, no existe…).
-			return "failed", "No se pudo leer " + truncateRunes(p, 300) + ": " + err.Error(), nil
+			return "failed", storageFailure("No se pudo leer", p, err), nil
 		}
 		targets = append(targets, target{path: p, dir: info.IsDir()})
 	}
@@ -656,7 +693,7 @@ func (m *ActionManager) storageRemove(req storageRequest) (string, string, *Stor
 		}
 		if err != nil {
 			// Se dice cuántos se borraron: el resultado parcial es un hecho, no se disimula.
-			return "failed", fmt.Sprintf("Se borraron %d de %d elementos; falló %s: %v", len(removed), len(targets), truncateRunes(t.path, 300), err), nil
+			return "failed", fmt.Sprintf("Se borraron %d de %d elementos; %s", len(removed), len(targets), storageFailure("falló al borrar", t.path, err)), nil
 		}
 		removed = append(removed, t.path)
 	}
