@@ -76,9 +76,11 @@ curl -fsSL https://<tu-subdominio>.workers.dev/install.sh | sudo sh -s -- \
 # Actualizar: repite la línea.  Desinstalar: ... | sudo sh -s -- --uninstall [--purge]
 ```
 
-Revisa el script antes de ejecutarlo. Verifica el SHA256 de la Release, crea el usuario `agentscity` y un
-servicio systemd; con `--allow-actions` añade un helper con sudoers mínimo (detalle en
-[docs/DEPLOY.md](docs/DEPLOY.md) §4). Manual:
+Revisa el script antes de ejecutarlo. Verifica el SHA256 de la Release, registra el connector y deja un
+servicio systemd que corre, por defecto, como el usuario que ejecutó `sudo` (así hereda su `HOME`, su `PATH`
+y su shell: `hermes` y su configuración funcionan dentro del panel); `--run-as-service` crea en su lugar el
+usuario de sistema `agentscity`, encerrado. Con `--allow-actions` añade un helper con sudoers mínimo (detalle
+en [docs/DEPLOY.md](docs/DEPLOY.md) §4). Manual:
 
 ```bash
 cd connector && go build -o ../dist-connector/agents-city-connector .

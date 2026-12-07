@@ -114,8 +114,16 @@ func execEnv() []string {
 		"SYSTEMD_COLORS=0",
 		"COLUMNS=160",
 	}
-	for _, key := range []string{"HOME", "USER", "LOGNAME", "HERMES_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"} {
-		if v, ok := os.LookupEnv(key); ok {
+	// El servicio no es una sesión de login: lo que no esté en este entorno no existe para el comando.
+	// `SHELL` y los XDG son lo que hace que `hermes` (y cualquier herramienta del usuario) lea SU
+	// configuración en vez de arrancar con otra vacía. Un valor vacío significa «no definido»: no se
+	// exporta como cadena vacía, que en varios XDG se interpreta como una ruta al directorio actual.
+	for _, key := range []string{
+		"HOME", "USER", "LOGNAME", "SHELL", "HERMES_HOME",
+		"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+		"XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+	} {
+		if v, ok := os.LookupEnv(key); ok && v != "" {
 			env = append(env, key+"="+v)
 		}
 	}

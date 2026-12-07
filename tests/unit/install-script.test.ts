@@ -45,6 +45,10 @@ function setup(): void {
   fixtures = join(work, "fixtures");
   log = join(work, "calls.log");
   for (const dir of [bin, root, fixtures]) mkdirSync(dir, { recursive: true });
+  // Directorios de usuario que el instalador descubre para el PATH del servicio cuando corre como la
+  // persona que instala (hermes en ~/.local/bin, shims de mise, cargo…).
+  mkdirSync(join(work, ".local", "bin"), { recursive: true });
+  mkdirSync(join(work, ".cargo", "bin"), { recursive: true });
   writeFileSync(log, "");
   // Artefactos «publicados»: binario + helper + SHA256SUMS (los sumas reales los calcula sha256sum del sistema).
   writeFileSync(join(fixtures, "agents-city-connector-linux-amd64"), "#!/bin/sh\necho connector-amd64\n");
@@ -66,9 +70,17 @@ echo "$url" >> "$STUB_LOG"
 [ -n "\${FAKE_CURL_FAIL:-}" ] && exit 22
 cp "$FIXTURES/$(basename "$url")" "$out"`);
   // getent group docker: existe solo si FAKE_DOCKER_GROUP está definida (Docker instalado en el servidor).
+  // getent group … (Docker/ClamAV instalados) y getent passwd … (la cuenta que hizo sudo). El home
+  // del passwd es $HOME del propio test —existe— salvo FAKE_PASSWD_HOME; FAKE_PASSWD_MISSING simula
+  // una cuenta que no está.
   stub(
     "getent",
-    `[ "$1" = group ] && { { [ "$2" = docker ] && [ -n "\${FAKE_DOCKER_GROUP:-}" ]; } || { [ "$2" = clamav ] && [ -n "\${FAKE_CLAMAV_GROUP:-}" ]; }; }`,
+    `case "$1" in
+  group) { { [ "$2" = docker ] && [ -n "\${FAKE_DOCKER_GROUP:-}" ]; } || { [ "$2" = clamav ] && [ -n "\${FAKE_CLAMAV_GROUP:-}" ]; }; } ;;
+  passwd) [ -n "\${FAKE_PASSWD_MISSING:-}" ] && [ "$2" = "\${FAKE_PASSWD_MISSING}" ] && exit 2
+          echo "$2:x:1000:1000::\${FAKE_PASSWD_HOME:-$HOME}:\${FAKE_PASSWD_SHELL:-/bin/bash}" ;;
+  *) exit 2 ;;
+esac`,
   );
   for (const name of ["usermod", "gpasswd"]) stub(name, `echo "${name} $*" >> "$STUB_LOG"\nexit 0`);
   for (const name of ["useradd", "userdel", "groupdel", "chown", "visudo", "apt-get", "dnf", "pacman"]) {
@@ -482,5 +494,81 @@ describe("grupo docker del usuario de servicio", () => {
     const r = run([...base, "--run-as-current"], { FAKE_DOCKER_GROUP: "1", SUDO_USER: "steve" });
     expect(r.status, r.out).toBe(0);
     expect(r.calls).not.toContain("usermod");
+  });
+});
+
+// El panel administra una máquina que tiene dueño. Correr como `agentscity` (usuario de sistema sin
+// shell y con el home de solo lectura) deja fuera lo que se quiere administrar: `hermes` no está en
+// su PATH, no puede leer `~/.config` y la terminal abre bash en vez de zsh. El modo por defecto pasa
+// a ser la cuenta que ejecutó `sudo`, con su entorno declarado en la unidad.
+describe("usuario del servicio: heredar la configuración de quien instala", () => {
+  beforeEach(setup);
+  afterEach(() => rmSync(work, { recursive: true, force: true }));
+
+  const unitText = () => readFileSync(join(root, "etc/systemd/system/agents-city-connector.service"), "utf8");
+
+  it("por defecto corre como quien hizo sudo, con su HOME, su SHELL y su PATH", () => {
+    const r = run([...base, "--allow-actions"], { SUDO_USER: "steve" });
+    expect(r.status, r.out).toBe(0);
+    const unit = unitText();
+    expect(unit).toContain("User=steve");
+    expect(unit).toContain(`Environment=HOME=${work}`);
+    expect(unit).toContain("Environment=SHELL=/bin/bash");
+    // Los directorios de la persona que existen de verdad entran en el PATH: así `hermes` y los shims
+    // de mise se resuelven sin depender de un .zshrc que systemd no lee.
+    expect(unit).toContain(`Environment=PATH=${work}/.local/bin:${work}/.cargo/bin:`);
+    expect(unit).toMatch(/Environment=PATH=.*:\/usr\/local\/sbin:\/usr\/local\/bin:\/usr\/sbin:\/usr\/bin:\/sbin:\/bin$/m);
+    // El home tiene que poder escribirse: Hermes guarda su estado en ~/.hermes.
+    expect(unit).toContain("ProtectHome=no");
+    expect(r.calls).not.toContain("useradd");
+  });
+
+  it("--path-extra añade directorios al PATH del servicio", () => {
+    mkdirSync(join(work, "opt-tools"), { recursive: true });
+    const r = run([...base, "--allow-actions", `--path-extra=${join(work, "opt-tools")}`], { SUDO_USER: "steve" });
+    expect(r.status, r.out).toBe(0);
+    expect(unitText()).toContain(`${work}/opt-tools:`);
+  });
+
+  it("--run-as-service conserva el usuario de sistema encerrado", () => {
+    const r = run([...base, "--run-as-service"], { SUDO_USER: "steve" });
+    expect(r.status, r.out).toBe(0);
+    const unit = unitText();
+    expect(unit).toContain("User=agentscity");
+    expect(unit).toContain("ProtectHome=read-only");
+    expect(unit).not.toContain("Environment=HOME=");
+    expect(unit).not.toContain("Environment=PATH=");
+    expect(r.calls).toContain("useradd --system");
+  });
+
+  it("sin SUDO_USER (root directo) usa el usuario de sistema: no adivina una cuenta", () => {
+    const r = run(base);
+    expect(r.status, r.out).toBe(0);
+    expect(unitText()).toContain("User=agentscity");
+    expect(r.calls).toContain("useradd --system");
+  });
+
+  it("aborta y no instala nada si la cuenta no existe, no tiene home o no tiene shell", () => {
+    const missing = run(base, { SUDO_USER: "steve", FAKE_PASSWD_MISSING: "steve" });
+    expect(missing.status).not.toBe(0);
+    expect(missing.out).toContain("steve");
+    expect(installed("usr/local/bin/agents-city-connector")).toBe(false);
+
+    const noHome = run(base, { SUDO_USER: "steve", FAKE_PASSWD_HOME: join(work, "no-existe") });
+    expect(noHome.status).not.toBe(0);
+    expect(noHome.out).toContain("home");
+    expect(installed("usr/local/bin/agents-city-connector")).toBe(false);
+
+    const noShell = run(base, { SUDO_USER: "steve", FAKE_PASSWD_SHELL: "/usr/sbin/nologin" });
+    expect(noShell.status).not.toBe(0);
+    expect(noShell.out).toMatch(/nologin|shell/i);
+    expect(installed("usr/local/bin/agents-city-connector")).toBe(false);
+  });
+
+  it("--uninstall nunca borra la cuenta de una persona", () => {
+    expect(run([...base, "--allow-actions"], { SUDO_USER: "steve" }).status).toBe(0);
+    const r = run(["--uninstall", "--purge"], { SUDO_USER: "steve" });
+    expect(r.status, r.out).toBe(0);
+    expect(r.calls).not.toContain("userdel steve");
   });
 });

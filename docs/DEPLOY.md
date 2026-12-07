@@ -141,9 +141,10 @@ sin reinstalar nada.
 
 Qué hace: detecta la arquitectura (amd64/arm64), descarga el binario, el helper y `SHA256SUMS` de la
 Release de GitHub y **verifica el checksum antes de instalar nada** (si no coincide, aborta sin tocar el
-sistema), crea el usuario de sistema `agentscity`, registra el connector con el token (solo como argumento
-de `register`; nunca se imprime ni queda en la unidad) y arranca el servicio systemd
-`agents-city-connector`. La configuración queda en `/var/lib/agents-city/connector.json` (0600). Al final
+sistema), registra el connector con el token (solo como argumento de `register`; nunca se imprime ni queda
+en la unidad) y arranca el servicio systemd `agents-city-connector`. Por defecto el servicio corre **como el
+usuario que ejecutó `sudo`**; con `--run-as-service` crea en su lugar el usuario de sistema `agentscity`. La
+configuración queda en `/var/lib/agents-city/connector.json` (0600). Al final
 comprueba que el servicio quedó activo: si no, muestra el `journalctl` del fallo y termina con error en vez de
 decir «listo». Reejecutarlo con `--token` vuelve a registrar (sustituye el anterior) y sin `--token` conserva el
 registro, que es la vía para actualizar el binario.
@@ -175,12 +176,25 @@ del servidor.
   se escribe en `/etc`, `/usr` ni en una unidad de systemd, y el panel muestra el error real del sistema.
 - `--allow-files` activa `--allow-actions` (el almacenamiento es una acción): no es un permiso «solo ficheros».
 
-**Modelo de privilegios:** el connector corre como `agentscity`, sin shell ni sudo general, con
-`ProtectSystem=strict`, `ProtectHome=read-only` y `PrivateTmp`. Con `--allow-actions` se instala
-`/usr/local/libexec/agents-city-helper` (root:root 0755) y `/etc/sudoers.d/agents-city` (0440, validado con
-`visudo -cf`) que permite a `agentscity` ejecutar **solo ese helper** con sudo; en ese caso la unidad no
-puede llevar `NoNewPrivileges` (sudo lo necesita). Sin `--allow-actions` no hay helper ni sudoers, y la
-unidad sí lleva `NoNewPrivileges=yes`.
+**Modelo de privilegios.** Por defecto el servicio corre **como el usuario que ejecutó `sudo`**
+(`SUDO_USER`), porque el panel administra esa máquina y necesita su entorno: la unidad declara su `HOME`,
+su `SHELL` y un `PATH` con sus directorios reales (`~/.local/bin`, shims de mise, `~/.cargo/bin`, `~/go/bin`,
+`~/bin`, `~/.npm-global/bin` y los de `--path-extra`), y lleva `ProtectHome=no`. Sin eso, `hermes` no existe
+dentro del panel, la terminal abre bash en vez de zsh y Hermes no puede escribir su estado. Con
+`--allow-actions` se instala `/usr/local/libexec/agents-city-helper` (root:root 0755) y
+`/etc/sudoers.d/agents-city` (0440, validado con `visudo -cf`) que permite a ese usuario ejecutar **solo ese
+helper** con sudo; la regla nombra a un **usuario**, no a un proceso, así que también puede lanzarlo sin
+contraseña desde su propia shell. En ese caso la unidad no puede llevar `NoNewPrivileges` (sudo lo
+necesita). Sin `--allow-actions` no hay helper ni sudoers, y la unidad sí lleva `NoNewPrivileges=yes`.
+
+`--run-as-service` mantiene el modelo encerrado: crea (si falta) el usuario de sistema `agentscity`, sin
+shell y sin home propio, con `ProtectHome=read-only`, y lo añade a los grupos `docker` y `clamav` si
+existen. Es lo indicado cuando el panel no debe poder tocar la cuenta de una persona; a cambio, `hermes`, la
+configuración del usuario y todo lo que viva en su `PATH` quedan fuera del alcance del panel.
+
+**Si el panel dice «permiso denegado»** al abrir una carpeta o un fichero, no es el connector: es el sistema
+operativo. Se lee lo que puede leer el usuario con el que corre el servicio. Compruébalo antes de tocar nada:
+`sudo -u <usuario-del-servicio> test -rx <ruta> && echo LEGIBLE || echo SIN-PERMISO`.
 
 **Actualizar desde el panel (recomendado):** en la administración del servidor, pestaña
 **Actualizaciones → Connector → «Actualizar el connector»**. Pide escribir el nombre del servidor y lanza

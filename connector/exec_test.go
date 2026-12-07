@@ -102,6 +102,30 @@ func TestRunCommandCapsOutput(t *testing.T) {
 	}
 }
 
+// El servicio no es una sesión de login: lo que no esté en su entorno no existe para los comandos que
+// lanza. `SHELL` y los `XDG_*` son los que hacen que `hermes` encuentre la configuración del usuario en
+// vez de arrancar con otra vacía.
+func TestExecEnvForwardsUserConfig(t *testing.T) {
+	t.Setenv("SHELL", "/usr/bin/zsh")
+	t.Setenv("XDG_CONFIG_HOME", "/home/usuario/.config")
+	t.Setenv("XDG_STATE_HOME", "/home/usuario/.local/state")
+	// Un XDG vacío significa «no definido»: no se exporta como cadena vacía.
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+
+	joined := "\n" + strings.Join(execEnv(), "\n") + "\n"
+	for _, want := range []string{"\nSHELL=/usr/bin/zsh\n", "\nXDG_CONFIG_HOME=/home/usuario/.config\n", "\nXDG_STATE_HOME=/home/usuario/.local/state\n"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("execEnv no reenvía %q:\n%s", strings.TrimSpace(want), joined)
+		}
+	}
+	for _, absent := range []string{"\nXDG_DATA_HOME=\n", "\nXDG_CACHE_HOME=\n"} {
+		if strings.Contains(joined, absent) {
+			t.Fatalf("execEnv exporta %q vacío:\n%s", strings.TrimSpace(absent), joined)
+		}
+	}
+}
+
 func TestCappedWriterChunks(t *testing.T) {
 	var chunks [][]byte
 	limited := false

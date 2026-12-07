@@ -3,14 +3,17 @@
 #
 #   curl -fsSL https://<worker>/install.sh | sudo sh -s -- --url https://<worker> --token <token> \
 #     [--allow-pty] [--allow-actions] [--allow-files=<dir1,dir2> | --allow-files-all] \
-#     [--allow-files-write] \
-#     [--version vX.Y.Z] [--with-clamav] [--run-as-current] [--no-docker-group]
+#     [--allow-files-write] [--path-extra=<dir1,dir2>] \
+#     [--version vX.Y.Z] [--with-clamav] [--run-as-service] [--no-docker-group]
 #   curl -fsSL https://<worker>/install.sh | sudo sh -s -- --uninstall [--purge]
 #
 # Qué hace: descarga el binario (y el helper con --allow-actions) de la Release de GitHub, VERIFICA la firma
-# de SHA256SUMS y los checksums antes de instalar nada, crea el usuario de sistema «agentscity», registra el connector con el
-# token de un solo uso y lo deja como servicio systemd. El token solo viaja como argumento de `register`:
-# no se imprime ni se guarda en la unidad. Variables de prueba: INSTALL_ROOT (prefijo de todas las rutas).
+# de SHA256SUMS y los checksums antes de instalar nada, registra el connector con el token de un solo uso y lo
+# deja como servicio systemd. Por defecto el servicio corre como el usuario que ejecutó `sudo` (así hereda su
+# HOME, su PATH y su shell: `hermes` y su configuración existen dentro del panel); `--run-as-service` crea en
+# su lugar el usuario de sistema «agentscity», sin shell y con el home de solo lectura. El token solo viaja
+# como argumento de `register`: no se imprime ni se guarda en la unidad.
+# Variables de prueba: INSTALL_ROOT (prefijo de todas las rutas).
 set -eu
 
 REPO="SteveMoya/hermes-city"
@@ -39,7 +42,10 @@ ALLOW_FILES_SET=0
 ALLOW_FILES_WRITE=0
 ALLOW_FILES_ALL=0
 WITH_CLAMAV=0
+# Por defecto, la cuenta que ejecutó sudo (heredar su configuración). RUN_AS_CURRENT queda como alias.
+RUN_AS_SERVICE=0
 RUN_AS_CURRENT=0
+PATH_EXTRA=""
 DOCKER_GROUP=1
 UNINSTALL=0
 PURGE=0
@@ -67,11 +73,15 @@ while [ $# -gt 0 ]; do
     --allow-files-all) ALLOW_FILES_ALL=1; shift ;;
     --allow-files-write) ALLOW_FILES_WRITE=1; shift ;;
     --with-clamav) WITH_CLAMAV=1; shift ;;
+    # --run-as-current se mantiene como alias: el modo por defecto ya es «la cuenta que hizo sudo».
     --run-as-current) RUN_AS_CURRENT=1; shift ;;
+    --run-as-service) RUN_AS_SERVICE=1; shift ;;
+    --path-extra=*) PATH_EXTRA="${1#--path-extra=}"; shift ;;
+    --path-extra) need_value "$#" "$1"; PATH_EXTRA="$2"; shift 2 ;;
     --no-docker-group) DOCKER_GROUP=0; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --purge) PURGE=1; shift ;;
-    -h|--help) log "uso: ... | sudo sh -s -- --url https://<worker> --token <token> [--allow-pty] [--allow-actions] [--allow-files=<dir1,dir2> | --allow-files-all] [--allow-files-write] [--version vX.Y.Z] [--with-clamav] [--run-as-current] [--no-docker-group] | --uninstall [--purge]"; exit 0 ;;
+    -h|--help) log "uso: ... | sudo sh -s -- --url https://<worker> --token <token> [--allow-pty] [--allow-actions] [--allow-files=<dir1,dir2> | --allow-files-all] [--allow-files-write] [--path-extra=<dir1,dir2>] [--version vX.Y.Z] [--with-clamav] [--run-as-service] [--no-docker-group] | --uninstall [--purge]"; exit 0 ;;
     *) die "opción desconocida: $1" ;;
   esac
 done
@@ -105,7 +115,7 @@ if [ "$ALLOW_FILES_ALL" -eq 1 ] && [ "$ALLOW_FILES_SET" -eq 1 ]; then
   die "--allow-files-all y --allow-files=<dir1,dir2> no se combinan: elige uno"
 fi
 if [ "$ALLOW_FILES_ALL" -eq 1 ]; then
-  log "aviso: --allow-files-all abre TODO el sistema de ficheros al panel (lectura; escritura solo donde pueda el usuario del servicio)"
+  log "aviso: --allow-files-all abre TODO el sistema de ficheros al panel (lectura; escritura solo donde pueda el usuario con el que corre el connector)"
   if [ "$ALLOW_ACTIONS" -eq 0 ]; then
     ALLOW_ACTIONS=1
     log "aviso: --allow-files-all activa --allow-actions (el almacenamiento es una acción de administración)"
@@ -141,6 +151,27 @@ if [ "$ALLOW_FILES_SET" -eq 1 ]; then
 fi
 
 [ "$(id -u)" = "0" ] || die "este instalador necesita root (usa: ... | sudo sh -s -- ...)"
+
+# --- Directorios extra del PATH (--path-extra) ------------------------------------------------------
+# Se declaran en la unidad: systemd no lee .zshrc, así que lo que no esté en el PATH del servicio no
+# existe para el panel. Comas, rutas absolutas, sin «..», sin «/» y sin espacios (un PATH no los admite).
+if [ -n "$PATH_EXTRA" ]; then
+  REST="$PATH_EXTRA"
+  while [ -n "$REST" ]; do
+    case "$REST" in
+      *,*) EXTRA_DIR="${REST%%,*}"; REST="${REST#*,}" ;;
+      *) EXTRA_DIR="$REST"; REST="" ;;
+    esac
+    [ -n "$EXTRA_DIR" ] || die "--path-extra tiene un directorio vacío: separa las rutas con comas"
+    case "$EXTRA_DIR" in *[!A-Za-z0-9._/-]*) die "--path-extra contiene caracteres no permitidos: $EXTRA_DIR" ;; esac
+    case "$EXTRA_DIR" in
+      /) die "--path-extra no acepta «/»: declara los directorios concretos" ;;
+      /*) ;;
+      *) die "--path-extra exige rutas absolutas: $EXTRA_DIR" ;;
+    esac
+    case "/$EXTRA_DIR/" in */../*) die "--path-extra no admite «..»: $EXTRA_DIR" ;; esac
+  done
+fi
 
 # --- Desinstalación --------------------------------------------------------------------------------
 if [ "$UNINSTALL" -eq 1 ]; then
@@ -205,8 +236,27 @@ done
 log "checksum verificado"
 
 # --- Usuario del servicio --------------------------------------------------------------------------
-if [ "$RUN_AS_CURRENT" -eq 1 ]; then
-  RUN_USER="${SUDO_USER:-root}"
+# Por defecto el connector corre como la cuenta que ejecutó `sudo`: hereda su HOME, su PATH y su shell,
+# que es lo que hace que `hermes` y su configuración existan dentro del panel. `--run-as-service` crea
+# en su lugar el usuario de sistema encerrado (sin shell, sin home propio y con ProtectHome read-only).
+# Sin SUDO_USER (instalación como root a secas) no se adivina una cuenta: se usa el usuario de sistema.
+RUN_HOME=""
+RUN_SHELL=""
+if [ "$RUN_AS_SERVICE" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER:-}" != "root" ]; then
+  RUN_USER="$SUDO_USER"
+  command -v getent >/dev/null 2>&1 || die "falta getent para resolver el usuario $RUN_USER: usa --run-as-service"
+  PASSWD_LINE="$(getent passwd "$RUN_USER" 2>/dev/null || true)"
+  [ -n "$PASSWD_LINE" ] || die "el usuario $RUN_USER (el que ejecutó sudo) no existe en este sistema: usa --run-as-service para el usuario de sistema"
+  RUN_HOME="$(printf '%s\n' "$PASSWD_LINE" | cut -d: -f6)"
+  RUN_SHELL="$(printf '%s\n' "$PASSWD_LINE" | cut -d: -f7)"
+  case "$RUN_HOME" in
+    ""|/|/nonexistent) die "el usuario $RUN_USER no tiene un home utilizable («$RUN_HOME»): usa --run-as-service" ;;
+  esac
+  [ -d "$RUN_HOME" ] || die "el home de $RUN_USER no existe ($RUN_HOME): usa --run-as-service"
+  case "$RUN_SHELL" in
+    ""|*/nologin|*/false) die "el usuario $RUN_USER no tiene shell ($RUN_SHELL); la terminal del panel no podría abrirse: usa --run-as-service" ;;
+  esac
+  log "el connector correrá como $RUN_USER (home $RUN_HOME, shell $RUN_SHELL)"
 else
   RUN_USER="$SERVICE_USER"
   if ! id "$SERVICE_USER" >/dev/null 2>&1; then
@@ -233,6 +283,37 @@ else
     usermod -aG clamav "$SERVICE_USER" || true
     log "usuario $SERVICE_USER añadido al grupo clamav (lectura de la base de firmas)"
   fi
+fi
+
+# --- PATH del servicio ------------------------------------------------------------------------------
+# systemd no lee .zshrc ni .zprofile: lo que no esté en este PATH no existe para el connector (ni para
+# `hermes` ni para los shims de mise). Se declaran solo los directorios del usuario que existen de
+# verdad, más los de --path-extra. En modo servicio se queda el PATH estándar del sistema.
+SERVICE_PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+if [ -n "$RUN_HOME" ]; then
+  USER_PATH=""
+  add_user_dir() {
+    [ -d "$1" ] || return 0
+    case ":$USER_PATH:" in *":$1:"*) return 0 ;; esac
+    USER_PATH="${USER_PATH:+$USER_PATH:}$1"
+  }
+  add_user_dir "$RUN_HOME/.local/bin"
+  add_user_dir "$RUN_HOME/.local/share/mise/shims"
+  add_user_dir "$RUN_HOME/.cargo/bin"
+  add_user_dir "$RUN_HOME/.bun/bin"
+  add_user_dir "$RUN_HOME/go/bin"
+  add_user_dir "$RUN_HOME/bin"
+  add_user_dir "$RUN_HOME/.npm-global/bin"
+  if [ -n "$PATH_EXTRA" ]; then
+    for EXTRA_DIR in $(printf '%s' "$PATH_EXTRA" | tr ',' ' '); do
+      if [ -d "$EXTRA_DIR" ]; then
+        add_user_dir "$EXTRA_DIR"
+      else
+        log "aviso: --path-extra $EXTRA_DIR no existe y se omite"
+      fi
+    done
+  fi
+  if [ -n "$USER_PATH" ]; then SERVICE_PATH="$USER_PATH:$SERVICE_PATH"; fi
 fi
 
 # --- Instalación de ficheros -----------------------------------------------------------------------
@@ -264,6 +345,9 @@ if [ "$ALLOW_ACTIONS" -eq 1 ]; then
     die "visudo rechazó la regla de sudoers: abortado (el binario y el helper ya instalados no están en uso; usa --uninstall para quitarlos)"
   fi
   mv -f "$SUDOERS.new" "$SUDOERS"
+  if [ -n "$RUN_HOME" ]; then
+    log "AVISO: sudoers permite a $RUN_USER ejecutar el helper sin contraseña (updates-apply, reboot, kill, self-update, install-clamav)"
+  fi
 else
   # Reinstalar sin acciones retira cualquier permiso anterior.
   rm -f "$SUDOERS" "$HELPER"
@@ -315,11 +399,28 @@ if [ "$ALLOW_ACTIONS" -eq 1 ]; then EXEC="$EXEC --allow-actions=true"; else EXEC
   printf '%s\n' "Wants=network-online.target"
   printf '\n%s\n' "[Service]"
   printf '%s\n' "User=$RUN_USER"
+  if [ -n "$RUN_HOME" ]; then
+    # Entorno explícito: el servicio no es una sesión de login, así que lo que no se declare aquí no
+    # existe (de ahí que `hermes` y la configuración del usuario no aparecieran con el usuario de sistema).
+    printf '%s\n' "Environment=HOME=$RUN_HOME"
+    printf '%s\n' "Environment=SHELL=$RUN_SHELL"
+    printf '%s\n' "Environment=PATH=$SERVICE_PATH"
+    RUN_UID="$(id -u "$RUN_USER" 2>/dev/null || true)"
+    if [ -n "$RUN_UID" ] && [ -d "/run/user/$RUN_UID" ]; then
+      printf '%s\n' "Environment=XDG_RUNTIME_DIR=/run/user/$RUN_UID"
+      printf '%s\n' "Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$RUN_UID/bus"
+    fi
+  fi
   printf '%s\n' "ExecStart=$EXEC"
   printf '%s\n' "Restart=always"
   printf '%s\n' "RestartSec=5"
   if [ "$ALLOW_ACTIONS" -eq 0 ]; then printf '%s\n' "NoNewPrivileges=yes"; fi
-  printf '%s\n' "ProtectHome=read-only"
+  if [ -n "$RUN_HOME" ]; then
+    # El home del usuario es donde vive su estado (Hermes escribe en ~/.hermes): tiene que poder escribir.
+    printf '%s\n' "ProtectHome=no"
+  else
+    printf '%s\n' "ProtectHome=read-only"
+  fi
   if [ "$ALLOW_ACTIONS" -eq 0 ]; then
     # Con acciones, el helper root hereda este espacio de nombres vía sudo: ProtectSystem/PrivateTmp
     # dejarían /usr, /etc y /var en solo lectura (apt y pacman fallarían) y /tmp vacío para el antivirus.
@@ -355,5 +456,8 @@ if command -v systemctl >/dev/null 2>&1; then
     command -v journalctl >/dev/null 2>&1 && journalctl -u "$UNIT_NAME" -n 20 --no-pager 2>/dev/null
     die "$UNIT_NAME no quedó activo: el conector no está funcionando (revisa «journalctl -u $UNIT_NAME -e»)"
   fi
+fi
+if [ -n "$RUN_HOME" ]; then
+  log "corre como $RUN_USER: hereda su home, su PATH y su shell ($RUN_SHELL); para el modo encerrado, reinstala con --run-as-service"
 fi
 log "listo: el servidor aparecerá en la ciudad en unos segundos (systemctl status $UNIT_NAME)"
