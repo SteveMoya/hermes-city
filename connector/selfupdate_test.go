@@ -48,18 +48,24 @@ func newUpdateEnv(t *testing.T, badSignature bool) *updateEnv {
 
 	// curl: anota la llamada y crea el fichero pedido (o imprime la URL efectiva si es -o /dev/null).
 	write("curl", `
-out=""; url=""; w=""
+out=""; url=""; w=""; follow=1
 while [ $# -gt 0 ]; do
   case $1 in
     -o) out=$2; shift 2 ;;
     -w) w=$2; shift 2 ;;
+    -L|--location) follow=0; shift ;;
     -*) shift ;;
     *) url=$1; shift ;;
   esac
 done
 printf 'curl|%s|%s\n' "$out" "$url" >> `+logPath+`
 if [ "$out" = /dev/null ]; then
-  printf 'https://github.com/o/r/releases/download/v9.9.9/SHA256SUMS'
+  # Realidad de GitHub: la PRIMERA redirección lleva el tag; si se sigue (-L) se acaba en el CDN firmado.
+  if [ "$follow" = 1 ]; then
+    printf 'https://github.com/o/r/releases/download/v9.9.9/SHA256SUMS'
+  else
+    printf 'https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sp=r&sig=x'
+  fi
   exit 0
 fi
 case $out in

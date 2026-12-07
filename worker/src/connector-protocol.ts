@@ -348,15 +348,18 @@ function parseActionResult(data: Obj): ConnectorActionMessage | null {
   if (typeof status !== "string" || !(ACTION_RESULT_STATUSES as readonly string[]).includes(status)) return null;
   // Fase 7: el canal de almacenamiento devuelve su carga útil aquí. Solo se exige que sea un objeto
   // (la forma fina de cada `op` la comprueba quien la consume); un `data` de otro tipo invalida el mensaje.
+  // `null` cuenta como «sin carga útil»: el connector manda `"data":null` cuando la operación falla
+  // (un puntero nulo tipado se serializa como null), y tratarlo como mensaje inválido hacía que el
+  // Durable Object lo descartara y la petición muriese con un 504 en vez de con su error.
   const payload = data["data"];
-  if (payload !== undefined && !isObject(payload)) return null;
+  if (payload !== undefined && payload !== null && !isObject(payload)) return null;
   const base = {
     type: "action.result" as const,
     actionId,
     status: status as (typeof ACTION_RESULT_STATUSES)[number],
     summary: adminText(data["summary"], 300),
   };
-  return payload === undefined ? base : { ...base, data: payload as unknown as StorageResponse };
+  return payload === undefined || payload === null ? base : { ...base, data: payload as unknown as StorageResponse };
 }
 
 /** Valida un mensaje del connector; null si no tiene forma conocida. */

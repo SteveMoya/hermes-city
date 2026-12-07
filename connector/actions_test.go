@@ -863,7 +863,7 @@ func TestAVScanPartialWhenClamscanCannotReadSomething(t *testing.T) {
 	m := newTestManager(t, true)
 	// Código 2 real de clamscan al recorrer /home sin root: avisos de permiso, pero sí escaneó.
 	runner := &fakeRunner{reply: func(string, []string) cmdResult {
-		return cmdResult{Code: 2, Stdout: []byte("WARNING: Permission denied: /home/otro/.ssh\n/var/tmp/eicar: Win.Test.EICAR_HDB-1 FOUND\n----------- SCAN SUMMARY -----------\nScanned files: 42\nInfected files: 1\nEnd Date: 2026-12-06 20:40:33\n")}
+		return cmdResult{Code: 2, Stdout: []byte("WARNING: Permission denied: /srv/privado/carpeta\n/var/tmp/eicar: Win.Test.EICAR_HDB-1 FOUND\n----------- SCAN SUMMARY -----------\nScanned files: 42\nInfected files: 1\nEnd Date: 2026-12-06 20:40:33\n")}
 	}}
 	m.run = runner.run
 	withBinaries(m, "clamscan")

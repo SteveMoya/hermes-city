@@ -230,10 +230,12 @@ cmd_self_update() {
   done
   (cd "$tmp" && sha256sum -c wanted.sums >/dev/null 2>&1) || die_update "el checksum no coincide: no se instala nada"
 
-  # Versión efectiva: con `latest` la dice la redirección de la descarga.
+  # Versión efectiva: con `latest` la dice la PRIMERA redirección (sin -L). Con -L curl termina en
+  # release-assets.githubusercontent.com ── la URL firmada del CDN, que no lleva el tag ── y el
+  # subcomando moría con «respuesta inesperada» (código 70) aunque la Release existiese.
   tag=$want
   if [ "$want" = latest ]; then
-    final=$(curl -fsSL -o /dev/null -w '%{url_effective}' "$base/SHA256SUMS") || die_update "no se pudo resolver la última versión"
+    final=$(curl -fsS -o /dev/null -w '%{redirect_url}' "$base/SHA256SUMS") || die_update "no se pudo resolver la última versión"
     case $final in
       */releases/download/*/*)
         tag=${final#*/releases/download/}

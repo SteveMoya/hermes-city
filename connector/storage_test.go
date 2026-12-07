@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"flag"
 	"os"
 	"path/filepath"
@@ -686,5 +687,30 @@ func TestStorageDoesNotWaitForRunningAction(t *testing.T) {
 	res := storageCall(t, m, "st-busy", "list", `{"path":"`+root+`"}`)
 	if res["status"] != "ok" {
 		t.Fatalf("la navegación esperó al escaneo: %+v", res)
+	}
+}
+
+func TestFailedStorageResultHasNoNullData(t *testing.T) {
+	// Un `*StorageResponse` nil dentro de `any` no es nil: sin esto viajaba como `"data":null` y el
+	// parser del Worker descartaba el mensaje, así que todo fallo acababa en un 504 del panel.
+	root := t.TempDir()
+	m := newStorageManager(t, []string{root}, false)
+	col := newMsgCollector()
+	m.attach(col.send)
+	t.Cleanup(func() { m.wait(); m.detach() })
+	m.handle(action("f-1", "storage.list", `{"path":"/no-existe"}`))
+	msg := col.waitFor(t, isResult("f-1"))
+	if msg["status"] == "ok" {
+		t.Fatalf("%+v", msg)
+	}
+	if data, ok := msg["data"]; ok && data != nil {
+		t.Fatalf("data debía faltar: %+v", msg)
+	}
+	encoded, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), `"data"`) {
+		t.Fatalf("no debe viajar data en un fallo: %s", encoded)
 	}
 }

@@ -179,6 +179,22 @@ describe("state: forma general y action.result", () => {
   it("summary ausente → cadena vacía (no rechaza)", () => {
     expect(parse({ type: "action.result", actionId: "abc-123", status: "ok" })).toMatchObject({ summary: "" });
   });
+
+  // Un puntero nulo tipado en Go se serializa como `"data":null`: tratarlo como mensaje inválido hacía
+  // que se descartara y la petición de almacenamiento muriese con un 504 en vez de con su error.
+  it("data null cuenta como «sin carga útil» y el mensaje llega", () => {
+    const msg = parse({ type: "action.result", actionId: "abc-123", status: "failed", summary: "No se pudo leer la ruta", data: null });
+    if (msg?.type !== "action.result") throw new Error("se esperaba action.result");
+    expect(msg.status).toBe("failed");
+    expect(msg.summary).toBe("No se pudo leer la ruta");
+    expect("data" in msg).toBe(false);
+  });
+
+  it("data con un objeto sigue viajando (canal de almacenamiento)", () => {
+    const msg = parse({ type: "action.result", actionId: "abc-123", status: "ok", summary: "", data: { op: "list" } });
+    if (msg?.type !== "action.result") throw new Error("se esperaba action.result");
+    expect(msg.data).toEqual({ op: "list" });
+  });
 });
 
 describe("action.result con data (canal de almacenamiento, Fase 7)", () => {
@@ -196,8 +212,17 @@ describe("action.result con data (canal de almacenamiento, Fase 7)", () => {
     expect("data" in msg).toBe(false);
   });
 
-  it.each([["texto", "nada"], ["lista", [1, 2]], ["null", null], ["número", 3]])( "rechaza data de tipo %s", (_name, data) => {
+  // `null` se acepta como «sin carga útil»; antes se rechazaba y eso hacía que el DO descartara el
+  // mensaje de un fallo de almacenamiento, dejando la petición en un 504 sin explicación.
+  it.each([["texto", "nada"], ["lista", [1, 2]], ["número", 3]])( "rechaza data de tipo %s", (_name, data) => {
     expect(parse({ type: "action.result", actionId: id, status: "ok", summary: "", data })).toBeNull();
+  });
+
+  it("data null se acepta y no viaja como propiedad", () => {
+    const msg = parse({ type: "action.result", actionId: id, status: "failed", summary: "No se pudo leer la ruta", data: null });
+    if (msg?.type !== "action.result") throw new Error("se esperaba action.result");
+    expect(msg.summary).toBe("No se pudo leer la ruta");
+    expect("data" in msg).toBe(false);
   });
 
   it("un action.result grande (descarga en base64) pasa del tope normal, pero un state grande no", () => {

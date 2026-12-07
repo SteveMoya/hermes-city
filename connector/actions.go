@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -308,7 +309,23 @@ func (m *ActionManager) emitResult(actionID, status, summary string) {
 
 // emitResultData lleva además la carga útil del canal de almacenamiento (StorageResponse).
 func (m *ActionManager) emitResultData(actionID, status, summary string, data any) {
-	m.emit(actionResultMessage{Type: "action.result", ActionID: actionID, Status: status, Summary: summarize(summary), Data: data})
+	m.emit(actionResultMessage{Type: "action.result", ActionID: actionID, Status: status, Summary: summarize(summary), Data: nilablePayload(data)})
+}
+
+// nilablePayload convierte un puntero nulo tipado en nil de verdad: dentro de un `any`, un
+// `*StorageResponse` nil NO es nil, así que `omitempty` no lo omitía y viajaba como `"data":null`.
+func nilablePayload(v any) any {
+	if v == nil {
+		return nil
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Ptr, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		if rv.IsNil() {
+			return nil
+		}
+	}
+	return v
 }
 
 // emitCapabilities reanuncia las capacidades sin reconectar (mensaje `capabilities` del contrato).
@@ -583,6 +600,11 @@ func (m *ActionManager) startStorage(actionID string, req actionRequest) {
 			defer m.writeMu.Unlock()
 		}
 		status, summary, data, _ := m.execute(req)
+		if status != "ok" {
+			// Un fallo del almacenamiento se registra con su motivo: sin esto, un fallo del connector se
+			// ve en el panel como un 504 del Durable Object y en el servidor no queda ni rastro.
+			m.log.Warn("almacenamiento fallido", "id", truncateRunes(actionID, 40), "op", truncateRunes(req.Action, 40), "estado", status, "motivo", truncateRunes(summary, 120))
+		}
 		m.emitResultData(actionID, status, summary, data)
 	}()
 }
