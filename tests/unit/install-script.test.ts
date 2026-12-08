@@ -83,9 +83,21 @@ cp "$FIXTURES/$(basename "$url")" "$out"`);
 esac`,
   );
   for (const name of ["usermod", "gpasswd"]) stub(name, `echo "${name} $*" >> "$STUB_LOG"\nexit 0`);
-  for (const name of ["useradd", "userdel", "groupdel", "chown", "visudo", "apt-get", "dnf", "pacman"]) {
-    stub(name, `echo "${name} $*" >> "$STUB_LOG"\n[ "${name}" = visudo ] && [ -n "\${FAKE_VISUDO_FAIL:-}" ] && exit 1\nexit 0`);
+  for (const name of ["useradd", "userdel", "groupdel", "chown", "apt-get", "dnf", "pacman"]) {
+    stub(name, `echo "${name} $*" >> "$STUB_LOG"\nexit 0`);
   }
+  // visudo -cf <fichero>: FAKE_VISUDO_FAIL lo rechaza todo; FAKE_VISUDO_SUDO_RS imita a sudo-rs, que no
+  // conoce `Defaults … requiretty` («unknown setting») y acepta el resto de la regla.
+  stub(
+    "visudo",
+    `echo "visudo $*" >> "$STUB_LOG"
+for f in "$@"; do :; done
+if [ -n "\${FAKE_VISUDO_FAIL:-}" ]; then echo "visudo: stub: regla rechazada" >&2; exit 1; fi
+if [ -n "\${FAKE_VISUDO_SUDO_RS:-}" ] && grep -q requiretty "$f"; then
+  echo "$f:2:30: syntax error: unknown setting: 'requiretty'" >&2; exit 1
+fi
+exit 0`,
+  );
   // runuser: emula `register` escribiendo la config que indique --config (salvo FAKE_REGISTER_FAIL,
   // que simula un token caducado o ya usado).
   stub(
@@ -296,6 +308,54 @@ describe("public/install.sh", () => {
     expect(r.out).toMatch(/--allow-files/);
     expect(r.calls).not.toContain("curl");
     expect(installed("usr/local/bin/agents-city-connector")).toBe(false);
+  });
+
+  // Regresión: sudo-rs (Ubuntu reciente) rechazaba `Defaults!<helper> !requiretty` y el instalador abortaba.
+  // La regla debe ser válida con sudo-rs y conservar el significado de los flags con el sudo clásico.
+  const GRANTS = ["updates-apply", "reboot", "kill *", "self-update *", "install-clamav"];
+  const grantsOf = (sudoers: string) => {
+    const rule = sudoers.split("\n").find((l) => /^agentscity\s+ALL=\(root\)\s+NOPASSWD:/.test(l)) ?? "";
+    return rule.replace(/^.*NOPASSWD:\s*/, "").split(",").map((g) => g.trim().replace(/^\S*agents-city-helper\s*/, ""));
+  };
+
+  describe.each([
+    ["solo --allow-actions", ["--allow-actions"]],
+    ["--allow-actions con --allow-files=<dir>", ["--allow-actions", "--allow-files=/srv/app,/var/www"]],
+    ["--allow-files-all", ["--allow-files-all"]],
+    ["panel completo (--allow-pty --allow-actions --allow-files-all --allow-files-write --no-docker-group)", ["--allow-pty", "--allow-actions", "--allow-files-all", "--allow-files-write", "--no-docker-group"]],
+  ])("regla de sudoers con %s", (_name, flags) => {
+    it("sudo-rs: sin requiretty, mismos permisos, 0440, termina en salto de línea", () => {
+      const r = run([...base, ...flags], { FAKE_VISUDO_SUDO_RS: "1" });
+      expect(r.status, r.out).toBe(0);
+      const file = join(root, "etc/sudoers.d/agents-city");
+      expect(statSync(file).mode & 0o777).toBe(0o440);
+      const sudoers = readFileSync(file, "utf8");
+      expect(sudoers).not.toContain("requiretty");
+      expect(sudoers.endsWith("\n")).toBe(true);
+      expect(grantsOf(sudoers)).toEqual(GRANTS);
+      expect(sudoers).not.toMatch(/ALL=\(ALL\)|NOPASSWD:\s*ALL/);
+      expect(sudoers).not.toContain(SECRET);
+      expect(installed("etc/sudoers.d/agents-city.new")).toBe(false);
+    });
+
+    it("sudo clásico: conserva `!requiretty` y los mismos permisos", () => {
+      const r = run([...base, ...flags]);
+      expect(r.status, r.out).toBe(0);
+      const sudoers = readFileSync(join(root, "etc/sudoers.d/agents-city"), "utf8");
+      expect(sudoers).toContain("Defaults!/usr/local/libexec/agents-city-helper !requiretty");
+      expect(grantsOf(sudoers)).toEqual(GRANTS);
+      expect(r.calls.match(/visudo -cf/g)).toHaveLength(1);
+    });
+  });
+
+  it("si visudo rechaza la regla, el error muestra la regla y la salida de visudo, sin el token", () => {
+    const r = run([...base, "--allow-actions"], { FAKE_VISUDO_FAIL: "1" });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain("regla de sudoers generada");
+    expect(r.out).toContain("agentscity ALL=(root) NOPASSWD: /usr/local/libexec/agents-city-helper updates-apply");
+    expect(r.out).toContain("salida de visudo");
+    expect(r.out).toContain("visudo: stub: regla rechazada");
+    expect(r.out).not.toContain(SECRET);
   });
 
   it("si visudo rechaza el sudoers, lo borra y aborta", () => {

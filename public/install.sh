@@ -332,16 +332,31 @@ if [ "$ALLOW_ACTIONS" -eq 1 ]; then
   command -v visudo >/dev/null 2>&1 || die "visudo no está disponible: no se puede validar sudoers"
   mkdir -p "$(dirname "$SUDOERS")"
   HELPER_PATH="/usr/local/libexec/agents-city-helper"
-  {
-    printf '%s\n' "# Agents City: el usuario del servicio solo puede ejecutar el helper (nada más)."
-    printf '%s\n' "Defaults!$HELPER_PATH !requiretty"
-    # Subcomandos explícitos (el helper valida además sus argumentos): nunca «helper *».
-    printf '%s\n' "$RUN_USER ALL=(root) NOPASSWD: $HELPER_PATH updates-apply, $HELPER_PATH reboot, $HELPER_PATH kill *, $HELPER_PATH self-update *, $HELPER_PATH install-clamav"
-  } > "$SUDOERS.new"
-  chmod 0440 "$SUDOERS.new"
-  if ! visudo -cf "$SUDOERS.new" >/dev/null 2>&1; then
-    rm -f "$SUDOERS.new" "$SUDOERS"
-    die "visudo rechazó la regla de sudoers: abortado (el binario y el helper ya instalados no están en uso; usa --uninstall para quitarlos)"
+  # `Defaults!<helper> !requiretty` solo lo entiende el sudo clásico (sudo-rs, el de Ubuntu reciente, no
+  # implementa `requiretty` y lo rechaza como «unknown setting»). Primero se prueba la regla completa
+  # (sudo clásico, donde en algunas distros requiretty viene activo) y, si visudo la rechaza, se repite
+  # sin esa línea: así sirve a ambos sin adivinar qué sudo hay. Ninguna regla contiene el token.
+  write_sudoers() {
+    rm -f "$SUDOERS.new"
+    {
+      printf '%s\n' "# Agents City: el usuario del servicio solo puede ejecutar el helper (nada más)."
+      [ "$1" = "with-requiretty" ] && printf '%s\n' "Defaults!$HELPER_PATH !requiretty"
+      # Subcomandos explícitos (el helper valida además sus argumentos): nunca «helper *».
+      printf '%s\n' "$RUN_USER ALL=(root) NOPASSWD: $HELPER_PATH updates-apply, $HELPER_PATH reboot, $HELPER_PATH kill *, $HELPER_PATH self-update *, $HELPER_PATH install-clamav"
+    } > "$SUDOERS.new"
+    chmod 0440 "$SUDOERS.new"
+  }
+  write_sudoers with-requiretty
+  if ! VISUDO_OUT="$(visudo -cf "$SUDOERS.new" 2>&1)"; then
+    write_sudoers plain
+    if ! VISUDO_OUT="$(visudo -cf "$SUDOERS.new" 2>&1)"; then
+      printf '%s\n' "agents-city: regla de sudoers generada:" >&2
+      sed 's/^/  | /' "$SUDOERS.new" >&2
+      printf '%s\n' "agents-city: salida de visudo:" >&2
+      printf '%s\n' "$VISUDO_OUT" | sed 's/^/  | /' >&2
+      rm -f "$SUDOERS.new" "$SUDOERS"
+      die "visudo rechazó la regla de sudoers: abortado (el binario y el helper ya instalados no están en uso; usa --uninstall para quitarlos)"
+    fi
   fi
   mv -f "$SUDOERS.new" "$SUDOERS"
   if [ -n "$RUN_HOME" ]; then
