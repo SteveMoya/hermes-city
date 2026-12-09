@@ -220,6 +220,8 @@ export class WorldRoom extends DurableObject<Env> {
   private readonly admin: D1AdminRepository;
   /** Servidores de los que ya se avisó «sin conexión» (evita una consulta a D1 por alarma). */
   private readonly offlineNotified = new Set<string>();
+  /** Primera vez que esta sala vio caído a un servidor sin latido conocido (memoria). */
+  private readonly offlineSeenAt = new Map<string, number>();
   /** Última instantánea de Hermes pendiente por servidor (se procesan en serie, la más nueva gana). */
   private readonly hermesLatest = new Map<string, HermesSnapshot>();
   private hermesDraining: Promise<void> | null = null;
@@ -1222,19 +1224,32 @@ export class WorldRoom extends DurableObject<Env> {
     }
   }
 
-  /** Alarma: cierra por timeout las acciones vencidas y avisa de servidores offline ≥ 2 min. */
+  /**
+   * Alarma: cierra por timeout las acciones vencidas y avisa de servidores caídos ≥ 2 min.
+   * «Caído» = connector offline O estado derivado offline (p. ej. telemetría vieja sin connector).
+   * Sin latido conocido se cuenta desde la primera vez que esta sala lo ve caído.
+   */
   private async maintainAdmin(now: number): Promise<void> {
     await this.admin.expireStale(this.env.WORLD_ID, now);
     for (const building of this.world?.buildings ?? []) {
       const info = building.connector;
-      if (info?.status !== "offline" || this.offlineNotified.has(building.id)) continue;
-      if (!shouldNotifyOffline(info.lastHeartbeatAt ?? null, now, null)) continue;
+      const down = info?.status === "offline" || (info?.status !== "online" && building.state === "offline");
+      if (!down) {
+        this.offlineSeenAt.delete(building.id);
+        // Recuperado por otra vía distinta del connector (telemetría de nuevo): cierra el aviso abierto.
+        if (this.offlineNotified.has(building.id) && info?.status !== "offline") await this.noteConnectorOnline(building.id);
+        continue;
+      }
+      if (this.offlineNotified.has(building.id)) continue;
+      if (!this.offlineSeenAt.has(building.id)) this.offlineSeenAt.set(building.id, now);
+      const since = info?.lastHeartbeatAt ?? building.metrics?.measuredAt ?? new Date(this.offlineSeenAt.get(building.id) ?? now).toISOString();
+      if (!shouldNotifyOffline(since, now, null)) continue;
       const last = await this.admin.lastConnectivityNotice(building.id);
       if (last === "server.offline") {
         this.offlineNotified.add(building.id);
         continue;
       }
-      if (shouldNotifyOffline(info.lastHeartbeatAt ?? null, now, last)) {
+      if (shouldNotifyOffline(since, now, last)) {
         await this.notify(building.id, [OFFLINE_NOTIFICATION], new Date(now).toISOString());
         this.offlineNotified.add(building.id);
       }
