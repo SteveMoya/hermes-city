@@ -126,11 +126,14 @@ export function evaluateRules(world: World, open: readonly Alert[], ctx: RuleCon
 }
 
 /**
- * Estado derivado de un servidor. Solo se deriva si el servidor tiene telemetría: sin
- * métricas no afirmamos nada y se conserva el estado guardado (editable por REST).
+ * Estado derivado de un servidor. Un connector `offline` manda siempre: las métricas viven solo
+ * en memoria del Durable Object, así que tras un reinicio pueden faltar (o estar rancias) y el
+ * servidor apagado seguiría figurando como sano. Si no hay connector caído y tampoco métricas,
+ * no afirmamos nada y se conserva el estado guardado (editable por REST).
  * Prioridad: sin heartbeat → offline; alerta critical → critical; warning → warning; si no, healthy.
  */
 export function deriveBuildingState(building: Building, openAlerts: readonly Alert[]): ServerState {
+  if (building.connector?.status === "offline") return "offline";
   if (building.metrics === null) return building.state;
   const own = openAlerts.filter((a) => a.buildingId === building.id && a.resolvedAt === null);
   if (own.some((a) => a.rule === "heartbeat_missing")) return "offline";

@@ -1079,6 +1079,8 @@ export class WorldRoom extends DurableObject<Env> {
     await this.closeBuildingTerminals(building.id, reason, false);
     // Sin connector no sabemos qué hacen los agentes de Hermes: offline, nunca un estado inventado.
     await this.applyStateUpdates(offlineUpdates(building, new Date().toISOString()));
+    // El estado del edificio depende del connector: reevaluar ya, sin esperar a la siguiente alarma.
+    await this.runRules(Date.now());
   }
 
   /** Alarma: connectors sin heartbeat > 45 s y terminales inactivas o demasiado largas. */

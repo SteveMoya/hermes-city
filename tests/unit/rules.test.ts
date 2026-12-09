@@ -156,6 +156,18 @@ describe("estado derivado del servidor", () => {
   it("sin telemetría conserva el estado guardado", () => {
     expect(deriveBuildingState(building({ metrics: null, state: "warning" }), [])).toBe("warning");
   });
+  it("connector offline => offline aunque no haya métricas (p. ej. tras reiniciar el Durable Object)", () => {
+    const connector = { id: "c1", status: "offline" as const, version: null, hostname: null, lastHeartbeatAt: null, terminalEnabled: false };
+    expect(deriveBuildingState(building({ metrics: null, state: "healthy", connector }), [])).toBe("offline");
+  });
+  it("connector offline => offline aunque la última métrica sea reciente", () => {
+    const connector = { id: "c1", status: "offline" as const, version: null, hostname: null, lastHeartbeatAt: null, terminalEnabled: false };
+    expect(deriveBuildingState(building({ state: "healthy", connector }), [])).toBe("offline");
+  });
+  it("connector online sin métricas conserva el estado guardado", () => {
+    const connector = { id: "c1", status: "online" as const, version: null, hostname: null, lastHeartbeatAt: iso(1_000), terminalEnabled: false };
+    expect(deriveBuildingState(building({ metrics: null, state: "warning", connector }), [])).toBe("warning");
+  });
   it("ignora alertas resueltas o de otros servidores", () => {
     const other = open({ rule: "disk_high", severity: "critical", buildingId: "b2", agentId: null, message: "x" });
     const resolved = { ...open({ rule: "disk_high", severity: "critical", buildingId: "b1", agentId: null, message: "x" }, "r"), resolvedAt: iso(0) };
