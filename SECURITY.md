@@ -39,6 +39,13 @@ Interesa especialmente lo que permita, sin ser administrador:
   la lista cerrada y lee contenido. En un host con `--allow-files-write`, `files:write` equivale a
   ejecutar código como el usuario del servicio: concédelo como concederías un shell. Una clave creada
   antes de existir este alcance no lo gana: pierde la escritura hasta que se emita otra.
+- Terminal de solo lectura con clave (alcance `terminal:readonly`, solo claves de API por ahora):
+  `POST /api/buildings/:id/terminal/exec` ejecuta UN comando exacto de la lista cerrada y devuelve su
+  salida (30 s y 256 KiB como máximo). Mismas condiciones que la terminal web de solo lectura
+  (connector en línea; no exige la terminal completa habilitada ni `--allow-pty`) y misma auditoría,
+  con actor `key:<id>`: apertura, comando y cierre; un comando fuera de la lista queda anotado como
+  rechazado y nunca llega al servidor. Sin `AES_KEY` responde 503. La terminal completa (PTY) sigue
+  sin estar disponible para ninguna clave, y `/ws/terminal` y `/ws/world` siguen cerrados a toda clave.
 - Cada tipo de clave vale en una sola superficie: las de API en `/api/…` y las de MCP en `/mcp`
   (`docs/MCP.md`); cruzarlas responde 403. `/mcp` solo acepta `Authorization: Bearer`: ni la cookie de
   sesión, ni el modo de desarrollo, ni Access lo autentican. Las herramientas MCP pasan por la misma
