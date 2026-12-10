@@ -25,6 +25,7 @@
     "../src/lib/types.ts",
     "../src/lib/protocol.ts",
     "../src/lib/admin-protocol.ts",
+    "../src/lib/keys-protocol.ts",
     "../tests/unit/rules.test.ts",
     "../tests/unit/validation.test.ts",
     "../tests/unit/jwt.test.ts",
