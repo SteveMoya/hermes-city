@@ -328,7 +328,8 @@ const delegatedRequests = new WeakMap<Request, DelegatedKey>();
  * Debe ser el PRIMER middleware de la aplicación: anota en el contexto si la petición es un despacho
  * interno, antes de que otro middleware (el tope de cuerpo) sustituya `c.req.raw` por otro objeto.
  * Las variables del contexto no las puede fijar un cliente. Sin este middleware un despacho interno
- * no se reconoce y responde 401 (falla cerrado).
+ * no se reconoce: con administrador configurado responde 401 (falla cerrado), pero con
+ * `DEV_AUTH_BYPASS` se atendería como actor `dev`. No lo muevas ni lo quites.
  */
 export function captureDelegatedKey(): MiddlewareHandler<AuthAppEnv> {
   return async (c, next) => {

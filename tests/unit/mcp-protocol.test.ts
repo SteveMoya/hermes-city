@@ -96,6 +96,18 @@ describe("protocolo MCP sobre POST /mcp (sin estado, respuesta JSON)", () => {
     expect(missing.reply.result?.["protocolVersion"]).toBe(MCP_PROTOCOL_VERSION);
   });
 
+  it("initialize con un protocolVersion que no es texto responde JSON-RPC con la versión por defecto, no un 500", async () => {
+    const h = await createHarness();
+    const key = await seedKey(h, ["read"]);
+    // `{ toString: "x" }` hacía lanzar a String(); tampoco valen números, listas ni null.
+    for (const protocolVersion of [{ toString: "x" }, { valueOf: 1, toString: null }, 20251125, ["2025-11-25"], null, true]) {
+      const { status, reply } = await rpc(h, key.secret, { jsonrpc: "2.0", id: 7, method: "initialize", params: { protocolVersion } });
+      expect(status).toBe(200);
+      expect(reply.error).toBeUndefined();
+      expect(reply.result?.["protocolVersion"]).toBe(MCP_PROTOCOL_VERSION);
+    }
+  });
+
   it("notifications/initialized (y cualquier notificación) → 202 sin cuerpo", async () => {
     const h = await createHarness();
     const key = await seedKey(h, ["read"]);

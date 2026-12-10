@@ -156,7 +156,8 @@ export function createMcpRoutes(dispatch: InternalDispatch): Hono<AppEnv> {
     switch (method) {
       case "initialize": {
         const requested = isRecord(params) ? params["protocolVersion"] : undefined;
-        const protocolVersion = (MCP_SUPPORTED_VERSIONS as readonly string[]).includes(String(requested)) ? String(requested) : MCP_PROTOCOL_VERSION;
+        // Solo un texto puede ser una versión: cualquier otro tipo (también un objeto hostil) cae a la versión por defecto.
+        const protocolVersion = typeof requested === "string" && (MCP_SUPPORTED_VERSIONS as readonly string[]).includes(requested) ? requested : MCP_PROTOCOL_VERSION;
         return rpcResult(c, id, { protocolVersion, capabilities: { tools: { listChanged: false } }, serverInfo: SERVER_INFO, instructions: INSTRUCTIONS });
       }
       case "ping":
