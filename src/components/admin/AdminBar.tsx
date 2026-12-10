@@ -1,5 +1,5 @@
 // Barra de administración (Fase 4): compacta, arriba, usable en móvil. Servidores, Conectores,
-// Auditoría, usuario y Cerrar sesión, más el aviso de caducidad de la sesión a 5 min.
+// Claves, Auditoría, usuario y Cerrar sesión, más el aviso de caducidad de la sesión a 5 min.
 import { useEffect, useState } from "react";
 import DayNightSelect from "../DayNightSelect";
 import NotificationBell from "../NotificationBell";
@@ -15,6 +15,8 @@ export interface AdminBarProps {
   onDayNight: (mode: DayNightChoice) => void;
   onOpenServers: () => void;
   onOpenConnectors: () => void;
+  /** Abre la vista de claves de agente (API y MCP). */
+  onOpenKeys: () => void;
   onOpenAudit: () => void;
   /** Abre la vista de administración de un servidor (desde una notificación). */
   onOpenServerAdmin: (buildingId: string) => void;
@@ -24,7 +26,7 @@ export interface AdminBarProps {
 const barButton =
   "inline-flex h-8 shrink-0 items-center border border-line bg-panel px-1.5 text-[10px] uppercase tracking-[0.04em] min-[480px]:px-2.5 min-[480px]:text-[11px] min-[480px]:tracking-[0.12em] text-ink hover:border-accent hover:text-accent motion-safe:transition-colors";
 
-export default function AdminBar({ username, expiresAt, demo, dayNight, onDayNight, onOpenServers, onOpenConnectors, onOpenAudit, onOpenServerAdmin, onLogout }: AdminBarProps) {
+export default function AdminBar({ username, expiresAt, demo, dayNight, onDayNight, onOpenServers, onOpenConnectors, onOpenKeys, onOpenAudit, onOpenServerAdmin, onLogout }: AdminBarProps) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!expiresAt) return;
@@ -45,6 +47,9 @@ export default function AdminBar({ username, expiresAt, demo, dayNight, onDayNig
       </button>
       <button type="button" data-testid="admin-connectors" className={barButton} onClick={onOpenConnectors}>
         Conectores
+      </button>
+      <button type="button" data-testid="admin-keys" className={barButton} onClick={onOpenKeys}>
+        Claves
       </button>
       <button type="button" data-testid="admin-audit" className={barButton} onClick={onOpenAudit}>
         Auditoría

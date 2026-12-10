@@ -84,7 +84,8 @@ const DAY_MS = 86_400_000;
 function span(ms: number): string {
   if (ms < HOUR_MS) return "menos de 1 h";
   if (ms < DAY_MS) return `${Math.floor(ms / HOUR_MS)} h`;
-  const days = Math.floor(ms / DAY_MS);
+  // Redondeo al día más cercano: una clave recién creada a 7 días se lee «en 7 días», no «en 6».
+  const days = Math.round(ms / DAY_MS);
   return `${days} ${days === 1 ? "día" : "días"}`;
 }
 
