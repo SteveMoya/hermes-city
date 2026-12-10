@@ -660,6 +660,19 @@ app.post("/api/keys", async (c) => {
   return c.json(body, 201);
 });
 
+/**
+ * Cierra en el host las sesiones PTY abiertas de una clave (todas, o las de un servidor). Un fallo del
+ * objeto no deshace la revocación ya guardada: la clave deja de autenticar igualmente, cada escritura
+ * vuelve a exigir la concesión y el host cierra por inactividad.
+ */
+async function closeKeyTerminals(env: Env, keyId: string, buildingId: string | null, reason: string): Promise<void> {
+  try {
+    await room(env).keyPtyRevoked(keyId, buildingId, reason);
+  } catch (error) {
+    console.error(JSON.stringify({ level: "error", msg: "api: no se pudieron cerrar las terminales de la clave", error: String(error) }));
+  }
+}
+
 /** Revocación inmediata e idempotente. Nunca depende de AES_KEY ni de la auditoría (como la del connector). */
 app.post("/api/keys/:id/revoke", async (c) => {
   const denied = denyAgentKey(c);
@@ -671,6 +684,8 @@ app.post("/api/keys/:id/revoke", async (c) => {
   if (!current) return c.json({ error: `No existe la clave ${id}` }, 404);
   const revoked = await store.revoke(c.env.WORLD_ID, id, new Date().toISOString());
   if (!revoked) return c.json({ error: `No existe la clave ${id}` }, 404);
+  // Revocación efectiva: sus terminales abiertas se cierran YA en el host (también si ya estaba revocada).
+  await closeKeyTerminals(c.env, id, null, "clave revocada");
   if (current.revokedAt === null) {
     try {
       await writeAudit(c.env, { buildingId: AUTH_AUDIT_BUILDING, sessionId: null, actor: actorOf(c), kind: "key.revoke", mode: null, detail: `clave=${id} prefijo=${revoked.prefix}` });
@@ -715,6 +730,8 @@ app.put("/api/keys/:id/pty/:buildingId", async (c) => {
     await store.setPtyGrant(id, buildingId, true, actorOf(c), nowIso);
   } else {
     await store.setPtyGrant(id, buildingId, false, actorOf(c), nowIso);
+    // Retirar la concesión cierra YA las terminales que esta clave tenga abiertas en ese servidor.
+    await closeKeyTerminals(c.env, id, buildingId, "concesión de terminal retirada");
     try {
       await writeAudit(c.env, { buildingId, sessionId: null, actor: actorOf(c), kind: "key.pty.revoke", mode: "pty", detail });
     } catch (error) {
