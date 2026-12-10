@@ -344,9 +344,14 @@ describe("variantes de ruta: ninguna llega a una ruta de administrador sin sesi�
 
   it("cabeceras que suplantan identidad (X-AC-*, Cf-Access, Authorization, X-Forwarded-User) no dan acceso", async () => {
     const h = await createHarness();
-    const res = await h.request(`${ORIGIN}/api/world`, {
-      headers: { "X-AC-Actor": "steve", "X-AC-Role": "admin", "X-AC-Client": "web", "Cf-Access-Authenticated-User-Email": "steve@example.com", "X-Forwarded-User": "steve", Authorization: "Basic c3RldmU6eA==" },
-    });
-    expect(res.status).toBe(401);
+    const spoofed = { "X-AC-Actor": "steve", "X-AC-Role": "admin", "X-AC-Client": "web", "Cf-Access-Authenticated-User-Email": "steve@example.com", "X-Forwarded-User": "steve" };
+    // Fase 10: Authorization ya no se ignora siempre. Un Bearer `ack_…` se evalúa como clave de agente
+    // (agent-keys-guard.test.ts); cualquier OTRO Authorization sigue sin conceder nada, y uno con forma
+    // de clave pero inventado tampoco.
+    for (const authorization of ["Basic c3RldmU6eA==", "Bearer steve", "Bearer admin", `Bearer ack_api_${"A".repeat(43)}`, "Bearer ack_api_inventada", "Bearer ack_"]) {
+      const res = await h.request(`${ORIGIN}/api/world`, { headers: { ...spoofed, Authorization: authorization } });
+      expect(res.status, authorization.slice(0, 14)).toBe(401);
+    }
+    untouched(h);
   });
 });

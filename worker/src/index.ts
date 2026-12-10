@@ -7,7 +7,7 @@ import { cors } from "hono/cors";
 import { CLIENT_HEADER, type ConnectorTokenResponse } from "../../src/lib/protocol";
 import { D1AdminRepository } from "./admin-db";
 import { openAuditRecord, type AuditInput } from "./audit";
-import { authorize, DEV_ORIGINS, originMatches, type AuthVariables } from "./auth";
+import { authorize, denyKeyWithoutScope, DEV_ORIGINS, originMatches, type AuthVariables } from "./auth";
 import { authRoutes } from "./auth-routes";
 import { writeAuditEntry } from "./audit-log";
 import { D1ConnectorRepository } from "./connector-db";
@@ -16,6 +16,7 @@ import { auditKeyErrorMessage, importAuditKey, randomToken, sha256Hex } from "./
 import { D1WorldRepository, RepoError, type WorldRepository } from "./db";
 import type { Env } from "./env";
 import { resolveAuthMode } from "./jwt";
+import { actionScope } from "./key-scopes";
 import { storageRoutes } from "./storage-route";
 import {
   isValidActionId,
@@ -444,7 +445,12 @@ app.post("/api/buildings/:id/actions", async (c) => {
   const store = adminRepo(c.env);
   const name = await store.buildingName(c.env.WORLD_ID, buildingId);
   if (name === null) return c.json({ error: `No existe el servidor ${buildingId}` }, 404);
-  const parsed = parseActionRequest(await readJson(c), name);
+  const body = await readJson(c);
+  // Clave de agente: `proc.list` pide `read`; cualquier otra acción, `actions`. Se decide con el cuerpo
+  // tal cual llegó y ANTES de validar, auditar o despachar nada.
+  const keyDenied = await denyKeyWithoutScope(c, actionScope(body));
+  if (keyDenied) return keyDenied;
+  const parsed = parseActionRequest(body, name);
   if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
   const { action, args } = parsed.value;
 
