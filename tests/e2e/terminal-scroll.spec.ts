@@ -61,16 +61,45 @@ async function openPty(page: Page, api: MockApi, term: TerminalMock): Promise<vo
     connector: { id: "c-1", status: "online", version: "0.4.0", hostname: "vps-demo.example", lastHeartbeatAt: AT, terminalEnabled: true },
     at: AT,
   });
-  const resizesBefore = term.received.filter((m) => m["type"] === "term.resize").length;
   await page.getByTestId("open-terminal-pty").click();
   await page.getByTestId("terminal-pty-checkbox").check();
   await page.getByTestId("terminal-pty-open").click();
   await expect(page.getByTestId("terminal-dialog")).toHaveAttribute("data-phase", "ready");
-  // Al desaparecer la confirmación la salida crece y xterm se reajusta (term.resize). Con
-  // SwiftShader ese fotograma puede tardar: sin esperarlo, el historial se mediría a medias.
+  // Al desaparecer la confirmación la salida crece y xterm se reajusta. Con SwiftShader ese
+  // fotograma puede tardar: sin esperarlo, el historial se mediría a medias. El tamaño ajustado
+  // llega al servidor en `term.resize` o, si el ajuste ocurrió antes de abrir la sesión, ya dentro
+  // de `term.open`: se espera al estado (salida llena y servidor al día), no a un mensaje concreto.
   await expect
-    .poll(() => term.received.filter((m) => m["type"] === "term.resize").length, { timeout: 30_000 })
-    .toBeGreaterThan(resizesBefore);
+    .poll(
+      async () => {
+        const fit = await fitState(page);
+        return fit.rows > 0 && fit.freeRows < 2 && sessionSize(term).rows === fit.rows;
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+}
+
+/**
+ * Tamaño que conoce el servidor: el del último `term.open` o `term.resize`. El cliente solo manda
+ * `term.resize` si el tamaño cambió DESPUÉS de abrir la sesión; cuando xterm se ajusta antes, el
+ * tamaño definitivo viaja en `term.open` y no hay ningún `term.resize`.
+ */
+function sessionSize(term: TerminalMock): { cols: number; rows: number } {
+  const last = term.received.filter((m) => m["type"] === "term.open" || m["type"] === "term.resize").at(-1);
+  return { cols: Number(last?.["cols"] ?? 0), rows: Number(last?.["rows"] ?? 0) };
+}
+
+/** Filas que pinta xterm y cuántas más cabrían en la salida (0 o 1 cuando ya se ajustó). */
+async function fitState(page: Page): Promise<{ rows: number; freeRows: number }> {
+  return output(page).evaluate((el) => {
+    const rows = el.querySelectorAll(".xterm-rows > div");
+    const cell = rows[0]?.getBoundingClientRect().height ?? 0;
+    if (rows.length === 0 || cell === 0) return { rows: 0, freeRows: Number.POSITIVE_INFINITY };
+    const style = getComputedStyle(el);
+    const inner = el.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+    return { rows: rows.length, freeRows: Math.floor((inner - rows.length * cell) / cell) };
+  });
 }
 
 function output(page: Page): Locator {
@@ -261,12 +290,8 @@ test.describe("móvil 390×844", () => {
     // La salida se queda con el alto disponible: más de un tercio de la pantalla.
     expect(await heightOf(output(page))).toBeGreaterThanOrEqual(300);
     // xterm se reajustó al ancho del móvil: menos columnas que las 80 por defecto.
-    await expect
-      .poll(() => term.received.filter((m) => m["type"] === "term.resize").length)
-      .toBeGreaterThanOrEqual(1);
-    const resize = term.received.filter((m) => m["type"] === "term.resize").at(-1);
-    expect(Number(resize?.["cols"])).toBeGreaterThan(20);
-    expect(Number(resize?.["cols"])).toBeLessThan(80);
+    await expect.poll(() => sessionSize(term).cols).toBeLessThan(80);
+    expect(sessionSize(term).cols).toBeGreaterThan(20);
 
     await page.getByTestId("terminal-command-button").first().tap();
     const full = await waitForHistory(page, 150);
@@ -329,9 +354,9 @@ test.describe("móvil apaisado 844×390", () => {
 
     // Antes quedaban 2 filas (41 px): ahora la salida conserva alto útil.
     expect(await heightOf(output(page))).toBeGreaterThanOrEqual(110);
-    await expect
-      .poll(() => Number(term.received.filter((m) => m["type"] === "term.resize").at(-1)?.["rows"] ?? 0))
-      .toBeGreaterThanOrEqual(6);
+    await expect.poll(() => sessionSize(term).rows).toBeGreaterThanOrEqual(6);
+    // …y no las 24 por defecto: el servidor conoce el tamaño ya ajustado a la pantalla apaisada.
+    await expect.poll(async () => sessionSize(term).rows === (await fitState(page)).rows).toBe(true);
 
     // Controles dentro de la pantalla y utilizables.
     for (const id of ["terminal-close", "terminal-run", "terminal-command-input"]) {
