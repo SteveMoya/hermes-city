@@ -4,10 +4,13 @@
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
+import { AGENT_KEY_MAX_ACTIVE, type AgentKeyCreateResponse, type AgentKeyListResponse, type AgentKeyResponse } from "../../src/lib/keys-protocol";
 import { CLIENT_HEADER, type ConnectorTokenResponse } from "../../src/lib/protocol";
 import { D1AdminRepository } from "./admin-db";
-import { openAuditRecord, type AuditInput } from "./audit";
-import { authorize, denyKeyWithoutScope, DEV_ORIGINS, originMatches, type AuthVariables } from "./auth";
+import { agentKeyStatus, mintAgentKey, toAgentKeyInfo } from "./agent-keys";
+import { D1AgentKeyRepository } from "./agent-keys-db";
+import { AUTH_AUDIT_BUILDING, openAuditRecord, type AuditInput } from "./audit";
+import { authorize, denyAgentKey, denyKeyWithoutScope, DEV_ORIGINS, originMatches, type AuthVariables } from "./auth";
 import { authRoutes } from "./auth-routes";
 import { writeAuditEntry } from "./audit-log";
 import { D1ConnectorRepository } from "./connector-db";
@@ -20,8 +23,11 @@ import { actionScope } from "./key-scopes";
 import { storageRoutes } from "./storage-route";
 import {
   isValidActionId,
+  isValidAgentKeyId,
   isValidId,
   parseActionRequest,
+  parseAgentKeyCreate,
+  parseAgentKeyPtyGrant,
   parseAgentStateEvent,
   parseAuditQuery,
   parseConnectorTokenRequest,
@@ -73,6 +79,10 @@ function connectorRepo(env: Env): D1ConnectorRepository {
 
 function adminRepo(env: Env): D1AdminRepository {
   return new D1AdminRepository(env.DB);
+}
+
+function keyRepo(env: Env): D1AgentKeyRepository {
+  return new D1AgentKeyRepository(env.DB);
 }
 
 // --- Cabeceras de seguridad (§8): panel no indexable, sin caché, sin incrustar ---
@@ -578,6 +588,126 @@ app.get("/api/audit", async (c) => {
   if (!query.ok) return badRequest(c, query);
   const records = await connectorRepo(c.env).listAudit(c.env.WORLD_ID, query.value.buildingId, query.value.limit);
   return c.json(await Promise.all(records.map((r) => openAuditRecord(key, r))));
+});
+
+// --- Fase 10: gestión de claves de agente (KEY_ROUTES de src/lib/keys-protocol.ts) ---
+// SOLO sesión humana. Una clave de agente no llega aquí: estas rutas no están en la tabla de
+// key-scopes.ts (403 en el middleware) y además cada manejador lo vuelve a comprobar.
+
+app.get("/api/keys", async (c) => {
+  const denied = denyAgentKey(c);
+  if (denied) return denied;
+  const now = Date.now();
+  const body: AgentKeyListResponse = { keys: (await keyRepo(c.env).list(c.env.WORLD_ID)).map((k) => toAgentKeyInfo(k, now)) };
+  return c.json(body);
+});
+
+/**
+ * Alta. Orden: AES_KEY (503: sin auditoría no hay alta) → forma (400) → servidores existentes (422) →
+ * inserción condicionada al tope de claves vivas (409) → AUDITORÍA. Si la auditoría falla, la clave se
+ * revoca y el secreto no se entrega. El secreto solo existe en esta respuesta: en D1 queda su SHA-256.
+ */
+app.post("/api/keys", async (c) => {
+  const denied = denyAgentKey(c);
+  if (denied) return denied;
+  const auditKey = await requireAuditKey(c);
+  if (auditKey instanceof Response) return auditKey;
+  const parsed = parseAgentKeyCreate(await readJson(c));
+  if (!parsed.ok) return badRequest(c, parsed);
+  const store = keyRepo(c.env);
+  if (parsed.value.buildingIds !== null) {
+    const existing = await store.existingBuildingIds(c.env.WORLD_ID, parsed.value.buildingIds);
+    const missing = parsed.value.buildingIds.find((id) => !existing.includes(id));
+    if (missing !== undefined) return c.json({ error: `No existe el servidor ${missing}` }, 422);
+  }
+  const now = Date.now();
+  const { row, secret } = await mintAgentKey({ ...parsed.value, worldId: c.env.WORLD_ID, createdBy: actorOf(c) }, now);
+  if (!(await store.insertIfBelowLimit(row, new Date(now).toISOString(), AGENT_KEY_MAX_ACTIVE))) {
+    return c.json({ error: `Ya hay ${AGENT_KEY_MAX_ACTIVE} claves activas. Revoca alguna antes de crear otra.` }, 409);
+  }
+  try {
+    await writeAudit(c.env, {
+      buildingId: AUTH_AUDIT_BUILDING,
+      sessionId: null,
+      actor: actorOf(c),
+      kind: "key.create",
+      mode: null,
+      detail: `clave=${row.id} nombre=${row.name} tipo=${row.kind} prefijo=${row.prefix} alcances=${row.scopes.join(",")} servidores=${row.buildingIds === null ? "todos" : row.buildingIds.join(",")} caduca=${row.expiresAt}`,
+    });
+  } catch (error) {
+    // Sin rastro no se entrega ninguna clave: queda revocada (el lado seguro).
+    await store.revoke(c.env.WORLD_ID, row.id, new Date().toISOString()).catch(() => undefined);
+    throw error;
+  }
+  const body: AgentKeyCreateResponse = { key: toAgentKeyInfo({ ...row, ptyBuildingIds: [] }, now), secret };
+  return c.json(body, 201);
+});
+
+/** Revocación inmediata e idempotente. Nunca depende de AES_KEY ni de la auditoría (como la del connector). */
+app.post("/api/keys/:id/revoke", async (c) => {
+  const denied = denyAgentKey(c);
+  if (denied) return denied;
+  const id = c.req.param("id");
+  if (!isValidAgentKeyId(id)) return c.json({ error: "id de clave no válido" }, 400);
+  const store = keyRepo(c.env);
+  const current = await store.get(c.env.WORLD_ID, id);
+  if (!current) return c.json({ error: `No existe la clave ${id}` }, 404);
+  const revoked = await store.revoke(c.env.WORLD_ID, id, new Date().toISOString());
+  if (!revoked) return c.json({ error: `No existe la clave ${id}` }, 404);
+  if (current.revokedAt === null) {
+    try {
+      await writeAudit(c.env, { buildingId: AUTH_AUDIT_BUILDING, sessionId: null, actor: actorOf(c), kind: "key.revoke", mode: null, detail: `clave=${id} prefijo=${revoked.prefix}` });
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", msg: "api: no se pudo auditar la revocación de la clave", error: String(error) }));
+    }
+  }
+  const body: AgentKeyResponse = { key: toAgentKeyInfo(revoked, Date.now()) };
+  return c.json(body);
+});
+
+/**
+ * Concesión de la terminal completa a una clave en UN servidor. Es el paso humano que el alcance
+ * `terminal:pty` necesita: sin él, ese alcance no vale en ningún servidor. Conceder exige AES_KEY (503),
+ * clave viva (409), alcance `terminal:pty` (422), servidor existente (404) y dentro de los servidores de
+ * la clave (422), y se AUDITA ANTES de guardar. Retirar no depende de la auditoría. No toca el
+ * interruptor de la PTY del servidor (`PATCH /api/buildings/:id/terminal`).
+ */
+app.put("/api/keys/:id/pty/:buildingId", async (c) => {
+  const denied = denyAgentKey(c);
+  if (denied) return denied;
+  const id = c.req.param("id");
+  const buildingId = c.req.param("buildingId");
+  if (!isValidAgentKeyId(id)) return c.json({ error: "id de clave no válido" }, 400);
+  if (!isValidId(buildingId)) return c.json({ error: "id de servidor no válido" }, 400);
+  const parsed = parseAgentKeyPtyGrant(await readJson(c));
+  if (!parsed.ok) return badRequest(c, parsed);
+  const store = keyRepo(c.env);
+  const key = await store.get(c.env.WORLD_ID, id);
+  if (!key) return c.json({ error: `No existe la clave ${id}` }, 404);
+  const nowIso = new Date().toISOString();
+  const detail = `clave=${id} prefijo=${key.prefix}`;
+  if (parsed.value.enabled) {
+    const auditKey = await requireAuditKey(c);
+    if (auditKey instanceof Response) return auditKey;
+    if (agentKeyStatus(key, Date.now()) !== "active") return c.json({ error: "La clave está revocada o caducada" }, 409);
+    if (!key.scopes.includes("terminal:pty")) return c.json({ error: "La clave no tiene el alcance terminal:pty" }, 422);
+    if ((await store.existingBuildingIds(c.env.WORLD_ID, [buildingId])).length === 0) return c.json({ error: `No existe el servidor ${buildingId}` }, 404);
+    if (key.buildingIds !== null && !key.buildingIds.includes(buildingId)) return c.json({ error: "La clave no tiene acceso a este servidor" }, 422);
+    // Sin auditoría no se concede nada: si falla, la excepción corta aquí.
+    await writeAudit(c.env, { buildingId, sessionId: null, actor: actorOf(c), kind: "key.pty.grant", mode: "pty", detail });
+    await store.setPtyGrant(id, buildingId, true, actorOf(c), nowIso);
+  } else {
+    await store.setPtyGrant(id, buildingId, false, actorOf(c), nowIso);
+    try {
+      await writeAudit(c.env, { buildingId, sessionId: null, actor: actorOf(c), kind: "key.pty.revoke", mode: "pty", detail });
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", msg: "api: no se pudo auditar la retirada de la terminal de la clave", error: String(error) }));
+    }
+  }
+  const updated = await store.get(c.env.WORLD_ID, id);
+  if (!updated) return c.json({ error: `No existe la clave ${id}` }, 404);
+  const body: AgentKeyResponse = { key: toAgentKeyInfo(updated, Date.now()) };
+  return c.json(body);
 });
 
 /**

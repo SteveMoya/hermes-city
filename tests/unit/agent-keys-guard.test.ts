@@ -137,6 +137,11 @@ const CASES: Case[] = [
   { route: "GET /api/audit", path: "/api/audit", scope: "audit" },
   { route: "GET /ws/world", path: "/ws/world", upgrade: true, scope: null },
   { route: "GET /ws/terminal", path: `/ws/terminal?buildingId=${B}`, upgrade: true, scope: null },
+  // Gestión de claves (KEY_ROUTES): solo sesión humana.
+  { route: "GET /api/keys", path: "/api/keys", scope: null },
+  { route: "POST /api/keys", path: "/api/keys", body: { name: "otra", kind: "api", scopes: ["read", "actions", "terminal:pty"], buildingIds: null }, scope: null },
+  { route: "POST /api/keys/:id/revoke", path: "/api/keys/00000000-0000-4000-8000-000000000000/revoke", body: {}, scope: null },
+  { route: "PUT /api/keys/:id/pty/:buildingId", path: `/api/keys/00000000-0000-4000-8000-000000000000/pty/${B}`, body: { enabled: true }, scope: null },
 ];
 
 function send(h: Harness, c: Case, headers: Record<string, string>): Promise<Response> {

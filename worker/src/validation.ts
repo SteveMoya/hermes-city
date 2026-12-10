@@ -12,6 +12,16 @@ import {
   type ServerSettings,
   type StorageRequest,
 } from "../../src/lib/admin-protocol";
+import {
+  AGENT_KEY_DEFAULT_EXPIRY_DAYS,
+  AGENT_KEY_KINDS,
+  AGENT_KEY_MAX_EXPIRY_DAYS,
+  AGENT_KEY_NAME_MAX,
+  AGENT_KEY_SCOPES,
+  type AgentKeyKind,
+  type AgentKeyPtyGrantRequest,
+  type AgentKeyScope,
+} from "../../src/lib/keys-protocol";
 import type { AgentStateEvent, ConnectorTokenRequest, MetricsEvent, TerminalToggleRequest } from "../../src/lib/protocol";
 import {
   AGENT_STATES,
@@ -672,4 +682,74 @@ export function parseStorageRequest(body: unknown, buildingName: string): Storag
   if (unknown !== null) return denyStorage(422, `storage.${op} no admite el campo ${unknown}`);
   // Quedan solo las consultas con ruta (la lista cerrada ya se comprobó arriba).
   return { ok: true, value: { op: op as Exclude<StorageRequest["op"], "audit" | "write" | "remove">, path } };
+}
+
+// --- Fase 10: claves de agente (src/lib/keys-protocol.ts) ---
+
+/** Servidores que se pueden nombrar en una clave (lista explícita; `null` = todos). */
+export const AGENT_KEY_MAX_BUILDINGS = 100;
+const AGENT_KEY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
+
+/** Id de una clave en la URL (UUID en minúsculas, el que genera el Worker). */
+export function isValidAgentKeyId(value: unknown): value is string {
+  return typeof value === "string" && AGENT_KEY_ID.test(value);
+}
+
+export interface AgentKeyCreateInput {
+  name: string;
+  kind: AgentKeyKind;
+  scopes: AgentKeyScope[];
+  buildingIds: string[] | null;
+  expiresInDays: number;
+}
+
+/**
+ * POST /api/keys. Todo de la lista cerrada: nombre visible, tipo, alcances (no vacíos, sin repetir),
+ * servidores (`null` = todos, o una lista no vacía y sin repetir: una lista vacía sería una clave que
+ * no sirve para nada y se presta a confusión) y caducidad obligatoria (por omisión, la del contrato).
+ * Que los servidores existan lo comprueba la ruta contra D1.
+ */
+export function parseAgentKeyCreate(body: unknown): Result<AgentKeyCreateInput> {
+  if (!isObject(body)) return fail("El cuerpo debe ser un objeto JSON");
+  const name = str(body, "name", AGENT_KEY_NAME_MAX, { required: true });
+  if (!name.ok) return fail(name.error);
+  if (name.value === undefined || CONTROL_CHARS.test(name.value)) return fail("name no puede llevar caracteres de control");
+  const kind = enumField(body, "kind", AGENT_KEY_KINDS, true);
+  if (!kind.ok) return fail(kind.error);
+  if (kind.value === undefined) return fail("kind es obligatorio");
+
+  const rawScopes = body["scopes"];
+  if (!Array.isArray(rawScopes) || rawScopes.length === 0) return fail("scopes debe ser una lista con al menos un alcance");
+  const scopes: AgentKeyScope[] = [];
+  for (const scope of rawScopes) {
+    if (!includes(AGENT_KEY_SCOPES, scope)) return fail(`scopes solo admite: ${AGENT_KEY_SCOPES.join(", ")}`);
+    if (scopes.includes(scope)) return fail("scopes no puede repetir alcances");
+    scopes.push(scope);
+  }
+
+  const rawBuildings = body["buildingIds"];
+  let buildingIds: string[] | null = null;
+  if (rawBuildings !== null) {
+    if (!Array.isArray(rawBuildings)) return fail("buildingIds es obligatorio: null (todos los servidores) o una lista de ids");
+    if (rawBuildings.length === 0 || rawBuildings.length > AGENT_KEY_MAX_BUILDINGS) return fail(`buildingIds debe tener entre 1 y ${AGENT_KEY_MAX_BUILDINGS} servidores (o ser null)`);
+    buildingIds = [];
+    for (const id of rawBuildings) {
+      if (!isValidId(id)) return fail("buildingIds debe contener identificadores de servidor válidos");
+      if (buildingIds.includes(id)) return fail("buildingIds no puede repetir servidores");
+      buildingIds.push(id);
+    }
+  }
+
+  const days = num(body, "expiresInDays", 1, AGENT_KEY_MAX_EXPIRY_DAYS, { integer: true });
+  if (!days.ok) return fail(days.error);
+  return ok({ name: name.value, kind: kind.value, scopes, buildingIds, expiresInDays: days.value ?? AGENT_KEY_DEFAULT_EXPIRY_DAYS });
+}
+
+/** PUT /api/keys/:id/pty/:buildingId { enabled }. */
+export function parseAgentKeyPtyGrant(body: unknown): Result<AgentKeyPtyGrantRequest> {
+  if (!isObject(body)) return fail("El cuerpo debe ser un objeto JSON");
+  const enabled = body["enabled"];
+  if (typeof enabled !== "boolean") return fail("enabled es obligatorio y debe ser true o false");
+  return ok({ enabled });
 }
