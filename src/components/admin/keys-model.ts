@@ -32,7 +32,8 @@ export const KEY_KIND_LABELS: Record<AgentKeyKind, string> = { api: "API", mcp: 
 /** Qué permite cada alcance, en una línea, para el formulario de alta. */
 export const KEY_SCOPE_HINTS: Record<AgentKeyScope, string> = {
   read: "Estado del mundo, administración de un servidor, procesos y notificaciones.",
-  actions: "Acciones de servidor y almacenamiento.",
+  actions: "Acciones de servidor y lectura del contenido de archivos.",
+  "files:write": "Permite modificar archivos del servidor; en hosts con escritura habilitada equivale a ejecutar código.",
   "terminal:readonly": "Los comandos de la lista cerrada de solo lectura.",
   "terminal:pty": "Un shell en el servidor, solo donde lo permitas servidor a servidor.",
   audit: "El registro de auditoría.",

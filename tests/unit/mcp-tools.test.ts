@@ -119,8 +119,8 @@ const EXPECTED: Record<string, AgentKeyScope> = {
   run_action: "actions",
   storage_read: "actions",
   storage_text: "actions",
-  storage_write: "actions",
-  storage_remove: "actions",
+  storage_write: "files:write",
+  storage_remove: "files:write",
   get_audit: "audit",
 };
 
@@ -218,6 +218,26 @@ describe("matriz herramienta × alcance", () => {
     expect(await listNames(h, (await seedKey(h, ["terminal:readonly", "terminal:pty"])).secret)).toEqual([]);
   });
 
+  it("con solo `actions`, storage_write y storage_remove no existen; con solo `files:write`, son las únicas", async () => {
+    const h = await createHarness();
+    onlineConnector(h, B);
+    const actions = await seedKey(h, ["actions"]);
+    expect(await listNames(h, actions.secret)).toEqual(["run_action", "storage_read", "storage_text"]);
+    const confirm = nameOf(h, B);
+    for (const [name, args] of [["storage_write", { serverId: B, path: "/srv/a", base64: "eA==", confirm }], ["storage_remove", { serverId: B, paths: ["/srv/a"], confirm }]] as const) {
+      const reply = await call(h, actions.secret, name, args);
+      expect(reply.error?.code, name).toBe(-32602);
+    }
+    expect(h.room.calls).toEqual({});
+    expect(count(h, "audit_log", "kind = 'action.request'")).toBe(0);
+    const writer = await seedKey(h, ["files:write"]);
+    expect(await listNames(h, writer.secret)).toEqual(["storage_remove", "storage_write"]);
+    const written = await call(h, writer.secret, "storage_write", { serverId: B, path: "/srv/a", base64: "eA==", confirm });
+    expect(written.error).toBeUndefined();
+    expect(written.text).not.toMatch(/^Error (401|403)/);
+    expect(count(h, "audit_log", "kind = 'action.request'")).toBe(1);
+  });
+
   it("run_action sigue el refinado de REST: con solo `actions`, proc.list (lectura) se deniega", async () => {
     const h = await createHarness();
     const key = await seedKey(h, ["actions"]);
@@ -257,7 +277,7 @@ describe("equivalencia: la herramienta devuelve lo mismo que su ruta REST y deja
   ];
 
   it.each(cases)("$tool $path", async (c) => {
-    const scopes: AgentKeyScope[] = ["read", "actions", "audit"];
+    const scopes: AgentKeyScope[] = ["read", "actions", "files:write", "audit"];
     // Dos instalaciones idénticas: una clave `api` por REST y una clave `mcp` por la herramienta.
     const restH = await createHarness();
     onlineConnector(restH, B);
@@ -324,7 +344,7 @@ describe("ataques", () => {
   it("clave de otro servidor: run_action, storage_* y get_audit del servidor ajeno → error sin efecto", async () => {
     const h = await createHarness();
     onlineConnector(h, B);
-    const key = await seedKey(h, ["read", "actions", "audit"], { buildingIds: [A] });
+    const key = await seedKey(h, ["read", "actions", "files:write", "audit"], { buildingIds: [A] });
     const confirm = nameOf(h, B);
     const attempts: Array<[string, Record<string, unknown>]> = [
       ["run_action", { serverId: B, action: "reboot", confirm }],
@@ -358,7 +378,7 @@ describe("ataques", () => {
   it("run_action confirmada sin `confirm`, con el id o con otro nombre → error; nada se registra ni se despacha", async () => {
     const h = await createHarness();
     onlineConnector(h, B);
-    const key = await seedKey(h, ["read", "actions"]);
+    const key = await seedKey(h, ["read", "actions", "files:write"]);
     // El nombre del servidor NO es su id: confirmar con el id no vale.
     h.d1.sql.prepare("UPDATE buildings SET name = 'Dokploy Producción' WHERE id = ?").run(B);
     const name = nameOf(h, B);

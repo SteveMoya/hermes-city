@@ -18,17 +18,19 @@ export type AgentKeyKind = (typeof AGENT_KEY_KINDS)[number];
 /**
  * Alcances de una clave (lista cerrada). Una ruta sin alcance asignado no es accesible con clave.
  * - `read`: estado del mundo, administración de un servidor, procesos, notificaciones.
- * - `actions`: acciones de servidor y almacenamiento.
+ * - `actions`: acciones de servidor y lectura del contenido de archivos.
+ * - `files:write`: escribir y borrar archivos (en un host con escritura habilitada equivale a ejecutar código).
  * - `terminal:readonly`: comandos de la lista cerrada de solo lectura.
  * - `terminal:pty`: terminal completa, solo en servidores con concesión humana (`ptyBuildingIds`).
  * - `audit`: lectura del registro de auditoría.
  */
-export const AGENT_KEY_SCOPES = ["read", "actions", "terminal:readonly", "terminal:pty", "audit"] as const;
+export const AGENT_KEY_SCOPES = ["read", "actions", "files:write", "terminal:readonly", "terminal:pty", "audit"] as const;
 export type AgentKeyScope = (typeof AGENT_KEY_SCOPES)[number];
 
 export const AGENT_KEY_SCOPE_LABELS: Record<AgentKeyScope, string> = {
   read: "Leer estado",
   actions: "Ejecutar acciones",
+  "files:write": "Escribir y borrar archivos",
   "terminal:readonly": "Terminal de solo lectura",
   "terminal:pty": "Terminal completa",
   audit: "Leer auditoría",

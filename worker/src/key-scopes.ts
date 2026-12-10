@@ -35,7 +35,7 @@ export const KEY_ROUTE_RULES: readonly KeyRouteRule[] = [
   { method: "GET", template: "/api/buildings/:id/admin", pattern: new RegExp(`^/api/buildings/${SEGMENT}/admin$`), scopes: ["read"], building: true },
   { method: "GET", template: "/api/buildings/:id/actions/:actionId", pattern: new RegExp(`^/api/buildings/${SEGMENT}/actions/[^/]+$`), scopes: ["read"], building: true },
   { method: "POST", template: "/api/buildings/:id/actions", pattern: new RegExp(`^/api/buildings/${SEGMENT}/actions$`), scopes: ["read", "actions"], building: true, refine: "action" },
-  { method: "POST", template: "/api/buildings/:id/storage", pattern: new RegExp(`^/api/buildings/${SEGMENT}/storage$`), scopes: ["read", "actions"], building: true, refine: "storage" },
+  { method: "POST", template: "/api/buildings/:id/storage", pattern: new RegExp(`^/api/buildings/${SEGMENT}/storage$`), scopes: ["read", "actions", "files:write"], building: true, refine: "storage" },
 ];
 
 export interface KeyRouteMatch {
@@ -91,8 +91,14 @@ export function actionScope(body: unknown): AgentKeyScope {
   return field(body, "action") === "proc.list" ? "read" : "actions";
 }
 
-/** `POST …/storage`: `audit` y `list` son navegación (lectura); el resto transporta o modifica contenido. */
+/**
+ * `POST …/storage`: `audit` y `list` son navegación (`read`); `read` y `text` transportan contenido
+ * (`actions`); `write`, `remove` y CUALQUIER operación no reconocida exigen `files:write`. `actions`
+ * no permite escribir ni borrar: en un host con `--allow-files-write` eso equivale a ejecutar código.
+ */
 export function storageScope(body: unknown): AgentKeyScope {
   const op = field(body, "op");
-  return op === "audit" || op === "list" ? "read" : "actions";
+  if (op === "audit" || op === "list") return "read";
+  if (op === "read" || op === "text") return "actions";
+  return "files:write";
 }

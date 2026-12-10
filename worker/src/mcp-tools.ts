@@ -311,7 +311,7 @@ export const MCP_TOOLS: readonly McpTool[] = [
   },
   {
     name: "storage_write",
-    scope: "actions",
+    scope: "files:write",
     title: "Escribir un fichero",
     description:
       "Crea o reemplaza un fichero con el contenido dado en base64. Exige `confirm` con el nombre exacto del servidor y que el connector permita escribir. La petición MCP completa no puede superar 64 KB (unos 45 KB de contenido). Queda auditada (ruta y tamaño).",
@@ -333,7 +333,7 @@ export const MCP_TOOLS: readonly McpTool[] = [
   },
   {
     name: "storage_remove",
-    scope: "actions",
+    scope: "files:write",
     title: "Borrar ficheros o carpetas",
     description: "Borra de forma DEFINITIVA hasta 20 rutas (una carpeta se lleva todo su contenido; no hay papelera). Exige `confirm` con el nombre exacto del servidor. Queda auditada.",
     inputSchema: {

@@ -13,7 +13,7 @@ describe("matchKeyRoute: lista blanca exacta de método + ruta", () => {
     expect(matchKeyRoute("GET", "/api/buildings/dokploy-01/admin")).toMatchObject({ buildingId: "dokploy-01", rule: { scopes: ["read"] } });
     expect(matchKeyRoute("GET", "/api/buildings/dokploy-01/actions/abc")).toMatchObject({ buildingId: "dokploy-01" });
     expect(matchKeyRoute("POST", "/api/buildings/dokploy-01/actions")).toMatchObject({ buildingId: "dokploy-01", rule: { scopes: ["read", "actions"], refine: "action" } });
-    expect(matchKeyRoute("POST", "/api/buildings/dokploy-01/storage")).toMatchObject({ rule: { scopes: ["read", "actions"], refine: "storage" } });
+    expect(matchKeyRoute("POST", "/api/buildings/dokploy-01/storage")).toMatchObject({ rule: { scopes: ["read", "actions", "files:write"], refine: "storage" } });
     expect(matchKeyRoute("GET", "/api/notifications")).toMatchObject({ rule: { scopes: ["read"] } });
     expect(matchKeyRoute("GET", "/api/audit")).toMatchObject({ rule: { scopes: ["audit"] } });
   });
@@ -100,11 +100,13 @@ describe("alcance según el cuerpo (acciones y almacenamiento)", () => {
     }
   });
 
-  it("solo audit y list son lectura; read, text, write, remove y lo desconocido exigen actions", () => {
+  it("audit y list son lectura; read y text exigen actions; write, remove y lo desconocido exigen files:write", () => {
     expect(storageScope({ op: "audit" })).toBe("read");
     expect(storageScope({ op: "list", path: "/srv" })).toBe("read");
-    for (const body of [{ op: "read" }, { op: "text" }, { op: "write" }, { op: "remove" }, { op: "LIST" }, { op: "nuevo" }, {}, null, undefined, "list"]) {
-      expect(storageScope(body), JSON.stringify(body)).toBe("actions");
+    expect(storageScope({ op: "read" })).toBe("actions");
+    expect(storageScope({ op: "text" })).toBe("actions");
+    for (const body of [{ op: "write" }, { op: "remove" }, { op: "LIST" }, { op: "READ" }, { op: " read" }, { op: ["read"] }, { op: "nuevo" }, {}, null, undefined, "list", []]) {
+      expect(storageScope(body), JSON.stringify(body)).toBe("files:write");
     }
   });
 });

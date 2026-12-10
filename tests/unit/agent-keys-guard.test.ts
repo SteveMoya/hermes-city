@@ -129,8 +129,9 @@ const CASES: Case[] = [
   { route: "POST /api/buildings/:id/storage", path: `/api/buildings/${B}/storage`, body: { op: "list", path: "/srv" }, scope: "read" },
   { route: "POST /api/buildings/:id/storage", path: `/api/buildings/${B}/storage`, body: { op: "read", path: "/srv/a.txt" }, scope: "actions" },
   { route: "POST /api/buildings/:id/storage", path: `/api/buildings/${B}/storage`, body: { op: "text", path: "/srv/a.txt" }, scope: "actions" },
-  { route: "POST /api/buildings/:id/storage", path: `/api/buildings/${B}/storage`, body: { op: "write", path: "/srv/a.txt", base64: "eA==", confirm: B }, scope: "actions" },
-  { route: "POST /api/buildings/:id/storage", path: `/api/buildings/${B}/storage`, body: { op: "remove", paths: ["/srv/a.txt"], confirm: B }, scope: "actions" },
+  { route: "POST /api/buildings/:id/storage", path: `/api/buildings/${B}/storage`, body: { op: "write", path: "/srv/a.txt", base64: "eA==", confirm: B }, scope: "files:write" },
+  { route: "POST /api/buildings/:id/storage", path: `/api/buildings/${B}/storage`, body: { op: "no-existe", path: "/srv/a.txt" }, scope: "files:write" },
+  { route: "POST /api/buildings/:id/storage", path: `/api/buildings/${B}/storage`, body: { op: "remove", paths: ["/srv/a.txt"], confirm: B }, scope: "files:write" },
   { route: "PUT /api/buildings/:id/settings", path: `/api/buildings/${B}/settings`, body: { autoUpdate: true, autoUpdateHour: 4 }, scope: null },
   { route: "GET /api/notifications", path: "/api/notifications", scope: "read" },
   { route: "POST /api/notifications/read", path: "/api/notifications/read", body: { all: true }, scope: null },
@@ -275,6 +276,40 @@ describe("una clave válida opera sin cookie, sin X-AC-Client y sin Origin", () 
     expect((await post(`/api/buildings/${B}/storage`, { op: "audit" })).status).toBe(403);
     expect((await post(`/api/buildings/${B}/storage`, { op: "list", path: "/srv" })).status).toBe(403);
     expect(h.room.calls).toEqual({});
+  });
+
+  it("solo con `actions`: lee contenido (read, text) pero NO escribe ni borra ficheros → 403 sin auditar ni despachar", async () => {
+    const h = await createHarness();
+    h.d1.sql.prepare("INSERT OR REPLACE INTO server_capabilities (building_id, allow_actions, package_manager, clamav, updated_at) VALUES (?, 1, 'apt', 1, '2026-11-27T10:00:00.000Z')").run(B);
+    const key = await seedKey(h, ["actions"]);
+    const post = (path: string, body: unknown): Promise<Response> => send(h, { route: "POST x", path, body, scope: null }, bearer(key.secret));
+    for (const body of [{ op: "write", path: "/srv/a", base64: "eA==", confirm: B }, { op: "remove", paths: ["/srv/a"], confirm: B }, { op: "WRITE", path: "/srv/a" }, { op: "nuevo" }, {}]) {
+      const res = await post(`/api/buildings/${B}/storage`, body);
+      expect(res.status, JSON.stringify(body)).toBe(403);
+      expect(await res.json(), JSON.stringify(body)).toEqual({ error: "La clave no tiene el alcance necesario (files:write)" });
+    }
+    expect(h.room.calls).toEqual({});
+    expect(count(h, "audit_log", "kind = 'action.request'")).toBe(0);
+    for (const op of ["read", "text"]) {
+      expect([401, 403], op).not.toContain((await post(`/api/buildings/${B}/storage`, { op, path: "/srv/a.txt" })).status);
+    }
+  });
+
+  it("solo con `files:write`: escribe y borra, y nada más (ni leer contenido, ni navegar, ni acciones)", async () => {
+    const h = await createHarness();
+    const key = await seedKey(h, ["files:write"]);
+    const post = (path: string, body: unknown): Promise<Response> => send(h, { route: "POST x", path, body, scope: null }, bearer(key.secret));
+    for (const body of [{ op: "read", path: "/srv/a" }, { op: "text", path: "/srv/a" }, { op: "audit" }, { op: "list", path: "/srv" }]) {
+      expect((await post(`/api/buildings/${B}/storage`, body)).status, JSON.stringify(body)).toBe(403);
+    }
+    for (const body of [{ action: "proc.list" }, { action: "reboot", confirm: B }]) {
+      expect((await post(`/api/buildings/${B}/actions`, body)).status, JSON.stringify(body)).toBe(403);
+    }
+    expect((await h.request(`${ORIGIN}/api/world`, { headers: bearer(key.secret) })).status).toBe(403);
+    expect(h.room.calls).toEqual({});
+    for (const body of [{ op: "write", path: "/srv/a", base64: "eA==", confirm: B }, { op: "remove", paths: ["/srv/a"], confirm: B }]) {
+      expect([401, 403], JSON.stringify(body)).not.toContain((await post(`/api/buildings/${B}/storage`, body)).status);
+    }
   });
 });
 

@@ -44,8 +44,8 @@ auditoría (actor `key:<id>`).
 | `run_action` | `actions` | `POST /api/buildings/:id/actions` | Acción de la lista cerrada (actualizar, reiniciar, señal a un proceso…) |
 | `storage_read` | `actions` | `POST /api/buildings/:id/storage` (`read`) | Descarga un fichero (base64) |
 | `storage_text` | `actions` | `POST /api/buildings/:id/storage` (`text`) | Lee un fichero de texto |
-| `storage_write` | `actions` | `POST /api/buildings/:id/storage` (`write`) | Crea o reemplaza un fichero |
-| `storage_remove` | `actions` | `POST /api/buildings/:id/storage` (`remove`) | Borra ficheros o carpetas (definitivo) |
+| `storage_write` | `files:write` | `POST /api/buildings/:id/storage` (`write`) | Crea o reemplaza un fichero |
+| `storage_remove` | `files:write` | `POST /api/buildings/:id/storage` (`remove`) | Borra ficheros o carpetas (definitivo) |
 | `get_audit` | `audit` | `GET /api/audit` | Registro de auditoría |
 
 Los alcances `terminal:readonly` y `terminal:pty` todavía no abren ninguna herramienta.
@@ -173,6 +173,7 @@ API, o petición con `Origin`), `405` (método distinto de `POST`), `413` (más 
 El modelo completo está en [IMPLEMENTATION.md](IMPLEMENTATION.md) §12 y en [SECURITY.md](../SECURITY.md).
 En resumen: una clave MCP no puede hacer por MCP nada que una clave de API con los mismos alcances no
 pueda hacer por REST, y nunca puede gestionar claves, emitir tokens de connector, crear o borrar
-servidores, habilitar la terminal ni abrir un WebSocket. Con el alcance `actions`, en un servidor cuyo
-connector permite escribir ficheros, `storage_write` equivale en la práctica a poder ejecutar código
-allí como el usuario del servicio: concede ese alcance con el mismo cuidado que un acceso de shell.
+servidores, habilitar la terminal ni abrir un WebSocket. Escribir y borrar ficheros tiene alcance propio,
+`files:write` (`actions` solo lee contenido): en un servidor cuyo connector permite escribir ficheros,
+`storage_write` equivale en la práctica a poder ejecutar código allí como el usuario del servicio.
+Concede `files:write` con el mismo cuidado que un acceso de shell.

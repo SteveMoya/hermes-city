@@ -35,6 +35,10 @@ Interesa especialmente lo que permita, sin ser administrador:
   demás, 403) y nunca puede gestionar claves, connectors o servidores, habilitar la PTY ni abrir un
   WebSocket. Una petición con clave se evalúa solo como clave (no cae a la sesión), se rechaza si
   lleva `Origin` y, si la base no responde, se deniega. Crear, revocar y rechazar quedan auditados.
+- Escribir y borrar archivos exige el alcance propio `files:write`; `actions` solo ejecuta acciones de
+  la lista cerrada y lee contenido. En un host con `--allow-files-write`, `files:write` equivale a
+  ejecutar código como el usuario del servicio: concédelo como concederías un shell. Una clave creada
+  antes de existir este alcance no lo gana: pierde la escritura hasta que se emita otra.
 - Cada tipo de clave vale en una sola superficie: las de API en `/api/…` y las de MCP en `/mcp`
   (`docs/MCP.md`); cruzarlas responde 403. `/mcp` solo acepta `Authorization: Bearer`: ni la cookie de
   sesión, ni el modo de desarrollo, ni Access lo autentican. Las herramientas MCP pasan por la misma

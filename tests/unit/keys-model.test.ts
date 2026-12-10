@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_KEY_DRAFT,
+  KEY_SCOPE_HINTS,
   activeKeyCount,
   displayPrefix,
   effectiveStatus,
@@ -22,7 +23,7 @@ import {
   validateKeyDraft,
   type KeyDraft,
 } from "../../src/components/admin/keys-model";
-import { AGENT_KEY_MAX_EXPIRY_DAYS, AGENT_KEY_NAME_MAX, type AgentKeyInfo } from "../../src/lib/keys-protocol";
+import { AGENT_KEY_MAX_EXPIRY_DAYS, AGENT_KEY_NAME_MAX, AGENT_KEY_SCOPE_LABELS, AGENT_KEY_SCOPES, type AgentKeyInfo } from "../../src/lib/keys-protocol";
 
 const NOW = Date.parse("2026-12-09T12:00:00.000Z");
 const DAY = 86_400_000;
@@ -122,6 +123,14 @@ describe("etiquetas", () => {
 });
 
 describe("formulario de alta", () => {
+  it("el alcance de escritura de archivos va tras `actions`, con su etiqueta y un aviso de que equivale a ejecutar código", () => {
+    expect(AGENT_KEY_SCOPES.indexOf("files:write")).toBe(AGENT_KEY_SCOPES.indexOf("actions") + 1);
+    expect(AGENT_KEY_SCOPE_LABELS["files:write"]).toBe("Escribir y borrar archivos");
+    expect(KEY_SCOPE_HINTS["files:write"]).toBe("Permite modificar archivos del servidor; en hosts con escritura habilitada equivale a ejecutar código.");
+    expect(KEY_SCOPE_HINTS.actions).not.toMatch(/almacenamiento|escrib/i);
+    expect(toggleScope(["audit", "files:write"], "read")).toEqual(["read", "files:write", "audit"]);
+  });
+
   it("el borrador inicial propone tipo API, todos los servidores y la caducidad por defecto del contrato", () => {
     expect(DEFAULT_KEY_DRAFT).toEqual({ name: "", kind: "api", scopes: [], allServers: true, buildingIds: [], expiryDays: "90" });
   });

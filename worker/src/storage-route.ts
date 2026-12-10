@@ -59,7 +59,8 @@ storageRoutes.post("/api/buildings/:id/storage", async (c) => {
   const name = await store.buildingName(c.env.WORLD_ID, buildingId);
   if (name === null) return c.json({ error: `No existe el servidor ${buildingId}` }, 404);
   const body = await readJson(c);
-  // Clave de agente: `audit` y `list` piden `read`; leer o modificar contenido, `actions`. Se decide
+  // Clave de agente: `audit` y `list` piden `read`; leer contenido, `actions`; escribir o borrar (y
+  // cualquier operación no reconocida), `files:write`. Se decide
   // ANTES de validar, auditar o despachar nada.
   const keyDenied = await denyKeyWithoutScope(c, storageScope(body));
   if (keyDenied) return keyDenied;
