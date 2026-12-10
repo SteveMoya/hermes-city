@@ -47,8 +47,61 @@ auditoría (actor `key:<id>`).
 | `storage_write` | `files:write` | `POST /api/buildings/:id/storage` (`write`) | Crea o reemplaza un fichero |
 | `storage_remove` | `files:write` | `POST /api/buildings/:id/storage` (`remove`) | Borra ficheros o carpetas (definitivo) |
 | `get_audit` | `audit` | `GET /api/audit` | Registro de auditoría |
+| `readonly_exec` | `terminal:readonly` | `POST /api/buildings/:id/terminal/exec` | Un comando de diagnóstico de la lista cerrada |
+| `pty_open` | `terminal:pty` | `POST /api/buildings/:id/terminal/sessions` | Abre un shell y devuelve `sessionId` |
+| `pty_write` | `terminal:pty` | `POST …/terminal/sessions/:sessionId/input` | Teclea en el shell |
+| `pty_read` | `terminal:pty` | `GET …/terminal/sessions/:sessionId/output` | Lee la salida desde un cursor |
+| `pty_close` | `terminal:pty` | `POST …/terminal/sessions/:sessionId/close` | Cierra el shell |
 
-Los alcances `terminal:readonly` y `terminal:pty` todavía no abren ninguna herramienta.
+### Terminal
+
+**Solo lectura (`readonly_exec`).** Ejecuta uno de los comandos de la lista cerrada (los mismos de la
+terminal web de solo lectura; `tools/list` los enumera en el esquema), sin argumentos propios, y
+devuelve `{command, output, truncated, exitCode}`. Basta con que el connector esté en línea.
+
+**Completa (`pty_*`).** El alcance `terminal:pty` no basta. Para que `pty_open` funcione:
+
+1. una persona tiene que permitir la terminal completa de esa clave **en ese servidor** (lista de
+   claves del panel, servidor a servidor);
+2. el servidor tiene que tener la terminal completa habilitada;
+3. el connector de ese servidor tiene que haberse arrancado con `--allow-pty`;
+4. si la clave está limitada a ciertos servidores, tiene que ser uno de ellos.
+
+Ningún argumento sustituye a ese permiso: las herramientas no tienen `confirm`. Una sesión solo la ve
+la clave que la abrió. Límites: 2 sesiones abiertas por clave, 16 KB por `pty_write`, 64 KiB por
+`pty_read` (se conservan los últimos 256 KiB de salida), cierre automático a los 10 min sin entrada o
+a los 60 min. Todo lo que se teclea queda auditado antes de llegar al shell; la salida no se audita.
+Revocar la clave, retirar el permiso, deshabilitar la terminal del servidor o que la clave caduque
+cierran la sesión al momento.
+
+Flujo abrir → escribir → leer → cerrar (`params` de cada `tools/call`):
+
+```json
+{"name": "pty_open", "arguments": {"serverId": "vps-demo"}}
+```
+
+Devuelve `{"sessionId": "<uuid>", "cols": 120, "rows": 32, "cursor": 0, "idleTimeoutSec": 600, "maxSessionSec": 3600}`.
+
+```json
+{"name": "pty_write", "arguments": {"serverId": "vps-demo", "sessionId": "<uuid>", "input": "df -h\r"}}
+```
+
+`input` se teclea tal cual; `\r` es Enter. Devuelve `{"accepted": 6}`.
+
+```json
+{"name": "pty_read", "arguments": {"serverId": "vps-demo", "sessionId": "<uuid>", "cursor": 0, "waitMs": 5000}}
+```
+
+Devuelve `{"output": "…", "cursor": 812, "dropped": false, "closed": false, "exitCode": null, "reason": null}`.
+Vuelve a llamar con el `cursor` devuelto hasta tener lo que buscas; `waitMs` espera a que haya salida nueva.
+
+```json
+{"name": "pty_close", "arguments": {"serverId": "vps-demo", "sessionId": "<uuid>"}}
+```
+
+Cierra siempre la sesión al terminar. Errores habituales de `pty_open`: `Error 403` (falta el permiso
+de una persona para ese servidor), `Error 409` (terminal completa deshabilitada, connector fuera de
+línea o sin `--allow-pty`, o ya hay 2 sesiones abiertas) y `Error 504` (el servidor no respondió).
 
 Detalles de uso:
 
@@ -173,7 +226,9 @@ API, o petición con `Origin`), `405` (método distinto de `POST`), `413` (más 
 El modelo completo está en [IMPLEMENTATION.md](IMPLEMENTATION.md) §12 y en [SECURITY.md](../SECURITY.md).
 En resumen: una clave MCP no puede hacer por MCP nada que una clave de API con los mismos alcances no
 pueda hacer por REST, y nunca puede gestionar claves, emitir tokens de connector, crear o borrar
-servidores, habilitar la terminal ni abrir un WebSocket. Escribir y borrar ficheros tiene alcance propio,
+servidores, habilitar la terminal de un servidor, concederse la terminal completa ni abrir un
+WebSocket. Una clave con `terminal:pty` y el permiso de una persona en un servidor **es un shell en ese
+servidor** hasta que caduque o se revoque: dale caducidad corta (7 días recomendados). Escribir y borrar ficheros tiene alcance propio,
 `files:write` (`actions` solo lee contenido): en un servidor cuyo connector permite escribir ficheros,
 `storage_write` equivale en la práctica a poder ejecutar código allí como el usuario del servicio.
 Concede `files:write` con el mismo cuidado que un acceso de shell.

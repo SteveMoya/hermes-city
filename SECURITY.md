@@ -21,7 +21,10 @@ Interesa especialmente lo que permita, sin ser administrador:
 - suplantar o secuestrar un connector;
 - con una clave de agente: salirse de sus alcances o de sus servidores, gestionar claves (crear,
   listar, revocar, concederse la terminal completa), habilitar la PTY de un servidor, abrir un
-  WebSocket, o seguir usándola después de revocarla o de que caduque.
+  WebSocket, o seguir usándola después de revocarla o de que caduque;
+- con una clave de agente y la terminal: abrir un shell sin las cinco condiciones de abajo, usar la
+  sesión de otra clave, ejecutar algo que no quede auditado antes de ejecutarse, o conservar un shell
+  abierto después de la revocación.
 
 ## Modelo de seguridad (resumen)
 
@@ -39,13 +42,37 @@ Interesa especialmente lo que permita, sin ser administrador:
   la lista cerrada y lee contenido. En un host con `--allow-files-write`, `files:write` equivale a
   ejecutar código como el usuario del servicio: concédelo como concederías un shell. Una clave creada
   antes de existir este alcance no lo gana: pierde la escritura hasta que se emita otra.
-- Terminal de solo lectura con clave (alcance `terminal:readonly`, solo claves de API por ahora):
-  `POST /api/buildings/:id/terminal/exec` ejecuta UN comando exacto de la lista cerrada y devuelve su
-  salida (30 s y 256 KiB como máximo). Mismas condiciones que la terminal web de solo lectura
+- Terminal de solo lectura con clave (alcance `terminal:readonly`; ruta
+  `POST /api/buildings/:id/terminal/exec` o herramienta MCP `readonly_exec`): UN comando exacto de la
+  lista cerrada, con 30 s y 256 KiB como máximo. Mismas condiciones que la terminal web de solo lectura
   (connector en línea; no exige la terminal completa habilitada ni `--allow-pty`) y misma auditoría,
-  con actor `key:<id>`: apertura, comando y cierre; un comando fuera de la lista queda anotado como
-  rechazado y nunca llega al servidor. Sin `AES_KEY` responde 503. La terminal completa (PTY) sigue
-  sin estar disponible para ninguna clave, y `/ws/terminal` y `/ws/world` siguen cerrados a toda clave.
+  con actor `key:<id>`. Un comando fuera de la lista queda anotado como rechazado y nunca llega al
+  servidor. Sin `AES_KEY` responde 503.
+- **Terminal completa con clave: quién puede dar un shell a un agente.** La regla anterior («la PTY
+  ejecuta lo que escribe una persona, nunca un LLM») ya no describe el sistema. La nueva es: un agente
+  solo tiene un shell donde una persona se lo concedió, servidor a servidor. Para abrir una sesión
+  (`POST /api/buildings/:id/terminal/sessions` o `pty_open`) deben cumplirse a la vez, comprobadas en
+  el servidor en el momento de abrir:
+  1. la clave está vigente y tiene el alcance `terminal:pty`;
+  2. un administrador concedió la terminal de ESE servidor a ESA clave (queda auditado);
+  3. el servidor está dentro de los servidores de la clave, si los tiene limitados;
+  4. el servidor tiene la terminal completa habilitada, igual que para una persona;
+  5. el connector está en línea y se arrancó con `--allow-pty` (lo decide quien opera el host).
+
+  Una clave no puede concederse la terminal, habilitar la del servidor ni aportar un `confirm`: ningún
+  campo de la petición suple la concesión (un campo extra es un 400). Cada sesión pertenece a la clave
+  que la abrió; otra clave no puede escribirla, leerla ni cerrarla, ni distinguirla de una que no
+  existe. Máximo 2 sesiones por clave, 10 min sin entrada, 60 min de duración y 16 KB por mensaje.
+- Qué queda auditado de esa terminal (actor `key:<id>`, cifrado AES-GCM): la apertura, cada línea
+  tecleada **antes** de reenviarla al shell, lo tecleado sin Enter al cerrar, y el cierre con su motivo.
+  Se audita la entrada, **no la salida**. El secreto de la clave nunca aparece.
+- Cómo se revoca: revocar la clave, retirar la concesión de ese servidor, deshabilitar la terminal
+  completa del servidor o la caducidad de la clave **cierran las sesiones abiertas** (el shell termina en
+  el host), además de impedir abrir otras.
+- Riesgo aceptado: quien obtenga una clave con la terminal concedida tiene un shell en ese servidor,
+  como el usuario del servicio, hasta que la clave caduque o se revoque. Trátala como una credencial de
+  acceso remoto: caducidad corta (se recomiendan 7 días), limitada a los servidores imprescindibles, y
+  revócala en cuanto deje de hacer falta. `/ws/terminal` y `/ws/world` siguen cerrados a toda clave.
 - Cada tipo de clave vale en una sola superficie: las de API en `/api/…` y las de MCP en `/mcp`
   (`docs/MCP.md`); cruzarlas responde 403. `/mcp` solo acepta `Authorization: Bearer`: ni la cookie de
   sesión, ni el modo de desarrollo, ni Access lo autentican. Las herramientas MCP pasan por la misma
