@@ -23,8 +23,10 @@ export interface AdminBarProps {
   onLogout: () => void;
 }
 
+// Por debajo de 480 px la barra se comprime (relleno, separación y tracking) para que sus cuatro
+// botones de gestión, el selector, la campanita y «Salir» sigan cabiendo en 414 px sin desplazarla.
 const barButton =
-  "inline-flex h-8 shrink-0 items-center border border-line bg-panel px-1.5 text-[10px] uppercase tracking-[0.04em] min-[480px]:px-2.5 min-[480px]:text-[11px] min-[480px]:tracking-[0.12em] text-ink hover:border-accent hover:text-accent motion-safe:transition-colors";
+  "inline-flex h-8 shrink-0 items-center border border-line bg-panel px-1 text-[10px] uppercase tracking-normal min-[480px]:px-2.5 min-[480px]:text-[11px] min-[480px]:tracking-[0.12em] text-ink hover:border-accent hover:text-accent motion-safe:transition-colors";
 
 export default function AdminBar({ username, expiresAt, demo, dayNight, onDayNight, onOpenServers, onOpenConnectors, onOpenKeys, onOpenAudit, onOpenServerAdmin, onLogout }: AdminBarProps) {
   const [now, setNow] = useState(() => Date.now());
@@ -39,7 +41,7 @@ export default function AdminBar({ username, expiresAt, demo, dayNight, onDayNig
     <nav
       aria-label="Administración"
       data-testid="admin-bar"
-      className="absolute inset-x-0 top-0 z-30 flex h-11 items-center gap-1 overflow-x-auto border-b border-line bg-panel/95 px-2 min-[861px]:px-3"
+      className="absolute inset-x-0 top-0 z-30 flex h-11 items-center gap-0.5 overflow-x-auto border-b border-line bg-panel/95 px-1 min-[480px]:gap-1 min-[480px]:px-2 min-[861px]:px-3"
     >
       <span className="hidden shrink-0 pr-1 text-[10px] uppercase tracking-[0.2em] text-accent min-[480px]:inline">Admin</span>
       <button type="button" data-testid="admin-servers" className={barButton} onClick={onOpenServers}>
