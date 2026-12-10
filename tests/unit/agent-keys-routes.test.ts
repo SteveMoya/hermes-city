@@ -108,8 +108,10 @@ describe("POST /api/keys: alta", () => {
     expect(text).not.toContain(secret.slice(AGENT_KEY_DISPLAY_PREFIX_LENGTH));
     expect(text).not.toContain(await sha256Hex(secret));
 
-    // Y la clave recién creada funciona como Bearer.
-    expect((await r.h.request(`${ORIGIN}/api/world`, { headers: { Authorization: `Bearer ${secret}` } })).status).toBe(200);
+    // Y la clave recién creada funciona como Bearer donde su tipo vale: una clave `mcp`, solo en /mcp.
+    const ping = await r.h.request(`${ORIGIN}/mcp`, { method: "POST", headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }) });
+    expect(ping.status).toBe(200);
+    expect((await r.h.request(`${ORIGIN}/api/world`, { headers: { Authorization: `Bearer ${secret}` } })).status).toBe(403);
   });
 
   it(`sin expiresInDays caduca a los ${AGENT_KEY_DEFAULT_EXPIRY_DAYS} días`, async () => {

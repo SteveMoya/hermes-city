@@ -57,6 +57,8 @@
     "../tests/unit/agent-keys-guard.test.ts",
     "../tests/unit/agent-keys-audit-path.test.ts",
     "../tests/unit/agent-keys-audit-scope.test.ts",
-    "../tests/unit/agent-keys-routes.test.ts"
+    "../tests/unit/agent-keys-routes.test.ts",
+    "../tests/unit/mcp-protocol.test.ts",
+    "../tests/unit/mcp-tools.test.ts"
   ]
 }

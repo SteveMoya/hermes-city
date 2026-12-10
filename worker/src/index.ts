@@ -10,7 +10,7 @@ import { D1AdminRepository } from "./admin-db";
 import { agentKeyStatus, mintAgentKey, toAgentKeyInfo } from "./agent-keys";
 import { D1AgentKeyRepository } from "./agent-keys-db";
 import { AUTH_AUDIT_BUILDING, openAuditRecord, type AuditInput } from "./audit";
-import { authorize, denyAgentKey, denyKeyWithoutScope, DEV_ORIGINS, originMatches, type AuthVariables } from "./auth";
+import { authorize, captureDelegatedKey, denyAgentKey, denyKeyWithoutScope, DEV_ORIGINS, MCP_PATH, originMatches, type AuthVariables } from "./auth";
 import { authRoutes } from "./auth-routes";
 import { writeAuditEntry } from "./audit-log";
 import { D1ConnectorRepository } from "./connector-db";
@@ -20,6 +20,7 @@ import { D1WorldRepository, RepoError, type WorldRepository } from "./db";
 import type { Env } from "./env";
 import { resolveAuthMode } from "./jwt";
 import { actionScope } from "./key-scopes";
+import { createMcpRoutes } from "./mcp";
 import { storageRoutes } from "./storage-route";
 import {
   isValidActionId,
@@ -64,6 +65,10 @@ type AppEnv = { Bindings: Env; Variables: AuthVariables };
 type Ctx = Context<AppEnv>;
 
 const app = new Hono<AppEnv>();
+
+// Fase 10: lo PRIMERO, antes de que nada toque la petición: reconocer un despacho interno de una
+// herramienta MCP por identidad de objeto (auth.ts). No concede nada por sí mismo: `authorize()` decide.
+app.use("*", captureDelegatedKey());
 
 function room(env: Env) {
   return env.WORLD_ROOM.get(env.WORLD_ROOM.idFromName(env.WORLD_ID));
@@ -117,6 +122,8 @@ app.use(
 const jsonBodyLimit = bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: "Cuerpo demasiado grande (máx. 64 KB)" }, 413) });
 const STORAGE_PATH = /^\/api\/buildings\/[^/]+\/storage$/;
 app.use("/api/*", (c, next) => (STORAGE_PATH.test(c.req.path) ? next() : jsonBodyLimit(c, next)));
+// Fase 10: el endpoint MCP comparte el tope de 64 KB (también para `storage_write`).
+app.use(MCP_PATH, jsonBodyLimit);
 // Fase 4: UN solo punto de autorización sobre TODAS las rutas (lista blanca pública exacta; lo demás
 // exige administrador). Las rutas de sesión van montadas más abajo y son públicas por esa lista.
 app.use("*", authorize());
@@ -715,6 +722,11 @@ app.put("/api/keys/:id/pty/:buildingId", async (c) => {
   const body: AgentKeyResponse = { key: toAgentKeyInfo(updated, Date.now()) };
   return c.json(body);
 });
+
+// --- Fase 10 (entrega 2): endpoint MCP para claves de tipo `mcp` ---
+// `authorize()` ya admitió la clave (solo Bearer). Cada herramienta se despacha por ESTA misma
+// aplicación a su ruta REST: mismo guard de alcances, misma validación, misma auditoría (mcp.ts).
+app.route("/", createMcpRoutes((request, env, executionCtx) => app.fetch(request, env, executionCtx)));
 
 /**
  * Socket del connector. Ruta de MÁQUINA: sin Access; "Authorization: Bearer <secret>".
