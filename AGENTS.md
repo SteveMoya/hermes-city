@@ -74,9 +74,10 @@ además necesita el connector).
 - Invariantes de seguridad (no romper): vista pública = proyección por lista blanca;
   `DEV_AUTH_BYPASS` solo local y se ignora en cuanto existe cualquier `ADMIN_*`; sin admin válido +
   `SESSION_SECRET` el login responde 503 y la vista pública sigue; cookie 12 h `SameSite=Strict`;
-  5 intentos/IP/15 min; terminal de solo lectura salvo `--allow-pty`; auditoría AES-GCM y 503 sin
-  `AES_KEY`. Cualquier cambio de seguridad lleva nota en `docs/IMPLEMENTATION.md` §12 y una prueba
-  que cubra el caso de ataque.
+  5 intentos/IP/15 min; terminal de solo lectura salvo `--allow-pty`; una clave de agente solo abre
+  una PTY con alcance `terminal:pty` + concesión humana por servidor + `terminalEnabled` +
+  `--allow-pty`, y nunca abre un WebSocket; auditoría AES-GCM y 503 sin `AES_KEY`. Cualquier cambio
+  de seguridad lleva nota en `docs/IMPLEMENTATION.md` §12 y una prueba que cubra el caso de ataque.
 - Nada de métricas inventadas: todo dato lleva `measuredAt`. Con el seed, un edificio con métricas
   viejas aparece `offline` a propósito (regla de heartbeat): no es un bug.
 - `astro.config.mjs` (`site`) y `SITE_URL` en `src/lib/site.ts` duplican el dominio: mantenlos
