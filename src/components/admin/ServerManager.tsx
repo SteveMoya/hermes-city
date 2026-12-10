@@ -5,6 +5,7 @@ import { deleteBuilding, fetchAuditLog } from "../../lib/api-client";
 import type { AuditEntry, TerminalMode, WorldSourceKind } from "../../lib/protocol";
 import { DEPARTMENTS, SERVER_STATE_INFO, type Building, type ConnectorInfo, type World } from "../../lib/types";
 import { CONNECTOR_STATUS_INFO, ConfirmDialog, StatusChip, errorText, labelClass, primaryButton, secondaryButton, useModalDialog } from "../ConnectorPanel";
+import ConnectorsView from "./ConnectorsView";
 import EditServer from "./EditServer";
 import InstallStep from "./InstallStep";
 import Wizard from "./Wizard";
@@ -12,7 +13,7 @@ import ServerAdminView from "./views/ServerAdminView";
 import { ConfirmNameChip, ErrorLine, inputClass, useAction } from "./parts";
 import { deleteConfirmMatches } from "./model";
 
-export type ManagerView = { kind: "list" } | { kind: "wizard" } | { kind: "edit"; buildingId: string } | { kind: "install"; buildingId: string } | { kind: "audit" } | { kind: "admin"; buildingId: string };
+export type ManagerView = { kind: "list" } | { kind: "connectors" } | { kind: "wizard" } | { kind: "edit"; buildingId: string } | { kind: "install"; buildingId: string } | { kind: "audit" } | { kind: "admin"; buildingId: string };
 
 export interface ServerManagerProps {
   world: World;
@@ -128,13 +129,16 @@ export default function ServerManager({ world, sourceKind, initialView = { kind:
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const isApi = sourceKind === "api";
+  // Vista de primer nivel a la que se vuelve: «Servidores» o, si el panel se abrió por ahí, «Conectores».
+  const home: ManagerView = initialView.kind === "connectors" ? { kind: "connectors" } : { kind: "list" };
+  const atHome = view.kind === home.kind;
 
-  // Escape: con el diálogo de borrar abierto lo gestiona él; si no, vuelve a la lista o cierra.
+  // Escape: con el diálogo de borrar abierto lo gestiona él; si no, vuelve a la vista de primer nivel o cierra.
   const onKeyDown = useModalDialog(dialogRef, {
     onEscape: () => {
       if (toDelete) return;
-      if (view.kind === "list") onClose();
-      else setView({ kind: "list" });
+      if (atHome) onClose();
+      else setView(home);
     },
   });
 
@@ -149,7 +153,7 @@ export default function ServerManager({ world, sourceKind, initialView = { kind:
   }, [world, view]);
 
   const title =
-    view.kind === "wizard" ? "Nuevo servidor" : view.kind === "edit" ? "Editar servidor" : view.kind === "install" ? "Instalar connector" : view.kind === "audit" ? "Auditoría" : view.kind === "admin" ? "Administrar" : "Servidores";
+    view.kind === "wizard" ? "Nuevo servidor" : view.kind === "edit" ? "Editar servidor" : view.kind === "install" ? "Instalar connector" : view.kind === "audit" ? "Auditoría" : view.kind === "admin" ? "Administrar" : view.kind === "connectors" ? "Conectores" : "Servidores";
   const editing = view.kind === "edit" || view.kind === "install" || view.kind === "admin" ? find(view.buildingId) : undefined;
 
   return (
@@ -166,9 +170,9 @@ export default function ServerManager({ world, sourceKind, initialView = { kind:
       >
         <header className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-3">
           <div className="min-w-0">
-            {view.kind !== "list" && (
-              <button type="button" data-testid="manager-back" className="mb-1 text-[11px] uppercase tracking-[0.12em] text-accent hover:underline" onClick={() => setView({ kind: "list" })}>
-                ← Servidores
+            {!atHome && (
+              <button type="button" data-testid="manager-back" className="mb-1 text-[11px] uppercase tracking-[0.12em] text-accent hover:underline" onClick={() => setView(home)}>
+                {home.kind === "connectors" ? "← Conectores" : "← Servidores"}
               </button>
             )}
             <h2 id={titleId} className="truncate text-sm font-semibold uppercase tracking-[0.16em] text-ink">
@@ -246,6 +250,10 @@ export default function ServerManager({ world, sourceKind, initialView = { kind:
                 </ul>
               )}
             </div>
+          )}
+
+          {view.kind === "connectors" && (
+            <ConnectorsView world={world} isApi={isApi} onInstall={(buildingId) => setView({ kind: "install", buildingId })} />
           )}
 
           {view.kind === "wizard" && (

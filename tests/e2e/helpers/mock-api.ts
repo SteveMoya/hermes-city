@@ -15,7 +15,8 @@ export interface MockBuilding {
   /** Colores e iluminación guardados por PATCH; sin ellos el mundo sirve los de fábrica. */
   skin?: MockSkin;
   floors: Array<{ id: string; name: string; kind: string; position: number }>;
-  connector: { id: string; status: "online" | "pending" | "offline" | "revoked" } | null;
+  /** `version` es opcional: sin ella el mundo sirve «0.4.0»; con `null`, el connector no la declara. */
+  connector: { id: string; status: "online" | "pending" | "offline" | "revoked"; version?: string | null } | null;
 }
 
 export interface MockSkin {
@@ -258,7 +259,7 @@ function fullBuilding(b: MockBuilding, index: number) {
     position: { x: (index - 1) * 7, z: 0 },
     metrics: null,
     connector: b.connector
-      ? { id: b.connector.id, status: b.connector.status, version: "0.4.0", hostname: b.host, lastHeartbeatAt: AT, terminalEnabled: false }
+      ? { id: b.connector.id, status: b.connector.status, version: b.connector.version === undefined ? "0.4.0" : b.connector.version, hostname: b.host, lastHeartbeatAt: AT, terminalEnabled: false }
       : null,
     floors: b.floors.map((f, i) => ({
       id: f.id,
