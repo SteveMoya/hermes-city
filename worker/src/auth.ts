@@ -40,6 +40,7 @@ import { keyRejectAuditLimiter, keyRequestLimiter, unknownKeyRejectAuditLimiter 
 import { authorizeKeyRoute } from "./key-scopes";
 import { isSessionRevoked } from "./revoked-sessions";
 import { loadAdminConfig, SESSION_COOKIE, verifySession, constantTimeEqual } from "./session";
+import { stripInvisible } from "./text-safety";
 
 /** Rutas públicas: solo la comprobación de vida, que no expone datos. */
 const PUBLIC_PATHS = new Set(["/api/health"]);
@@ -148,6 +149,18 @@ type KeyAppEnv = { Bindings: object; Variables: AuthVariables };
  * y la ruta (sin query). Acotado en memoria para que un agente en bucle o un desconocido no conviertan
  * cada petición en una escritura de D1. Un fallo al auditar no cambia la respuesta (ya es una negativa).
  */
+/** Tope de la ruta anotada en un rechazo: suficiente para cualquier ruta real de la API. */
+const AUDITED_PATH_MAX = 200;
+
+/**
+ * Ruta tal como se anota en la auditoría. La escribe quien hace la petición (también sin credencial),
+ * así que se le quitan los caracteres invisibles y de control —no puede fabricar líneas ni campos
+ * falsos en el detalle— y se recorta.
+ */
+function auditedPath(path: string): string {
+  return stripInvisible(path).replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim().slice(0, AUDITED_PATH_MAX);
+}
+
 async function auditKeyRejection<E extends KeyAppEnv>(c: Context<E>, keyId: string | null, reason: string, prefix: string | null): Promise<void> {
   const now = Date.now();
   const allowed = keyId === null ? unknownKeyRejectAuditLimiter.take("*", now) : keyRejectAuditLimiter.take(`${keyId}:${reason}`, now);
@@ -163,7 +176,7 @@ async function auditKeyRejection<E extends KeyAppEnv>(c: Context<E>, keyId: stri
         actor: keyActor(keyId ?? "desconocida"),
         kind: "key.reject",
         mode: null,
-        detail: `motivo=${reason}${keyId === null && prefix !== null ? ` prefijo=${prefix}` : ""} metodo=${c.req.method} ruta=${c.req.path}`,
+        detail: `motivo=${reason}${keyId === null && prefix !== null ? ` prefijo=${prefix}` : ""} metodo=${c.req.method} ruta=${auditedPath(c.req.path)}`,
       },
     );
   } catch (error) {

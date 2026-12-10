@@ -586,6 +586,12 @@ app.get("/api/audit", async (c) => {
   if (key instanceof Response) return key;
   const query = parseAuditQuery(c.req.query("buildingId"), c.req.query("limit"));
   if (!query.ok) return badRequest(c, query);
+  // Una clave restringida por servidor solo lee la auditoría de sus servidores: ni la de otros, ni la
+  // de sesiones (`_auth`), ni la lista sin filtrar. La sesión humana y las claves globales no cambian.
+  const keyBuildings = c.get("keyBuildingIds");
+  if (keyBuildings && (query.value.buildingId === null || !keyBuildings.includes(query.value.buildingId))) {
+    return c.json({ error: "La clave no tiene acceso a la auditoría de ese servidor" }, 403);
+  }
   const records = await connectorRepo(c.env).listAudit(c.env.WORLD_ID, query.value.buildingId, query.value.limit);
   return c.json(await Promise.all(records.map((r) => openAuditRecord(key, r))));
 });

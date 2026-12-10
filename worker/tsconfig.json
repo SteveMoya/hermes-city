@@ -55,6 +55,8 @@
     "../tests/unit/agent-keys-store.test.ts",
     "../tests/unit/agent-keys-scopes.test.ts",
     "../tests/unit/agent-keys-guard.test.ts",
+    "../tests/unit/agent-keys-audit-path.test.ts",
+    "../tests/unit/agent-keys-audit-scope.test.ts",
     "../tests/unit/agent-keys-routes.test.ts"
   ]
 }
