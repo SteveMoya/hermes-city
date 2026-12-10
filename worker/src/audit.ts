@@ -18,7 +18,13 @@ export type ExtraAuditKind = (typeof AUTH_AUDIT_KINDS)[number];
  */
 export const ADMIN_AUDIT_KINDS = ["action.request", "action.result", "settings.update"] as const;
 export type AdminAuditKind = (typeof ADMIN_AUDIT_KINDS)[number];
-export type AuditKind = AuditEntry["kind"] | AdminAuditKind;
+/**
+ * Fase 10 (migración 0011): gestión de claves de agente. Alta, revocación, concesión y retirada de
+ * la terminal completa, y Bearer de clave rechazado. Los que no pertenecen a un servidor usan "_auth".
+ */
+export const KEY_AUDIT_KINDS = ["key.create", "key.revoke", "key.pty.grant", "key.pty.revoke", "key.reject"] as const;
+export type KeyAuditKind = (typeof KEY_AUDIT_KINDS)[number];
+export type AuditKind = AuditEntry["kind"] | AdminAuditKind | KeyAuditKind;
 /** building_id de los eventos que no pertenecen a ningún servidor (login, logout, bloqueo). */
 export const AUTH_AUDIT_BUILDING = "_auth";
 
@@ -31,6 +37,7 @@ export const AUDIT_KINDS: readonly AuditKind[] = [
   "terminal.toggle",
   ...AUTH_AUDIT_KINDS,
   ...ADMIN_AUDIT_KINDS,
+  ...KEY_AUDIT_KINDS,
 ];
 
 /** Lo que el llamador quiere registrar (el detalle va en claro hasta sellarse). */

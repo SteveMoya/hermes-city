@@ -51,6 +51,7 @@
     "../tests/unit/admin-rest.test.ts",
     "../tests/unit/admin-do.test.ts",
     "../tests/unit/worker-storage.test.ts",
-    "../tests/unit/agent-limits.test.ts"
+    "../tests/unit/agent-limits.test.ts",
+    "../tests/unit/agent-keys-store.test.ts"
   ]
 }
