@@ -46,8 +46,9 @@ Interesa especialmente lo que permita, sin ser administrador:
   `POST /api/buildings/:id/terminal/exec` o herramienta MCP `readonly_exec`): UN comando exacto de la
   lista cerrada, con 30 s y 256 KiB como máximo. Mismas condiciones que la terminal web de solo lectura
   (connector en línea; no exige la terminal completa habilitada ni `--allow-pty`) y misma auditoría,
-  con actor `key:<id>`. Un comando fuera de la lista queda anotado como rechazado y nunca llega al
-  servidor. Sin `AES_KEY` responde 503.
+  con actor `key:<id>`. Un comando fuera de la lista nunca llega al servidor: por REST queda anotado
+  como rechazado; por MCP lo corta antes el esquema de la herramienta y no deja fila. Sin `AES_KEY`
+  responde 503.
 - **Terminal completa con clave: quién puede dar un shell a un agente.** La regla anterior («la PTY
   ejecuta lo que escribe una persona, nunca un LLM») ya no describe el sistema. La nueva es: un agente
   solo tiene un shell donde una persona se lo concedió, servidor a servidor. Para abrir una sesión

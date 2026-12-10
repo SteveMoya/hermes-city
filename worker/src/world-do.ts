@@ -1742,16 +1742,21 @@ export class WorldRoom extends DurableObject<Env> {
     for (const waiter of this.keyExecs.values()) if (waiter.buildingId === buildingId) running += 1;
     if (running >= KEY_EXEC_MAX_CONCURRENT) return { ok: false, status: 429, error: "Demasiados comandos en curso en este servidor. Reintenta en unos segundos." };
 
-    // Auditar ANTES de enviar: si no se puede registrar, no se ejecuta.
-    await this.audit({ ...base, kind: "terminal.open", detail: "solo lectura" });
-    await this.audit({ ...base, kind: "command", detail: command });
     const output = new BoundedOutput();
     type End = Parameters<KeyExecWaiter["settle"]>[0] | { kind: "timeout" };
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const ended = new Promise<End>((resolve) => {
-      this.keyExecs.set(sessionId, { buildingId, output, settle: resolve });
-      timer = setTimeout(() => resolve({ kind: "timeout" }), KEY_EXEC_TIMEOUT_MS);
-    });
+    let settle: (end: End) => void = () => undefined;
+    const ended = new Promise<End>((resolve) => (settle = resolve));
+    // El hueco se reserva ANTES del primer await: una ráfaga simultánea no puede saltarse el tope.
+    this.keyExecs.set(sessionId, { buildingId, output, settle });
+    try {
+      // Auditar ANTES de enviar: si no se puede registrar, no se ejecuta.
+      await this.audit({ ...base, kind: "terminal.open", detail: "solo lectura" });
+      await this.audit({ ...base, kind: "command", detail: command });
+    } catch (error) {
+      this.keyExecs.delete(sessionId);
+      throw error;
+    }
+    const timer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => settle({ kind: "timeout" }), KEY_EXEC_TIMEOUT_MS);
     let end: End;
     try {
       this.sendToConnector(socket, { type: "exec", sessionId, command });
@@ -1857,25 +1862,44 @@ export class WorldRoom extends DurableObject<Env> {
    *      tiene la última palabra).
    * `terminal.open` se audita ANTES de enviar nada al host.
    */
-  async keyPtyOpen(buildingId: string, keyId: string, cols: number, rows: number): Promise<KeyPtyResult<KeyPtyOpenResponse>> {
+  /**
+   * Las condiciones a–e de `keyPtyOpen`, leídas del estado guardado en este instante. Devuelve el
+   * rechazo, o lo necesario para abrir.
+   */
+  private async keyPtyOpenConditions(
+    buildingId: string,
+    keyId: string,
+  ): Promise<{ ok: false; status: 403 | 404 | 409; error: string } | { ok: true; socket: WebSocket; keyExpiresAt: number }> {
     const world = await this.ensureLoaded();
     const building = world?.buildings.find((b) => b.id === buildingId);
     if (!building) return { ok: false, status: 404, error: `No existe el servidor ${buildingId}` };
-    const now = Date.now();
     const key = await new D1AgentKeyRepository(this.env.DB).get(this.env.WORLD_ID, keyId);
-    if (!key || agentKeyStatus(key, now) !== "active") return { ok: false, status: 403, error: "La clave no está vigente" };
+    if (!key || agentKeyStatus(key, Date.now()) !== "active") return { ok: false, status: 403, error: "La clave no está vigente" };
     if (!key.scopes.includes("terminal:pty")) return { ok: false, status: 403, error: "La clave no tiene el alcance necesario (terminal:pty)" };
     if (key.buildingIds !== null && !key.buildingIds.includes(buildingId)) return { ok: false, status: 403, error: "La clave no tiene acceso a este servidor" };
     if (!key.ptyBuildingIds.includes(buildingId)) {
       return { ok: false, status: 403, error: "Una persona debe permitir antes la terminal completa de esta clave en este servidor" };
     }
     const connector = building.connector;
-    const socket = this.connectorSocket(buildingId);
-    if (!connector || connector.status !== "online" || !socket) return { ok: false, status: 409, error: "El connector de este servidor no está en línea." };
+    if (!connector || connector.status !== "online" || !this.connectorSocket(buildingId)) return { ok: false, status: 409, error: "El connector de este servidor no está en línea." };
     // La concesión humana (comprobada arriba) es la confirmación: la misma regla que la terminal web.
     const refused = ptyOpenError(connector.terminalEnabled, true);
     if (refused) return { ok: false, status: 409, error: refused };
     if (!(await this.connectorAllowsPty(connector.id))) return { ok: false, status: 409, error: "El connector de este servidor no se arrancó con --allow-pty." };
+    // Tras los awaits el estado en memoria puede haber cambiado: se vuelve a leer de forma síncrona.
+    const live = (await this.ensureLoaded())?.buildings.find((b) => b.id === buildingId)?.connector;
+    const socket = this.connectorSocket(buildingId);
+    if (!live || live.status !== "online" || !socket) return { ok: false, status: 409, error: "El connector de este servidor no está en línea." };
+    const disabled = ptyOpenError(live.terminalEnabled, true);
+    if (disabled) return { ok: false, status: 409, error: disabled };
+    return { ok: true, socket, keyExpiresAt: Date.parse(key.expiresAt) };
+  }
+
+  async keyPtyOpen(buildingId: string, keyId: string, cols: number, rows: number): Promise<KeyPtyResult<KeyPtyOpenResponse>> {
+    const now = Date.now();
+    // Primera comprobación: rechaza pronto, sin auditar ni reservar nada.
+    const allowed = await this.keyPtyOpenConditions(buildingId, keyId);
+    if (!allowed.ok) return allowed;
     let mine = 0;
     for (const other of this.keyPtys.values()) if (other.keyId === keyId) mine += 1;
     if (mine >= KEY_PTY_MAX_SESSIONS_PER_KEY) return { ok: false, status: 409, error: `Esta clave ya tiene ${KEY_PTY_MAX_SESSIONS_PER_KEY} sesiones de terminal abiertas: cierra una antes.` };
@@ -1885,7 +1909,7 @@ export class WorldRoom extends DurableObject<Env> {
       buildingId,
       keyId,
       actor: keyActor(keyId),
-      keyExpiresAt: Date.parse(key.expiresAt),
+      keyExpiresAt: allowed.keyExpiresAt,
       cols,
       rows,
       ready: false,
@@ -1903,6 +1927,15 @@ export class WorldRoom extends DurableObject<Env> {
       throw error;
     }
     if (!this.keyPtys.has(session.sessionId)) return { ok: false, status: 409, error: "La sesión se cerró antes de abrirse." };
+    // Segunda comprobación, con la sesión YA reservada: una revocación que se completó mientras se
+    // esperaba a D1 se ve aquí; una posterior encuentra la sesión reservada y la cierra ella misma.
+    const still = await this.keyPtyOpenConditions(buildingId, keyId);
+    if (!still.ok) {
+      await this.closeKeyPty(session, `no se abrió: ${still.error}`, null, false);
+      return still;
+    }
+    if (!this.keyPtys.has(session.sessionId)) return { ok: false, status: 409, error: "La sesión se cerró antes de abrirse." };
+    const socket = still.socket;
     this.saveKeyPty(session);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const opened = new Promise<{ ok: true } | { ok: false; message: string; timeout?: true }>((resolve) => {
@@ -1954,12 +1987,18 @@ export class WorldRoom extends DurableObject<Env> {
       const bytes = base64ToBytes(b64);
       if (!session.ready || !socket || !bytes || bytes.length === 0) return { ok: false, status: 409, error: "El connector de este servidor no está en línea." };
       const base = { buildingId, sessionId, actor: session.actor, kind: "command" as const, mode: "pty" as const };
+      let gone = false;
       try {
         await auditThenForward(
           session.line,
           bytes,
           (detail) => this.audit({ ...base, detail }),
           () => {
+            // La sesión pudo cerrarse mientras se auditaba: ni se guarda de nuevo ni se reenvía nada.
+            if (this.keyPtys.get(sessionId) !== session) {
+              gone = true;
+              return;
+            }
             session.lastActivityAt = now;
             this.saveKeyPty(session);
             this.sendToConnector(socket, { type: "pty.data", sessionId, b64 });
@@ -1969,6 +2008,10 @@ export class WorldRoom extends DurableObject<Env> {
         // Sin auditoría nada llega al shell, y la sesión no sigue abierta a medias.
         await this.closeKeyPty(session, "error interno de la terminal", null, true);
         throw error;
+      }
+      if (gone) {
+        const tomb = this.ownKeyPtyTombstone(buildingId, keyId, sessionId);
+        return { ok: false, status: 409, error: `La sesión está cerrada: ${tomb?.reason ?? "se cerró durante la escritura"}` };
       }
       return { ok: true, response: { accepted: bytes.length } };
     });
