@@ -21,19 +21,41 @@
 // desarrollo (solo con DEV_AUTH_BYPASS="true" y sin ADMIN_*). Las mutaciones autenticadas por
 // credenciales "ambientales" (cookie) exigen además X-AC-Client: web y un Origin coincidente.
 // `accessAuth()` (solo Access) se conserva por compatibilidad con las pruebas de la Fase 3.
-import type { Context, MiddlewareHandler } from "hono";
+//
+// FASE 10: claves de agente. En una ruta de administrador, `Authorization: Bearer ack_…` se evalúa
+// SOLO como clave (nunca cae a cookie, bypass ni Access): 401 si no vale, 403 si lleva Origin o la
+// ruta no está en la lista blanca de key-scopes.ts, 429 por encima del límite, 503 si D1 no responde.
+// Las rutas públicas y de máquina no miran esa cabecera.
+import type { Context, MiddlewareHandler, Next } from "hono";
 import { getCookie } from "hono/cookie";
+import type { AgentKeyScope } from "../../src/lib/keys-protocol";
 import { CLIENT_HEADER, CLIENT_HEADER_VALUE } from "../../src/lib/protocol";
+import { authenticateAgentKey, keyActor, LAST_USED_GRANULARITY_MS, parseAgentKeyBearer } from "./agent-keys";
+import { D1AgentKeyRepository } from "./agent-keys-db";
+import { AUTH_AUDIT_BUILDING } from "./audit";
+import { writeAuditEntry } from "./audit-log";
 import { isMachineRoute } from "./connectors";
 import { cachedJwks, extractAccessToken, resolveAuthMode, verifyAccessJwt, type AuthEnv } from "./jwt";
+import { keyRejectAuditLimiter, keyRequestLimiter, unknownKeyRejectAuditLimiter } from "./key-rate-limit";
+import { authorizeKeyRoute } from "./key-scopes";
 import { isSessionRevoked } from "./revoked-sessions";
 import { loadAdminConfig, SESSION_COOKIE, verifySession, constantTimeEqual } from "./session";
 
 /** Rutas públicas: solo la comprobación de vida, que no expone datos. */
 const PUBLIC_PATHS = new Set(["/api/health"]);
 
-export type AuthKind = "session" | "access" | "dev";
-export type AuthVariables = { actor: string; authKind?: AuthKind; sid?: string; sessionExp?: number };
+/** "key" = clave de agente (fase 10): Bearer, sin cookie, limitada por alcances (key-scopes.ts). */
+export type AuthKind = "session" | "access" | "dev" | "key";
+export type AuthVariables = {
+  actor: string;
+  authKind?: AuthKind;
+  sid?: string;
+  sessionExp?: number;
+  /** Solo con authKind "key": id, alcances y servidores (null = todos) de la clave. */
+  keyId?: string;
+  keyScopes?: readonly AgentKeyScope[];
+  keyBuildingIds?: readonly string[] | null;
+};
 export type AuthAppEnv = { Bindings: AuthEnv; Variables: AuthVariables };
 
 // --- Lista blanca de rutas públicas (Fase 4) ---
@@ -57,7 +79,7 @@ export function classifyRoute(method: string, path: string): RouteClass {
 
 export const MUTATING_METHODS: ReadonlySet<string> = new Set(["POST", "PATCH", "PUT", "DELETE"]);
 
-export type Principal = { ok: true; actor: string; kind: AuthKind; sid?: string; exp?: number };
+export type Principal = { ok: true; actor: string; kind: Exclude<AuthKind, "key">; sid?: string; exp?: number };
 export type Denial = { ok: false; status: 401 | 500; error: string };
 
 type AuthBindings = { Bindings: AuthEnv };
@@ -114,11 +136,117 @@ export function originMatches<E extends AuthBindings>(c: Context<E>): boolean {
 /** Orígenes del frontend en desarrollo (astro dev / preview). Solo con DEV_AUTH_BYPASS. */
 export const DEV_ORIGINS: ReadonlySet<string> = new Set(["http://localhost:4321", "http://127.0.0.1:4321"]);
 
+// --- Claves de agente (fase 10) ---
+
+/** Lo que el guard de claves necesita del entorno y AuthEnv no declara (Env real lo trae todo). */
+type KeyGuardEnv = { DB?: unknown; WORLD_ID?: string; AES_KEY?: string | undefined };
+/** Cualquier aplicación Hono que lleve las variables del middleware (index.ts, storage-route.ts). */
+type KeyAppEnv = { Bindings: object; Variables: AuthVariables };
+
+/**
+ * Anota un Bearer de clave rechazado. Nunca el secreto: solo el prefijo visible, el motivo, el método
+ * y la ruta (sin query). Acotado en memoria para que un agente en bucle o un desconocido no conviertan
+ * cada petición en una escritura de D1. Un fallo al auditar no cambia la respuesta (ya es una negativa).
+ */
+async function auditKeyRejection<E extends KeyAppEnv>(c: Context<E>, keyId: string | null, reason: string, prefix: string | null): Promise<void> {
+  const now = Date.now();
+  const allowed = keyId === null ? unknownKeyRejectAuditLimiter.take("*", now) : keyRejectAuditLimiter.take(`${keyId}:${reason}`, now);
+  if (!allowed.ok) return;
+  const env = c.env as KeyGuardEnv;
+  if (!env.DB) return;
+  try {
+    await writeAuditEntry(
+      { DB: env.DB as D1Database, AES_KEY: env.AES_KEY },
+      {
+        buildingId: AUTH_AUDIT_BUILDING,
+        sessionId: null,
+        actor: keyActor(keyId ?? "desconocida"),
+        kind: "key.reject",
+        mode: null,
+        detail: `motivo=${reason}${keyId === null && prefix !== null ? ` prefijo=${prefix}` : ""} metodo=${c.req.method} ruta=${c.req.path}`,
+      },
+    );
+  } catch (error) {
+    console.error(JSON.stringify({ level: "error", msg: "auth: no se pudo auditar el rechazo de una clave de agente", error: String(error) }));
+  }
+}
+
+/**
+ * Petición a una ruta de administrador que presenta una clave de agente. Se evalúa SOLO como clave:
+ * nunca cae a la cookie, al bypass de desarrollo ni a Access. Orden: forma y vigencia (401; 503 si
+ * D1 no responde) → sin `Origin` de navegador (403) → límite por clave (429) → tabla ruta → alcance
+ * y servidor (403). Las claves no usan X-AC-Client: no son credenciales ambientales.
+ */
+async function authorizeAgentKey(c: Context<AuthAppEnv>, next: Next, presented: string): Promise<Response | void> {
+  const env = c.env as KeyGuardEnv;
+  const now = Date.now();
+  const store = env.DB && env.WORLD_ID ? new D1AgentKeyRepository(env.DB as D1Database) : undefined;
+  const auth = await authenticateAgentKey(presented, env.WORLD_ID ?? "", store, now);
+  if (!auth.ok) {
+    // Mal formada: ni consulta ni auditoría (no hay nada que identificar). D1 caído: tampoco se escribe.
+    if (auth.reason !== "malformed" && auth.reason !== "unavailable") await auditKeyRejection(c, auth.keyId ?? null, auth.reason, auth.prefix ?? null);
+    return c.json({ error: auth.error }, auth.status);
+  }
+  const key = auth.key;
+  // Una clave no se usa desde una página web: cualquier Origin (también el propio) la invalida.
+  if (c.req.header("Origin") !== undefined) {
+    await auditKeyRejection(c, key.id, "origin", null);
+    return c.json({ error: "Las claves de agente no se pueden usar desde un navegador" }, 403);
+  }
+  const quota = keyRequestLimiter.take(key.id, now);
+  if (!quota.ok) {
+    c.header("Retry-After", String(quota.retryAfterSeconds));
+    return c.json({ error: "Demasiadas peticiones con esta clave. Espera antes de reintentar." }, 429);
+  }
+  const decision = authorizeKeyRoute(c.req.method, c.req.path, key.scopes, key.buildingIds);
+  if (!decision.ok) {
+    await auditKeyRejection(c, key.id, decision.reason, null);
+    return c.json({ error: decision.error }, 403);
+  }
+  // Último uso con granularidad gruesa: como mucho una escritura por clave cada 10 minutos.
+  const lastUsed = key.lastUsedAt === null ? Number.NaN : Date.parse(key.lastUsedAt);
+  if (store && !(now - lastUsed < LAST_USED_GRANULARITY_MS)) {
+    try {
+      await store.touchLastUsed(key.id, new Date(now).toISOString(), new Date(now - LAST_USED_GRANULARITY_MS).toISOString());
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", msg: "auth: no se pudo anotar el uso de la clave de agente", error: String(error) }));
+    }
+  }
+  c.set("actor", keyActor(key.id));
+  c.set("authKind", "key");
+  c.set("keyId", key.id);
+  c.set("keyScopes", key.scopes);
+  c.set("keyBuildingIds", key.buildingIds);
+  return next();
+}
+
+/**
+ * Rutas cuyo alcance depende del cuerpo (acciones y almacenamiento): el manejador llama a esto con el
+ * alcance exacto (key-scopes.ts) ANTES de hacer nada. Devuelve la respuesta 403 si la petición es de
+ * una clave sin ese alcance; null si puede seguir (o si no es una clave).
+ */
+export async function denyKeyWithoutScope<E extends KeyAppEnv>(c: Context<E>, scope: AgentKeyScope): Promise<Response | null> {
+  const ctx = c as unknown as Context<AuthAppEnv>;
+  if (ctx.get("authKind") !== "key") return null;
+  if ((ctx.get("keyScopes") ?? []).includes(scope)) return null;
+  await auditKeyRejection(c, ctx.get("keyId") ?? null, "scope", null);
+  return c.json({ error: `La clave no tiene el alcance necesario (${scope})` }, 403);
+}
+
+/** Rutas reservadas a una persona (gestión de claves): una clave de agente nunca pasa. */
+export function denyAgentKey<E extends KeyAppEnv>(c: Context<E>): Response | null {
+  return (c as unknown as Context<AuthAppEnv>).get("authKind") === "key" ? c.json({ error: "Esta ruta no admite claves de agente" }, 403) : null;
+}
+
 /** Middleware de autorización de la Fase 4 (se monta sobre "*"). */
 export function authorize(): MiddlewareHandler<AuthAppEnv> {
   return async (c, next) => {
     const routeClass = classifyRoute(c.req.method, c.req.path);
     if (routeClass !== "admin") return next();
+    // Fase 10: `Authorization: Bearer ack_…` se evalúa SOLO como clave de agente. Cualquier otro
+    // Authorization se sigue ignorando (ni concede ni estorba a la sesión).
+    const presentedKey = parseAgentKeyBearer(c.req.header("Authorization"));
+    if (presentedKey !== null) return authorizeAgentKey(c, next, presentedKey);
     const principal = await resolvePrincipal(c);
     if (!principal.ok) return c.json({ error: principal.error }, principal.status);
     // Credenciales ambientales (cookie): una mutación exige la cabecera del cliente y el origen propio.

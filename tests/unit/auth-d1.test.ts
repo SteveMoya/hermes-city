@@ -45,11 +45,25 @@ export interface TestD1 {
   sql: SqliteDb;
 }
 
-/** Aplica todas las migraciones (0001…) sobre una base SQLite en memoria. */
-export function createTestD1(): TestD1 {
+/** Ficheros de migración en orden (0001…). */
+export function migrationFiles(): string[] {
+  return readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
+}
+
+/** Aplica UNA migración sobre una base ya abierta (para probar una migración sobre datos existentes). */
+export function applyMigration(sql: SqliteDb, file: string): void {
+  sql.exec(readFileSync(new URL(file, MIGRATIONS), "utf8"));
+}
+
+/**
+ * Aplica las migraciones (0001…) sobre una base SQLite en memoria. Con `before`, se detiene justo
+ * antes de la primera migración cuyo nombre empiece por ese prefijo (p. ej. "0011").
+ */
+export function createTestD1(options: { before?: string } = {}): TestD1 {
   const sql = openSqlite();
-  for (const file of readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort()) {
-    sql.exec(readFileSync(new URL(file, MIGRATIONS), "utf8"));
+  for (const file of migrationFiles()) {
+    if (options.before !== undefined && file.slice(0, options.before.length) >= options.before) break;
+    applyMigration(sql, file);
   }
   const statement = (text: string, params: Param[] = []): Statement => ({
     sqlText: text,
@@ -112,6 +126,12 @@ export function createRoom(): { namespace: Env["WORLD_ROOM"]; room: RoomStub } {
     terminalToggled: async (...args: unknown[]) => record("terminalToggled", args),
     ingestMetrics: async (...args: unknown[]) => (record("ingestMetrics", args), { ok: true, at: "t" }),
     ingestAgentState: async (...args: unknown[]) => (record("ingestAgentState", args), { ok: true, at: "t" }),
+    // Fase 5/7: lo mínimo para que las rutas de administración de un servidor respondan en las matrices.
+    getProcesses: async (...args: unknown[]) => (record("getProcesses", args), null),
+    requestProcesses: async (...args: unknown[]) => (record("requestProcesses", args), { ok: true, state: { processes: [], measuredAt: "2026-12-09T10:00:00.000Z" } }),
+    requestStorage: async (...args: unknown[]) => (record("requestStorage", args), { ok: true, response: { op: "audit" } }),
+    dispatchAction: async (...args: unknown[]) => (record("dispatchAction", args), true),
+    settingsChanged: async (...args: unknown[]) => record("settingsChanged", args),
   };
   const namespace = { idFromName: () => "room-id", get: () => stub } as unknown as Env["WORLD_ROOM"];
   return { namespace, room };

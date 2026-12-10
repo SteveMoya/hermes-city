@@ -18,7 +18,10 @@ Interesa especialmente lo que permita, sin ser administrador:
 - entrar como administrador, saltarse el límite de intentos o reutilizar una sesión cerrada;
 - ejecutar acciones de administración (CSRF, rutas codificadas, cabeceras falsificadas);
 - abrir o usar la terminal, o ejecutar comandos sin que queden auditados;
-- suplantar o secuestrar un connector.
+- suplantar o secuestrar un connector;
+- con una clave de agente: salirse de sus alcances o de sus servidores, gestionar claves (crear,
+  listar, revocar, concederse la terminal completa), habilitar la PTY de un servidor, abrir un
+  WebSocket, o seguir usándola después de revocarla o de que caduque.
 
 ## Modelo de seguridad (resumen)
 
@@ -26,13 +29,21 @@ Interesa especialmente lo que permita, sin ser administrador:
 - Administrador = cookie firmada de 12 h (`HttpOnly`, `Secure`, `SameSite=Strict`), cabecera
   `X-AC-Client` y comprobación de `Origin` en toda mutación; cerrar sesión la invalida en el servidor.
 - Límite de 5 intentos de login por IP cada 15 min, reservado de forma atómica.
+- Claves de agente (API y MCP) = `Authorization: Bearer`, nunca cookie. El secreto se muestra una vez
+  y en la base solo queda su SHA-256. Cada clave lleva alcances de una lista cerrada, caducidad
+  obligatoria y, si se quiere, una lista de servidores. Solo abre las rutas de una lista blanca (lo
+  demás, 403) y nunca puede gestionar claves, connectors o servidores, habilitar la PTY ni abrir un
+  WebSocket. Una petición con clave se evalúa solo como clave (no cae a la sesión), se rechaza si
+  lleva `Origin` y, si la base no responde, se deniega. Crear, revocar y rechazar quedan auditados.
 - El connector solo abre conexiones salientes; cada comando de la terminal se audita (cifrado
   AES-GCM) **antes** de ejecutarse.
 - Los secretos solo viven en secretos de Wrangler; ningún valor de cuenta está en el repositorio.
 
 Limitaciones conocidas (documentadas en `docs/IMPLEMENTATION.md`, §12): el límite por IP no frena un
-ataque distribuido, `CF-Connecting-IP` solo es fiable detrás de Cloudflare, y un comando lanzado con
-atajos del shell sin Enter (por ejemplo `Ctrl-X Ctrl-E`) se audita al siguiente Enter.
+ataque distribuido, `CF-Connecting-IP` solo es fiable detrás de Cloudflare, un comando lanzado con
+atajos del shell sin Enter (por ejemplo `Ctrl-X Ctrl-E`) se audita al siguiente Enter, y el límite de
+peticiones por clave de agente se cuenta en memoria (por instancia del Worker), así que no es una
+cuota exacta.
 
 ## Versiones con soporte
 

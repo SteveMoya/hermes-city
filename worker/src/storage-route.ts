@@ -19,9 +19,10 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { D1AdminRepository } from "./admin-db";
 import { writeAuditEntry } from "./audit-log";
-import type { AuthVariables } from "./auth";
+import { denyKeyWithoutScope, type AuthVariables } from "./auth";
 import { auditKeyErrorMessage, importAuditKey } from "./crypto";
 import type { Env } from "./env";
+import { storageScope } from "./key-scopes";
 import { isValidId, parseStorageRequest } from "./validation";
 
 type AppEnv = { Bindings: Env; Variables: AuthVariables };
@@ -57,7 +58,12 @@ storageRoutes.post("/api/buildings/:id/storage", async (c) => {
   const store = new D1AdminRepository(c.env.DB);
   const name = await store.buildingName(c.env.WORLD_ID, buildingId);
   if (name === null) return c.json({ error: `No existe el servidor ${buildingId}` }, 404);
-  const parsed = parseStorageRequest(await readJson(c), name);
+  const body = await readJson(c);
+  // Clave de agente: `audit` y `list` piden `read`; leer o modificar contenido, `actions`. Se decide
+  // ANTES de validar, auditar o despachar nada.
+  const keyDenied = await denyKeyWithoutScope(c, storageScope(body));
+  if (keyDenied) return keyDenied;
+  const parsed = parseStorageRequest(body, name);
   if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
   const request = parsed.value;
   const room = c.env.WORLD_ROOM.get(c.env.WORLD_ROOM.idFromName(c.env.WORLD_ID));

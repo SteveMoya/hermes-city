@@ -1,0 +1,98 @@
+// Tabla ruta → alcance de las claves de agente (fase 10). Función PURA sobre método + ruta.
+//
+// LISTA BLANCA Y FALLA CERRADO: lo que no esté aquí responde 403 con una clave, tenga los alcances
+// que tenga. Una ruta nueva del Worker NO es accesible con clave hasta que alguien la añada aquí a
+// propósito (y a la matriz de tests/unit/agent-keys-guard.test.ts).
+//
+// Lo que NUNCA entra en esta tabla (queda solo para la sesión humana): gestión de claves
+// (KEY_ROUTES), alta/edición/borrado de servidores, pisos y agentes, exportación, ingesta, emitir o
+// revocar tokens de connector, habilitar la PTY de un servidor, ajustes del servidor, marcar
+// notificaciones y TODOS los WebSocket. Los alcances `terminal:readonly` y `terminal:pty` existen
+// pero en esta entrega todavía no abren ninguna ruta.
+import type { AgentKeyScope } from "../../src/lib/keys-protocol";
+
+export interface KeyRouteRule {
+  method: "GET" | "POST";
+  /** Ruta tal como la registra Hono (para contrastarla con las rutas reales en las pruebas). */
+  template: string;
+  pattern: RegExp;
+  /** Basta con UNO de estos alcances para pasar el guard. */
+  scopes: readonly AgentKeyScope[];
+  /** La ruta lleva `:id` de servidor (primer grupo del patrón): se aplica la restricción por servidor. */
+  building: boolean;
+  /** El alcance exacto depende del cuerpo: lo decide el manejador con `actionScope`/`storageScope`. */
+  refine?: "action" | "storage";
+}
+
+const SEGMENT = "([^/]+)";
+/** Mismo formato que los ids del Worker (validation.ts). En la ruta se exige literal, sin decodificar. */
+const CANONICAL_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+export const KEY_ROUTE_RULES: readonly KeyRouteRule[] = [
+  { method: "GET", template: "/api/world", pattern: /^\/api\/world$/, scopes: ["read"], building: false },
+  { method: "GET", template: "/api/notifications", pattern: /^\/api\/notifications$/, scopes: ["read"], building: false },
+  { method: "GET", template: "/api/audit", pattern: /^\/api\/audit$/, scopes: ["audit"], building: false },
+  { method: "GET", template: "/api/buildings/:id/admin", pattern: new RegExp(`^/api/buildings/${SEGMENT}/admin$`), scopes: ["read"], building: true },
+  { method: "GET", template: "/api/buildings/:id/actions/:actionId", pattern: new RegExp(`^/api/buildings/${SEGMENT}/actions/[^/]+$`), scopes: ["read"], building: true },
+  { method: "POST", template: "/api/buildings/:id/actions", pattern: new RegExp(`^/api/buildings/${SEGMENT}/actions$`), scopes: ["read", "actions"], building: true, refine: "action" },
+  { method: "POST", template: "/api/buildings/:id/storage", pattern: new RegExp(`^/api/buildings/${SEGMENT}/storage$`), scopes: ["read", "actions"], building: true, refine: "storage" },
+];
+
+export interface KeyRouteMatch {
+  rule: KeyRouteRule;
+  /** Segmento de servidor de la ruta, tal cual llegó (sin decodificar); null si la ruta no lleva. */
+  buildingId: string | null;
+}
+
+/** Regla de la ruta, o null si una clave no puede usarla. HEAD se trata como GET (igual que Hono). */
+export function matchKeyRoute(method: string, path: string): KeyRouteMatch | null {
+  const effective = method === "HEAD" ? "GET" : method;
+  for (const rule of KEY_ROUTE_RULES) {
+    if (rule.method !== effective) continue;
+    const match = rule.pattern.exec(path);
+    if (match) return { rule, buildingId: rule.building ? (match[1] ?? "") : null };
+  }
+  return null;
+}
+
+/** Motivo de una negativa (para la auditoría): ruta fuera de la tabla, alcance o servidor. */
+export type KeyRouteDenial = "route" | "scope" | "building";
+
+export type KeyRouteDecision =
+  | { ok: true; rule: KeyRouteRule; buildingId: string | null }
+  | { ok: false; reason: KeyRouteDenial; error: string };
+
+/**
+ * ¿Puede una clave con estos alcances y esta lista de servidores (null = todos) usar la ruta?
+ * Orden: ruta en la tabla → alcance → servidor. Un id de servidor no canónico se deniega a toda
+ * clave: así el servidor que se compara es exactamente el que el manejador verá.
+ */
+export function authorizeKeyRoute(method: string, path: string, scopes: readonly AgentKeyScope[], buildingIds: readonly string[] | null): KeyRouteDecision {
+  const match = matchKeyRoute(method, path);
+  if (!match) return { ok: false, reason: "route", error: "Esta ruta no admite claves de agente" };
+  if (!match.rule.scopes.some((s) => scopes.includes(s))) {
+    return { ok: false, reason: "scope", error: `La clave no tiene el alcance necesario (${match.rule.scopes.join(" o ")})` };
+  }
+  if (match.buildingId !== null) {
+    if (!CANONICAL_ID.test(match.buildingId)) return { ok: false, reason: "building", error: "id de servidor no válido" };
+    if (buildingIds !== null && !buildingIds.includes(match.buildingId)) {
+      return { ok: false, reason: "building", error: "La clave no tiene acceso a este servidor" };
+    }
+  }
+  return { ok: true, rule: match.rule, buildingId: match.buildingId };
+}
+
+function field(body: unknown, key: string): unknown {
+  return typeof body === "object" && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>)[key] : undefined;
+}
+
+/** `POST …/actions`: solo `proc.list` es lectura; cualquier otra cosa (también lo no reconocido) exige `actions`. */
+export function actionScope(body: unknown): AgentKeyScope {
+  return field(body, "action") === "proc.list" ? "read" : "actions";
+}
+
+/** `POST …/storage`: `audit` y `list` son navegación (lectura); el resto transporta o modifica contenido. */
+export function storageScope(body: unknown): AgentKeyScope {
+  const op = field(body, "op");
+  return op === "audit" || op === "list" ? "read" : "actions";
+}
