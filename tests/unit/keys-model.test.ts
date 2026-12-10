@@ -17,6 +17,7 @@ import {
   sortKeys,
   toggleBuilding,
   toggleScope,
+  MCP_USAGE_NOTE,
   usageExample,
   validateKeyDraft,
   type KeyDraft,
@@ -224,12 +225,13 @@ describe("ejemplo de uso", () => {
     expect(usageExample("api", "https://panel.example.com", ["actions"]).note).toBe("Este ejemplo lee el estado del mundo, que exige el alcance «Leer estado».");
   });
 
-  it("MCP: bloque de configuración con la URL /mcp y aviso de la siguiente entrega", () => {
+  it("MCP: bloque de configuración HTTP con la URL /mcp y nota de conexión real", () => {
     const example = usageExample("mcp", "https://panel.example.com", ["read"]);
     expect(example.title).toBe("Configuración del servidor MCP");
     expect(JSON.parse(example.code)).toEqual({
-      mcpServers: { "agents-city": { url: "https://panel.example.com/mcp", headers: { Authorization: "Bearer <pega aquí la clave>" } } },
+      mcpServers: { "agents-city": { type: "http", url: "https://panel.example.com/mcp", headers: { Authorization: "Bearer <pega aquí la clave>" } } },
     });
-    expect(example.note).toBe("El servidor MCP estará disponible en la siguiente entrega; la clave ya queda creada.");
+    expect(example.note).toBe(MCP_USAGE_NOTE);
+    expect(example.note).not.toContain("siguiente entrega");
   });
 });

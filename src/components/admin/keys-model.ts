@@ -247,6 +247,9 @@ export interface UsageExample {
 
 const SECRET_PLACEHOLDER = "<pega aquí la clave>";
 
+/** Nota del ejemplo de una clave MCP: el endpoint existe y la guía por cliente está en docs/MCP.md. */
+export const MCP_USAGE_NOTE = "Transporte HTTP (Streamable HTTP): el cliente envía POST a esa URL con la cabecera Authorization: Bearer y la clave. La guía de cada cliente está en docs/MCP.md.";
+
 /**
  * Cómo usar la clave recién creada. El ejemplo nunca lleva el secreto incrustado: así el secreto
  * solo existe en su bloque y no se copia sin querer junto al comando.
@@ -256,8 +259,8 @@ export function usageExample(kind: AgentKeyKind, origin: string, scopes: readonl
   if (kind === "mcp") {
     return {
       title: "Configuración del servidor MCP",
-      code: JSON.stringify({ mcpServers: { "agents-city": { url: `${base}/mcp`, headers: { Authorization: `Bearer ${SECRET_PLACEHOLDER}` } } } }, null, 2),
-      note: "El servidor MCP estará disponible en la siguiente entrega; la clave ya queda creada.",
+      code: JSON.stringify({ mcpServers: { "agents-city": { type: "http", url: `${base}/mcp`, headers: { Authorization: `Bearer ${SECRET_PLACEHOLDER}` } } } }, null, 2),
+      note: MCP_USAGE_NOTE,
     };
   }
   return {
