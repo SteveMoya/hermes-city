@@ -2,17 +2,22 @@
 // - Solo lectura (por defecto): botones y campo que solo aceptan comandos de READONLY_COMMANDS.
 // - Completa (PTY): solo si el servidor la tiene habilitada y tras una confirmación explícita.
 // xterm y su CSS se importan dinámicamente: el paquete principal de la ciudad no crece.
-import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type SubmitEvent } from "react";
 import type { Terminal as XTerm } from "@xterm/xterm";
 import type { FitAddon as XFitAddon } from "@xterm/addon-fit";
 import { READONLY_COMMANDS, type TerminalMode } from "../lib/protocol";
 import type { Building, StateInfo } from "../lib/types";
 import {
   describeIdleTimeout,
+  isAtBottom,
   matchReadonlyCommand,
   normalizeCommand,
   openTerminalSession,
+  scrollKeyAction,
   terminalSocketUrl,
+  terminalViewportBox,
+  touchScrollStep,
+  type ScrollKeyAction,
   type TerminalClient,
   type TerminalSessionInfo,
   type TerminalSessionStatus,
@@ -115,11 +120,19 @@ const TERMINAL_THEME = {
   selectionBackground: "#2a3b5c",
 };
 
+// Objetivos táctiles de 40 px en móvil; desde 861 px vuelve la densidad de consola (32 px).
 const buttonBase =
-  "inline-flex min-h-8 items-center justify-center border px-2.5 py-1 text-[11px] uppercase tracking-[0.12em] disabled:cursor-not-allowed disabled:opacity-45 motion-safe:transition-colors";
+  "inline-flex min-h-10 items-center justify-center border px-2.5 py-1 text-[11px] uppercase tracking-[0.12em] disabled:cursor-not-allowed disabled:opacity-45 motion-safe:transition-colors min-[861px]:min-h-8";
 // Los comandos se muestran tal cual (sin mayúsculas): en un shell la caja importa.
 const commandButton =
-  "inline-flex min-h-8 items-center justify-center border border-line px-2.5 py-1 font-mono text-[11px] text-ink hover:border-accent disabled:cursor-not-allowed disabled:opacity-45 motion-safe:transition-colors";
+  "inline-flex min-h-10 shrink-0 items-center justify-center whitespace-nowrap border border-line px-2.5 py-1 font-mono text-[11px] text-ink hover:border-accent disabled:cursor-not-allowed disabled:opacity-45 motion-safe:transition-colors min-[861px]:min-h-8";
+
+/** Aplica a xterm un desplazamiento del historial pedido por teclado. */
+function applyScrollAction(term: XTerm, action: ScrollKeyAction): void {
+  if (action.kind === "top") term.scrollToTop();
+  else if (action.kind === "bottom") term.scrollToBottom();
+  else term.scrollLines(action.amount);
+}
 
 interface Banner {
   kind: "error" | "exit";
@@ -127,7 +140,9 @@ interface Banner {
 }
 
 export default function Terminal({ building, mode, onClose, returnFocusTo = null, baseUrl = "" }: TerminalProps) {
+  const overlayRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const regionRef = useRef<HTMLDivElement>(null);
   const screenRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const confirmRef = useRef<HTMLInputElement>(null);
@@ -146,6 +161,8 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
   const [sessionKey, setSessionKey] = useState(0);
   const [command, setCommand] = useState("");
   const [commandError, setCommandError] = useState<string | null>(null);
+  // Pegada al final: si el usuario subió a leer, se ofrece el botón «Ir al final».
+  const [atBottom, setAtBottom] = useState(true);
   // La casilla se desmonta al abrir la sesión: su valor se lee de aquí, no del DOM.
   const confirmedRef = useRef(confirmed);
   confirmedRef.current = confirmed;
@@ -169,6 +186,32 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
     returnFocusTo,
   });
 
+  // 0) Zona visible real: con el teclado virtual abierto, visualViewport es más bajo que la
+  // ventana y `dvh` no lo refleja. Se publica en variables CSS que usan el fondo y el diálogo;
+  // al cambiar el alto, el ResizeObserver de abajo reajusta columnas y filas.
+  useEffect(() => {
+    const overlay = overlayRef.current;
+    const viewport = window.visualViewport;
+    if (!overlay || !viewport) return;
+    const apply = () => {
+      const box = terminalViewportBox(viewport);
+      if (!box) {
+        overlay.style.removeProperty("--terminal-vv-height");
+        overlay.style.removeProperty("--terminal-vv-top");
+        return;
+      }
+      overlay.style.setProperty("--terminal-vv-height", `${box.height}px`);
+      overlay.style.setProperty("--terminal-vv-top", `${box.top}px`);
+    };
+    apply();
+    viewport.addEventListener("resize", apply);
+    viewport.addEventListener("scroll", apply);
+    return () => {
+      viewport.removeEventListener("resize", apply);
+      viewport.removeEventListener("scroll", apply);
+    };
+  }, []);
+
   // 1) Carga xterm, lo monta y lo ajusta al contenedor (FitAddon + ResizeObserver).
   useEffect(() => {
     let disposed = false;
@@ -176,13 +219,14 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
     let frame = 0;
     let term: XTerm | null = null;
     let fit: XFitAddon | null = null;
+    let removeTouch: (() => void) | null = null;
 
     loadXterm().then(
       ({ Terminal: XTermClass, FitAddon }) => {
         const screen = screenRef.current;
         if (disposed || !screen) return;
         const isPty = mode === "pty";
-        term = new XTermClass({
+        const xterm = new XTermClass({
           convertEol: !isPty, // la salida de exec usa \n; el PTY ya manda \r\n
           disableStdin: !isPty,
           cursorBlink: isPty,
@@ -192,14 +236,72 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
           scrollback: 3000,
           theme: TERMINAL_THEME,
         });
+        term = xterm;
         fit = new FitAddon();
-        term.loadAddon(fit);
-        term.open(screen);
-        termRef.current = term;
+        xterm.loadAddon(fit);
+        xterm.open(screen);
+        termRef.current = xterm;
+        if (!isPty) {
+          // Solo lectura: en xterm no se escribe. Sin teclado virtual al tocar la salida y un
+          // único alto de tabulación (la región de salida, que recorre el historial con teclas).
+          xterm.textarea?.setAttribute("inputmode", "none");
+          xterm.textarea?.setAttribute("tabindex", "-1");
+        }
 
-        // Teclado: en solo lectura, Tab y Esc vuelven al diálogo (trampa de foco y cierre).
-        // En el PTY van al shell (autocompletado, vim); Mayús+Esc saca el foco al botón Cerrar.
-        term.attachCustomKeyEventHandler((event) => {
+        // Posición del historial: se publica en el DOM (pruebas y botón «Ir al final»).
+        const syncScroll = () => {
+          const buffer = xterm.buffer.active;
+          const bottom = isAtBottom(buffer.viewportY, buffer.baseY);
+          screen.dataset["viewportY"] = String(buffer.viewportY);
+          screen.dataset["baseY"] = String(buffer.baseY);
+          screen.dataset["atBottom"] = String(bottom);
+          setAtBottom(bottom);
+        };
+        xterm.onScroll(syncScroll);
+        xterm.onWriteParsed(syncScroll);
+        xterm.onRender(syncScroll);
+        syncScroll();
+
+        // Arrastre táctil: xterm 6 no desplaza el historial con el dedo (solo rueda y barra),
+        // así que los píxeles del gesto se convierten aquí en líneas.
+        let touchY: number | null = null;
+        let touchRest = 0;
+        const onTouchStart = (event: TouchEvent) => {
+          const touch = event.touches[0];
+          const onScrollbar = event.target instanceof Element && event.target.closest(".scrollbar") !== null;
+          touchY = event.touches.length === 1 && touch && !onScrollbar ? touch.clientY : null;
+          touchRest = 0;
+        };
+        const onTouchMove = (event: TouchEvent) => {
+          const touch = event.touches[0];
+          if (touchY === null || event.touches.length !== 1 || !touch) return;
+          const rowsHeight = screen.querySelector(".xterm-screen")?.clientHeight ?? screen.clientHeight;
+          // El dedo baja → el contenido baja → aparece historial anterior (líneas negativas).
+          const step = touchScrollStep(touchRest, touchY - touch.clientY, rowsHeight / xterm.rows);
+          touchY = touch.clientY;
+          touchRest = step.restPx;
+          if (step.lines !== 0) xterm.scrollLines(step.lines);
+          if (event.cancelable) event.preventDefault(); // ni la página ni «tirar para recargar»
+        };
+        const onTouchEnd = () => {
+          touchY = null;
+        };
+        screen.addEventListener("touchstart", onTouchStart, { passive: true });
+        screen.addEventListener("touchmove", onTouchMove, { passive: false });
+        screen.addEventListener("touchend", onTouchEnd);
+        screen.addEventListener("touchcancel", onTouchEnd);
+        removeTouch = () => {
+          screen.removeEventListener("touchstart", onTouchStart);
+          screen.removeEventListener("touchmove", onTouchMove);
+          screen.removeEventListener("touchend", onTouchEnd);
+          screen.removeEventListener("touchcancel", onTouchEnd);
+        };
+
+        // Teclado: en solo lectura, Tab y Esc vuelven al diálogo (trampa de foco y cierre) y las
+        // teclas de historial las atiende la región de salida. En el PTY van al shell
+        // (autocompletado, vim; xterm recorre el historial con Mayús+RePág/AvPág);
+        // Mayús+Esc saca el foco al botón Cerrar.
+        xterm.attachCustomKeyEventHandler((event) => {
           if (event.key === "Escape" && event.shiftKey && isPty) {
             if (event.type === "keydown") {
               event.preventDefault();
@@ -209,12 +311,13 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
             return false;
           }
           if (!isPty && (event.key === "Tab" || event.key === "Escape")) return false;
+          if (!isPty && scrollKeyAction(event.key, xterm.rows, event) !== null) return false;
           return true;
         });
-        term.onData((data) => {
+        xterm.onData((data) => {
           if (isPty) clientRef.current?.input(data);
         });
-        term.onResize(({ cols, rows }) => clientRef.current?.resize(cols, rows));
+        xterm.onResize(({ cols, rows }) => clientRef.current?.resize(cols, rows));
 
         const refit = () => {
           cancelAnimationFrame(frame);
@@ -241,6 +344,7 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
       disposed = true;
       cancelAnimationFrame(frame);
       observer?.disconnect();
+      removeTouch?.();
       termRef.current = null;
       fit?.dispose();
       term?.dispose();
@@ -313,6 +417,8 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
       setCommandError("La sesión todavía no está lista.");
       return;
     }
+    // Ejecutar es una acción del usuario: la vista vuelve al final para ver el resultado.
+    term.scrollToBottom();
     term.write(`\r\n${CYAN}$ ${allowed}${RESET}\r\n`);
     const result = client.exec(allowed);
     if (!result.ok) {
@@ -342,10 +448,29 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
     }
   };
 
+  // Solo lectura: RePág/AvPág, flechas, Inicio y Fin recorren el historial desde la salida.
+  const onOutputKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const term = termRef.current;
+    if (!term || mode !== "readonly") return;
+    const action = scrollKeyAction(event.key, term.rows, event);
+    if (!action) return;
+    event.preventDefault();
+    applyScrollAction(term, action);
+  };
+
+  const scrollToBottom = () => {
+    termRef.current?.scrollToBottom();
+    // El botón desaparece al llegar al final: el foco no debe caer fuera del diálogo.
+    (mode === "readonly" ? regionRef.current : dialogRef.current)?.focus();
+  };
+
   const serverAllowlist = session?.allowlist;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-night/80 min-[861px]:items-center min-[861px]:p-6">
+    <div
+      ref={overlayRef}
+      className="fixed inset-x-0 top-[var(--terminal-vv-top,0px)] z-50 flex h-[var(--terminal-vv-height,100dvh)] items-end justify-center bg-night/80 min-[861px]:items-center min-[861px]:p-6"
+    >
       <div
         ref={dialogRef}
         role="dialog"
@@ -357,10 +482,10 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
         data-mode={mode}
         data-phase={phase}
         onKeyDown={onKeyDown}
-        className="flex h-[92dvh] w-full flex-col border-t border-line bg-panel text-ink shadow-[0_-12px_40px_rgba(0,0,0,0.6)] min-[861px]:h-[min(720px,calc(100dvh-3rem))] min-[861px]:max-w-[1000px] min-[861px]:border"
+        className="terminal-dialog flex h-[min(92dvh,var(--terminal-vv-height,100dvh))] w-full flex-col overflow-y-auto overscroll-contain border-t border-line bg-panel text-ink shadow-[0_-12px_40px_rgba(0,0,0,0.6)] min-[861px]:h-[min(720px,calc(var(--terminal-vv-height,100dvh)-3rem))] min-[861px]:max-w-[1000px] min-[861px]:border"
       >
         {/* Cabecera: servidor, modo, sesión y aviso de inactividad */}
-        <header className="shrink-0 border-b border-line px-4 py-3">
+        <header className="terminal-header shrink-0 border-b border-line px-4 py-3">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <p className="text-[11px] uppercase tracking-[0.14em] text-ink-dim">Terminal</p>
@@ -409,6 +534,7 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
                 : "Sesión efímera, con tiempo límite de inactividad y auditada"}
             </span>
             {mode === "pty" && <span>Mayús+Esc: salir del teclado de la terminal</span>}
+            {mode === "pty" && <span>Mayús+RePág/AvPág: recorrer el historial</span>}
           </p>
         </header>
 
@@ -434,7 +560,10 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
               La terminal completa abre un PTY real en <strong>{building.host}</strong> con el usuario del connector.
               Lo que escribas se ejecuta tal cual y cada línea queda en la auditoría.
             </p>
-            <label htmlFor={confirmId} className="flex items-start gap-2 text-ink">
+            <label
+              htmlFor={confirmId}
+              className="flex min-h-10 items-center gap-2 text-ink min-[861px]:min-h-0 min-[861px]:items-start"
+            >
               <input
                 ref={confirmRef}
                 id={confirmId}
@@ -442,7 +571,7 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
                 data-testid="terminal-pty-checkbox"
                 checked={confirmed}
                 onChange={(event) => setConfirmed(event.target.checked)}
-                className="mt-0.5 size-4 shrink-0 accent-[#FBBF24]"
+                className="size-5 shrink-0 accent-[#FBBF24] min-[861px]:mt-0.5 min-[861px]:size-4"
               />
               <span>
                 Entiendo que esta terminal ejecuta comandos reales en {building.host} y queda auditada
@@ -475,7 +604,12 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
         {/* Solo lectura: comandos permitidos */}
         {mode === "readonly" && (
           <div className="shrink-0 space-y-2 px-4 pt-3">
-            <div role="group" aria-label="Comandos permitidos" className="flex flex-wrap gap-1.5">
+            {/* En móvil, una sola fila con desplazamiento horizontal: el alto es para la salida. */}
+            <div
+              role="group"
+              aria-label="Comandos permitidos"
+              className="-m-1 flex gap-1.5 overflow-x-auto overscroll-x-contain p-1 min-[861px]:flex-wrap min-[861px]:overflow-visible"
+            >
               {READONLY_COMMANDS.map((cmd) => {
                 const allowed = !serverAllowlist || serverAllowlist.includes(cmd);
                 return (
@@ -510,9 +644,11 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
                   autoComplete="off"
                   autoCapitalize="off"
                   spellCheck={false}
+                  enterKeyHint="go"
                   aria-invalid={commandError !== null}
                   aria-describedby={commandError ? `${commandErrorId} ${commandHintId}` : commandHintId}
-                  className="mt-1 w-full border border-line bg-night px-2 py-1.5 font-mono text-xs text-ink aria-[invalid=true]:border-alert"
+                  // 16 px en móvil: con menos, iOS amplía la página al enfocar el campo.
+                  className="mt-1 min-h-10 w-full border border-line bg-night px-2 py-1.5 font-mono text-base text-ink aria-[invalid=true]:border-alert min-[861px]:min-h-0 min-[861px]:text-xs"
                 />
                 <datalist id={listId}>
                   {READONLY_COMMANDS.map((cmd) => (
@@ -528,7 +664,7 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
                 Ejecutar
               </button>
             </form>
-            <p id={commandHintId} className="text-[11px] text-ink-dim">
+            <p id={commandHintId} className="terminal-hint text-[11px] text-ink-dim">
               Solo se aceptan los comandos de la lista; el servidor y el connector los vuelven a validar.
             </p>
             {commandError && (
@@ -539,14 +675,44 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
           </div>
         )}
 
-        {/* Salida (xterm). El contenedor necesita alto explícito: flex-1 con min-h-0. */}
-        <div className="flex min-h-0 flex-1 flex-col px-4 pb-3 pt-3">
+        {/* Salida (xterm): se queda con el alto libre. El mínimo (7,5 rem) evita que desaparezca en
+            pantallas bajas; si aun así no cabe todo, es el diálogo el que se desplaza. */}
+        <div className="flex min-h-[7.5rem] flex-1 flex-col px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
           <div
+            ref={regionRef}
             role="region"
-            aria-label="Salida de la terminal"
-            className="relative min-h-0 flex-1 border border-line bg-[#05080f] p-1.5"
+            aria-label={
+              mode === "readonly"
+                ? "Salida de la terminal. Flechas, RePág, AvPág, Inicio y Fin recorren el historial."
+                : "Salida de la terminal"
+            }
+            data-testid="terminal-output-region"
+            // Solo lectura: la región recibe el foco para recorrer el historial con el teclado.
+            // En el PTY el foco es de xterm, que ya lo recorre con Mayús+RePág/AvPág.
+            tabIndex={mode === "readonly" ? 0 : -1}
+            onKeyDown={onOutputKeyDown}
+            className="relative min-h-0 flex-1 border border-line bg-[#05080f]"
           >
-            <div ref={screenRef} data-testid="terminal-output" className="h-full w-full" />
+            {/* Posición absoluta: el tamaño de xterm nunca empuja el diálogo (FitAddon se ajusta
+                a esta caja). touch-none: el arrastre lo convierte en líneas el manejador táctil. */}
+            <div
+              ref={screenRef}
+              data-testid="terminal-output"
+              className="terminal-screen absolute inset-1.5 touch-none overflow-hidden"
+            />
+            {!atBottom && (
+              <button
+                type="button"
+                data-testid="terminal-scroll-bottom"
+                onClick={scrollToBottom}
+                className={`${buttonBase} absolute bottom-2 right-6 border-accent bg-panel text-accent hover:bg-panel-2`}
+              >
+                <span aria-hidden="true" className="mr-1">
+                  ↓
+                </span>
+                Ir al final
+              </button>
+            )}
           </div>
           {closed && (
             <div className="mt-2 flex flex-wrap items-center gap-2">

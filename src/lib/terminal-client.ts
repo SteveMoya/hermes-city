@@ -180,6 +180,87 @@ export function describeIdleTimeout(seconds: number): string {
 }
 
 /* ------------------------------------------------------------------ */
+/* Desplazamiento del historial (reglas puras; la UI las aplica a xterm) */
+/* ------------------------------------------------------------------ */
+
+/**
+ * ¿La vista sigue pegada al final? `viewportY` es la primera línea visible y `baseY` la primera
+ * línea de la última pantalla. Si el usuario subió a leer, la salida nueva no debe arrastrarle.
+ */
+export function isAtBottom(viewportY: number, baseY: number): boolean {
+  if (!Number.isFinite(viewportY) || !Number.isFinite(baseY)) return true;
+  return viewportY >= baseY;
+}
+
+export interface TouchScrollStep {
+  /** Líneas enteras que hay que desplazar ahora (negativo = hacia el historial). */
+  lines: number;
+  /** Píxeles que aún no completan una fila: se pasan al siguiente movimiento. */
+  restPx: number;
+}
+
+/**
+ * Convierte un arrastre táctil en líneas. xterm 6 no desplaza con el dedo, así que la UI acumula
+ * los píxeles de cada touchmove y mueve el historial fila a fila.
+ */
+export function touchScrollStep(restPx: number, deltaPx: number, rowHeightPx: number): TouchScrollStep {
+  if (!Number.isFinite(rowHeightPx) || rowHeightPx <= 0 || !Number.isFinite(deltaPx) || !Number.isFinite(restPx)) {
+    return { lines: 0, restPx: 0 };
+  }
+  const total = restPx + deltaPx;
+  const lines = Math.trunc(total / rowHeightPx);
+  // `lines === 0` evita devolver -0, que no es igual a 0 para quien compare con Object.is.
+  return lines === 0 ? { lines: 0, restPx: total } : { lines, restPx: total - lines * rowHeightPx };
+}
+
+export type ScrollKeyAction = { kind: "lines"; amount: number } | { kind: "top" } | { kind: "bottom" };
+
+export interface ScrollKeyModifiers {
+  ctrlKey?: boolean;
+  altKey?: boolean;
+  metaKey?: boolean;
+}
+
+/**
+ * Tecla → desplazamiento del historial (solo lectura; en el PTY las teclas son del shell).
+ * La página deja una fila de contexto. Con Ctrl/Alt/Meta no se interviene.
+ */
+export function scrollKeyAction(key: string, rows: number, modifiers: ScrollKeyModifiers = {}): ScrollKeyAction | null {
+  if (modifiers.ctrlKey || modifiers.altKey || modifiers.metaKey) return null;
+  const page = Math.max(1, (Number.isFinite(rows) ? Math.round(rows) : 1) - 1);
+  switch (key) {
+    case "PageUp":
+      return { kind: "lines", amount: -page };
+    case "PageDown":
+      return { kind: "lines", amount: page };
+    case "ArrowUp":
+      return { kind: "lines", amount: -1 };
+    case "ArrowDown":
+      return { kind: "lines", amount: 1 };
+    case "Home":
+      return { kind: "top" };
+    case "End":
+      return { kind: "bottom" };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Zona realmente visible (visualViewport): con el teclado virtual abierto es más baja que la
+ * ventana y `dvh` no lo refleja. null = no hay dato fiable y el CSS se queda con `dvh`; también
+ * con zoom de pellizco, que encoge el viewport visual sin que haya teclado.
+ */
+export function terminalViewportBox(
+  viewport: { height: number; offsetTop: number; scale?: number } | null | undefined,
+): { height: number; top: number } | null {
+  if (!viewport || !Number.isFinite(viewport.height) || viewport.height <= 0) return null;
+  if (viewport.scale !== undefined && Math.abs(viewport.scale - 1) > 0.01) return null;
+  const top = Number.isFinite(viewport.offsetTop) ? Math.max(0, Math.round(viewport.offsetTop)) : 0;
+  return { height: Math.round(viewport.height), top };
+}
+
+/* ------------------------------------------------------------------ */
 /* Cliente de sesión                                                     */
 /* ------------------------------------------------------------------ */
 
