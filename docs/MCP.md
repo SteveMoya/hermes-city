@@ -1,0 +1,178 @@
+# Servidor MCP de agents.city
+
+agents.city expone un servidor [MCP](https://modelcontextprotocol.io) para que un agente (Hermes,
+Claude Code, Codex, Antigravity…) consulte el estado de los servidores y ejecute acciones sin sesión
+de navegador. Es el mismo Worker que sirve la API: no hay nada más que desplegar.
+
+- **Dirección:** `https://<tu-dominio>/mcp`
+- **Transporte:** Streamable HTTP, sin estado y con respuesta JSON. Solo `POST`; `GET` y `DELETE`
+  responden `405` (no hay flujo SSE ni sesión, así que no se emite `Mcp-Session-Id`).
+- **Protocolo:** revisión `2025-11-25`; en `initialize` también se aceptan `2025-06-18` y `2025-03-26`.
+- **Métodos:** `initialize`, `notifications/initialized`, `ping`, `tools/list` y `tools/call`. No hay
+  recursos ni prompts. Los lotes JSON-RPC se rechazan.
+- **Credencial:** `Authorization: Bearer` con una **clave de tipo MCP**. No hay OAuth.
+
+## 1. Crear la clave
+
+En el panel: **Claves → Nueva clave → tipo MCP**. Elige los alcances, los servidores (o todos) y la
+caducidad. El secreto (`ack_mcp_…`) se muestra **una sola vez**; guárdalo en el gestor de secretos del
+cliente. Si se pierde o se filtra, revoca la clave y crea otra.
+
+Reglas que conviene conocer:
+
+- Una clave MCP **solo** vale en `/mcp`; una clave de API **solo** en `/api/…`. Cruzarlas da `403`.
+- La cookie de sesión del panel no sirve en `/mcp`: sin la cabecera `Authorization` la respuesta es `401`.
+- Una petición con cabecera `Origin` (un navegador) se rechaza con `403`: no hay CORS.
+- Si hay Cloudflare Access delante del panel, `/mcp` necesita una política *Bypass* (como las rutas del
+  connector): el agente no puede pasar el inicio de sesión de Access.
+
+## 2. Alcances y herramientas
+
+`tools/list` devuelve solo las herramientas que los alcances de la clave permiten. Cada herramienta
+hace exactamente lo mismo que su ruta REST: misma validación, misma restricción por servidor y misma
+auditoría (actor `key:<id>`).
+
+| Herramienta | Alcance | Ruta REST equivalente | Qué hace |
+|---|---|---|---|
+| `get_world` | `read` | `GET /api/world` | Servidores, pisos, agentes, métricas y alertas |
+| `get_server_admin` | `read` | `GET /api/buildings/:id/admin` | Capacidades, ajustes, último estado y acciones recientes |
+| `list_processes` | `read` | `POST /api/buildings/:id/actions` (`proc.list`) + `GET …/admin` | Lista actual de procesos |
+| `get_action` | `read` | `GET /api/buildings/:id/actions/:actionId` | Estado y resumen de una acción |
+| `list_notifications` | `read` | `GET /api/notifications` | Notificaciones del panel |
+| `storage_audit` | `read` | `POST /api/buildings/:id/storage` (`audit`) | Uso de disco y directorios permitidos |
+| `storage_list` | `read` | `POST /api/buildings/:id/storage` (`list`) | Contenido de un directorio |
+| `run_action` | `actions` | `POST /api/buildings/:id/actions` | Acción de la lista cerrada (actualizar, reiniciar, señal a un proceso…) |
+| `storage_read` | `actions` | `POST /api/buildings/:id/storage` (`read`) | Descarga un fichero (base64) |
+| `storage_text` | `actions` | `POST /api/buildings/:id/storage` (`text`) | Lee un fichero de texto |
+| `storage_write` | `actions` | `POST /api/buildings/:id/storage` (`write`) | Crea o reemplaza un fichero |
+| `storage_remove` | `actions` | `POST /api/buildings/:id/storage` (`remove`) | Borra ficheros o carpetas (definitivo) |
+| `get_audit` | `audit` | `GET /api/audit` | Registro de auditoría |
+
+Los alcances `terminal:readonly` y `terminal:pty` todavía no abren ninguna herramienta.
+
+Detalles de uso:
+
+- **Confirmación.** `updates.apply`, `reboot`, `proc.signal`, `connector.update` y `clamav.install`
+  (en `run_action`), `storage_write` y `storage_remove` exigen `confirm` con el **nombre exacto** del
+  servidor (el campo `name` de `get_world`, no su `id`). No hay atajo ni valor por defecto.
+- **Acciones asíncronas.** `run_action` devuelve la acción registrada; su resultado se consulta con
+  `get_action`. Solo puede haber una acción en curso por servidor.
+- **Restricción por servidor.** Una clave limitada a ciertos servidores recibe un error en los demás;
+  en `get_audit` debe indicar `serverId`. Las lecturas globales (`get_world`, `list_notifications`) no
+  se filtran.
+- **Errores.** Un fallo de la herramienta llega como resultado con `isError: true` y un mensaje en
+  español (`Error 422: …`, `Argumentos no válidos: …`). Una herramienta inexistente o fuera de los
+  alcances de la clave es un error JSON-RPC `-32602`.
+- **Salida.** JSON compacto en un bloque `text`; con protocolo `2025-06-18` o posterior, además en
+  `structuredContent` cuando el resultado es un objeto.
+
+## 3. Límites
+
+- **120 peticiones por minuto y clave.** Por encima, `429` con `Retry-After`. Una llamada a una
+  herramienta cuenta una vez. El contador vive en memoria de cada instancia del Worker: frena a un
+  agente en bucle, no es una cuota exacta.
+- **64 KB por petición.** Con `storage_write` eso son unos 45 KB de contenido. Para ficheros mayores
+  usa el panel o la ruta REST con una clave de API (hasta 4 MiB).
+- **Plan gratuito de Cloudflare.** Cada petición MCP es una petición al Worker y una lectura de D1
+  para comprobar la clave; las acciones y las lecturas de contenido añaden una escritura de auditoría.
+  El plan gratuito admite 100 000 peticiones y 100 000 escrituras al día: un agente que sostuviera
+  120 peticiones por minuto las agotaría en unas 14 horas. Ver [FREE-PLAN.md](FREE-PLAN.md).
+- Sin `AES_KEY` en el Worker no hay auditoría: las herramientas auditadas responden `Error 503`.
+
+## 4. Conectar un cliente
+
+En todos los ejemplos, sustituye `<tu-dominio>` y `ack_mcp_<tu-clave>` por los tuyos. No guardes la
+clave en un repositorio.
+
+### Hermes
+
+`~/.hermes/config.yaml` ([referencia](https://hermes-agent.nousresearch.com/docs/reference/mcp-config-reference)):
+
+```yaml
+mcp_servers:
+  agents_city:
+    url: "https://<tu-dominio>/mcp"
+    headers:
+      Authorization: "Bearer ack_mcp_<tu-clave>"
+```
+
+Reinicia Hermes; las herramientas aparecen con el prefijo del servidor.
+
+### Claude Code
+
+Con la CLI ([referencia](https://code.claude.com/docs/en/mcp)):
+
+```bash
+claude mcp add --transport http agents-city https://<tu-dominio>/mcp \
+  --header "Authorization: Bearer ack_mcp_<tu-clave>"
+```
+
+O en `.mcp.json`, leyendo la clave de una variable de entorno. El campo `type` es obligatorio:
+
+```json
+{
+  "mcpServers": {
+    "agents-city": {
+      "type": "http",
+      "url": "https://<tu-dominio>/mcp",
+      "headers": { "Authorization": "Bearer ${AGENTS_CITY_MCP_KEY}" }
+    }
+  }
+}
+```
+
+Comprueba la conexión con `claude mcp list` o `/mcp`.
+
+### Codex
+
+`~/.codex/config.toml` ([referencia](https://developers.openai.com/codex/mcp)). La clave se lee de una
+variable de entorno:
+
+```toml
+[mcp_servers.agents_city]
+url = "https://<tu-dominio>/mcp"
+bearer_token_env_var = "AGENTS_CITY_MCP_KEY"
+```
+
+Equivalente con la CLI: `codex mcp add agents_city --url https://<tu-dominio>/mcp --bearer-token-env-var AGENTS_CITY_MCP_KEY`.
+
+### Antigravity
+
+`~/.gemini/config/mcp_config.json` ([referencia](https://antigravity.google/docs/mcp)):
+
+```json
+{
+  "mcpServers": {
+    "agents-city": {
+      "serverUrl": "https://<tu-dominio>/mcp",
+      "headers": { "Authorization": "Bearer ack_mcp_<tu-clave>" }
+    }
+  }
+}
+```
+
+Los cuatro formatos se contrastaron con la documentación oficial enlazada el 2026-12-09. **Sin
+verificar:** ninguno se probó contra un cliente real en esta entrega; el endpoint se probó con
+peticiones JSON-RPC directas.
+
+## 5. Probar a mano
+
+```bash
+export AGENTS_CITY_MCP_KEY="ack_mcp_<tu-clave>"
+curl -s https://<tu-dominio>/mcp \
+  -H "Authorization: Bearer $AGENTS_CITY_MCP_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+Respuestas habituales: `401` (falta la clave, es desconocida, caducó o se revocó), `403` (clave de
+API, o petición con `Origin`), `405` (método distinto de `POST`), `413` (más de 64 KB), `429` (límite).
+
+## 6. Seguridad
+
+El modelo completo está en [IMPLEMENTATION.md](IMPLEMENTATION.md) §12 y en [SECURITY.md](../SECURITY.md).
+En resumen: una clave MCP no puede hacer por MCP nada que una clave de API con los mismos alcances no
+pueda hacer por REST, y nunca puede gestionar claves, emitir tokens de connector, crear o borrar
+servidores, habilitar la terminal ni abrir un WebSocket. Con el alcance `actions`, en un servidor cuyo
+connector permite escribir ficheros, `storage_write` equivale en la práctica a poder ejecutar código
+allí como el usuario del servicio: concede ese alcance con el mismo cuidado que un acceso de shell.

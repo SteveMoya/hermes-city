@@ -35,6 +35,10 @@ Interesa especialmente lo que permita, sin ser administrador:
   demás, 403) y nunca puede gestionar claves, connectors o servidores, habilitar la PTY ni abrir un
   WebSocket. Una petición con clave se evalúa solo como clave (no cae a la sesión), se rechaza si
   lleva `Origin` y, si la base no responde, se deniega. Crear, revocar y rechazar quedan auditados.
+- Cada tipo de clave vale en una sola superficie: las de API en `/api/…` y las de MCP en `/mcp`
+  (`docs/MCP.md`); cruzarlas responde 403. `/mcp` solo acepta `Authorization: Bearer`: ni la cookie de
+  sesión, ni el modo de desarrollo, ni Access lo autentican. Las herramientas MCP pasan por la misma
+  lista blanca, la misma validación y la misma auditoría que las rutas REST; no añaden permisos.
 - El connector solo abre conexiones salientes; cada comando de la terminal se audita (cifrado
   AES-GCM) **antes** de ejecutarse.
 - Los secretos solo viven en secretos de Wrangler; ningún valor de cuenta está en el repositorio.
