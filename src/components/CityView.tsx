@@ -499,6 +499,7 @@ export default function CityView({ source, role, auth = null, demo = false, onRe
         onDayNight={changeDayNight}
         onOpenServers={() => setManager({ kind: "list" })}
         onOpenConnectors={() => setManager({ kind: "connectors" })}
+        onOpenKeys={() => setManager({ kind: "keys" })}
         onOpenAudit={() => setManager({ kind: "audit" })}
         onOpenServerAdmin={(buildingId) => setManager({ kind: "admin", buildingId })}
         onLogout={() => onLogout?.()}
