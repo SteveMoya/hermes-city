@@ -38,3 +38,39 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Terminal (prefijo terminal-): ajustes que dependen del alto de pantalla o del tipo de puntero. */
+
+/* Pantallas bajas (móvil apaisado, teclado virtual abierto): cabecera compacta y sin texto accesorio. */
+@media (max-height: 520px) {
+  .terminal-header {
+    padding-block: 0.5rem;
+  }
+
+  /* Sigue disponible para lectores de pantalla (el campo lo referencia con aria-describedby). */
+  .terminal-hint {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/* En móvil con poco alto, el diálogo ocupa toda la zona visible en vez del 92 %. */
+@media (max-height: 520px) and (max-width: 860px) {
+  .terminal-dialog {
+    height: var(--terminal-vv-height, 100dvh);
+  }
+}
+
+/* Pantallas táctiles: sin «hover», la barra de xterm no aparecería nunca; se deja a la vista. */
+@media (pointer: coarse) {
+  .terminal-screen .xterm .xterm-scrollable-element > .scrollbar.invisible {
+    opacity: 0.55;
+    pointer-events: auto;
+  }
+}
