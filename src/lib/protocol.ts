@@ -170,7 +170,13 @@ export interface AuditEntry {
     // Fase 5: acciones de administración y ajustes por servidor.
     | "action.request"
     | "action.result"
-    | "settings.update";
+    | "settings.update"
+    // Fase 10: gestión y rechazo de claves de agente.
+    | "key.create"
+    | "key.revoke"
+    | "key.pty.grant"
+    | "key.pty.revoke"
+    | "key.reject";
   mode: TerminalMode | null;
   /** Comando o línea enviada (descifrado al servirse; en D1 se guarda cifrado con AES-GCM). */
   detail: string | null;

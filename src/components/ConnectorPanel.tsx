@@ -218,6 +218,11 @@ const AUDIT_KIND_LABELS: Record<AuditEntry["kind"], string> = {
   "action.request": "Acción solicitada",
   "action.result": "Resultado de acción",
   "settings.update": "Ajustes actualizados",
+  "key.create": "Clave creada",
+  "key.revoke": "Clave revocada",
+  "key.pty.grant": "Terminal completa permitida a una clave",
+  "key.pty.revoke": "Terminal completa retirada a una clave",
+  "key.reject": "Clave rechazada",
 };
 
 const MODE_LABELS: Record<TerminalMode, string> = { readonly: "Solo lectura", pty: "Completa" };

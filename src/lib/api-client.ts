@@ -77,6 +77,11 @@ const AUDIT_KINDS: readonly AuditEntry["kind"][] = [
   "action.request",
   "action.result",
   "settings.update",
+  "key.create",
+  "key.revoke",
+  "key.pty.grant",
+  "key.pty.revoke",
+  "key.reject",
 ];
 
 export function parseAuditEntry(value: unknown): AuditEntry | null {
