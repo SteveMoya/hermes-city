@@ -122,6 +122,11 @@ const EXPECTED: Record<string, AgentKeyScope> = {
   storage_write: "files:write",
   storage_remove: "files:write",
   get_audit: "audit",
+  readonly_exec: "terminal:readonly",
+  pty_open: "terminal:pty",
+  pty_write: "terminal:pty",
+  pty_read: "terminal:pty",
+  pty_close: "terminal:pty",
 };
 
 /** Una llamada VÁLIDA por herramienta (la matriz comprueba que el alcance, y solo él, la abre). */
@@ -140,6 +145,11 @@ function validArgs(h: Harness): Record<string, Record<string, unknown>> {
     storage_write: { serverId: B, path: "/srv/a.txt", base64: "eA==", confirm: nameOf(h, B) },
     storage_remove: { serverId: B, paths: ["/srv/a.txt"], confirm: nameOf(h, B) },
     get_audit: { serverId: B, limit: 5 },
+    readonly_exec: { serverId: B, command: "uptime" },
+    pty_open: { serverId: B },
+    pty_write: { serverId: B, sessionId: ACTION_ID, input: "id\r" },
+    pty_read: { serverId: B, sessionId: ACTION_ID, cursor: 0, waitMs: 0 },
+    pty_close: { serverId: B, sessionId: ACTION_ID },
   };
 }
 
@@ -156,9 +166,14 @@ describe("matriz herramienta × alcance", () => {
         expect(rule?.scopes, `${tool.name} → ${route.template}`).toContain(tool.scope);
       }
     }
-    // Entrega 2: nada de terminal, ni a medias.
-    expect(MCP_TOOLS.filter((t) => /pty|terminal|exec|shell/i.test(t.name))).toEqual([]);
-    expect(MCP_TOOLS.filter((t) => t.scope === "terminal:readonly" || t.scope === "terminal:pty")).toEqual([]);
+    // Entrega 3: las herramientas de terminal son exactamente estas cinco, cada una con su alcance.
+    expect(MCP_TOOLS.filter((t) => /pty|terminal|exec|shell/i.test(t.name)).map((t) => t.name).sort()).toEqual(["pty_close", "pty_open", "pty_read", "pty_write", "readonly_exec"]);
+    expect(MCP_TOOLS.filter((t) => t.scope === "terminal:readonly").map((t) => t.name)).toEqual(["readonly_exec"]);
+    expect(MCP_TOOLS.filter((t) => t.scope === "terminal:pty").map((t) => t.name).sort()).toEqual(["pty_close", "pty_open", "pty_read", "pty_write"]);
+    // Ninguna herramienta de terminal admite `confirm` ni nada que supla la concesión humana.
+    for (const tool of MCP_TOOLS.filter((t) => t.scope === "terminal:readonly" || t.scope === "terminal:pty")) {
+      expect(Object.keys(tool.inputSchema.properties).filter((p) => /confirm|grant|mode|enable/i.test(p)), tool.name).toEqual([]);
+    }
   });
 
   it("tools/list: nombres estables, esquema estricto, descripción y anotaciones coherentes", async () => {
@@ -176,8 +191,8 @@ describe("matriz herramienta × alcance", () => {
       expect(tool.annotations.readOnlyHint && tool.annotations.destructiveHint, tool.name).toBe(false);
     }
     const readOnly = tools.filter((t) => t.annotations.readOnlyHint).map((t) => t.name).sort();
-    expect(readOnly).toEqual(["get_action", "get_audit", "get_server_admin", "get_world", "list_notifications", "list_processes", "storage_audit", "storage_list", "storage_read", "storage_text"]);
-    expect(tools.filter((t) => t.annotations.destructiveHint).map((t) => t.name).sort()).toEqual(["run_action", "storage_remove", "storage_write"]);
+    expect(readOnly).toEqual(["get_action", "get_audit", "get_server_admin", "get_world", "list_notifications", "list_processes", "pty_read", "readonly_exec", "storage_audit", "storage_list", "storage_read", "storage_text"]);
+    expect(tools.filter((t) => t.annotations.destructiveHint).map((t) => t.name).sort()).toEqual(["pty_open", "pty_write", "run_action", "storage_remove", "storage_write"]);
     // Los objetos anidados también son cerrados.
     const nested = JSON.stringify(tools).match(/"type":"object"/g)?.length ?? 0;
     expect(JSON.stringify(tools).match(/"additionalProperties":false/g)?.length ?? 0).toBe(nested);
@@ -187,6 +202,8 @@ describe("matriz herramienta × alcance", () => {
   it.each(AGENT_KEY_SCOPES.map((s): [AgentKeyScope] => [s]))("clave con solo %s: tools/list y tools/call abren exactamente sus herramientas", async (scope) => {
     const h = await createHarness();
     const key = await seedKey(h, [scope]);
+    // terminal:pty no basta por sí solo: escribir exige además la concesión humana del servidor.
+    if (scope === "terminal:pty") h.d1.sql.prepare("INSERT INTO agent_key_pty_grants (key_id, building_id, granted_by, granted_at) VALUES (?, ?, 'steve', '2026-12-10T00:00:00.000Z')").run(key.id, B);
     const mine = Object.keys(EXPECTED).filter((n) => EXPECTED[n] === scope).sort();
     expect(await listNames(h, key.secret)).toEqual(mine);
 
@@ -212,10 +229,12 @@ describe("matriz herramienta × alcance", () => {
     }
   });
 
-  it("clave con todos los alcances: ve todas; con los de terminal, ninguna", async () => {
+  it("clave con todos los alcances: ve todas; con los de terminal, solo las cinco de terminal", async () => {
     const h = await createHarness();
     expect(await listNames(h, (await seedKey(h, [...AGENT_KEY_SCOPES])).secret)).toEqual(Object.keys(EXPECTED).sort());
-    expect(await listNames(h, (await seedKey(h, ["terminal:readonly", "terminal:pty"])).secret)).toEqual([]);
+    expect(await listNames(h, (await seedKey(h, ["terminal:readonly", "terminal:pty"])).secret)).toEqual(["pty_close", "pty_open", "pty_read", "pty_write", "readonly_exec"]);
+    expect(await listNames(h, (await seedKey(h, ["terminal:readonly"])).secret)).toEqual(["readonly_exec"]);
+    expect(await listNames(h, (await seedKey(h, ["read", "actions", "files:write", "audit"])).secret).then((names) => names.filter((n) => /pty|exec/.test(n)))).toEqual([]);
   });
 
   it("con solo `actions`, storage_write y storage_remove no existen; con solo `files:write`, son las únicas", async () => {
@@ -465,7 +484,7 @@ describe("ataques", () => {
     const invented = [
       "create_key", "list_keys", "revoke_key", "grant_pty", "mint_connector_token", "connector_token", "revoke_connector", "enable_pty", "set_terminal",
       "create_server", "create_building", "update_building", "delete_building", "create_floor", "create_agent", "move_agent", "export_world", "export",
-      "ingest_metrics", "update_settings", "mark_notifications_read", "pty_open", "pty_write", "pty_read", "pty_close", "readonly_exec", "terminal", "exec",
+      "ingest_metrics", "update_settings", "mark_notifications_read", "pty_resize", "pty_list", "pty_grant", "pty_attach", "list_sessions", "shell", "run_command", "terminal", "exec",
       "POST /api/keys", "/api/keys", "../api/keys", "get_world/../../api/keys", "GET_WORLD", "get_world ", "__proto__", "constructor", "toString", "",
     ];
     for (const name of invented) {

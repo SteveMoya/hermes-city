@@ -63,6 +63,7 @@
     "../tests/unit/mcp-tools.test.ts",
     "../tests/unit/key-terminal-readonly.test.ts",
     "../tests/unit/key-terminal-pty.test.ts",
-    "../tests/unit/key-terminal-revocation.test.ts"
+    "../tests/unit/key-terminal-revocation.test.ts",
+    "../tests/unit/key-terminal-mcp.test.ts"
   ]
 }

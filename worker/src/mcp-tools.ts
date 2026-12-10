@@ -7,9 +7,13 @@
 // son los mismos que usa una clave `api`. El campo `scope` solo filtra qué se anuncia; si alguna vez
 // discrepara de la tabla de alcances, mandaría la tabla (y una prueba lo detecta).
 //
-// Sin herramientas de terminal: llegan con la entrega 3.
+// Entrega 3: herramientas de terminal (`readonly_exec` y `pty_*`). Igual que el resto, solo traducen
+// argumentos a la ruta REST (key-terminal-route.ts): las cinco condiciones de la terminal completa,
+// el aislamiento de sesiones y la auditoría se deciden allí. Ningún esquema admite `confirm`.
 import { PROCESS_SIGNALS, SERVER_ACTIONS } from "../../src/lib/admin-protocol";
+import { KEY_PTY_MAX_INPUT_BYTES, KEY_PTY_READ_MAX_WAIT_MS } from "../../src/lib/key-terminal-protocol";
 import type { AgentKeyScope } from "../../src/lib/keys-protocol";
+import { READONLY_COMMANDS } from "../../src/lib/protocol";
 
 /* ------------------------------------------------------------------ */
 /* Esquema de entrada (subconjunto de JSON Schema) y su validador      */
@@ -142,6 +146,18 @@ const ROUTE_ADMIN = { method: "GET", template: "/api/buildings/:id/admin" } as c
 const ROUTE_ACTION = { method: "GET", template: "/api/buildings/:id/actions/:actionId" } as const;
 const ROUTE_ACTIONS = { method: "POST", template: "/api/buildings/:id/actions" } as const;
 const ROUTE_STORAGE = { method: "POST", template: "/api/buildings/:id/storage" } as const;
+const ROUTE_EXEC = { method: "POST", template: "/api/buildings/:id/terminal/exec" } as const;
+const ROUTE_PTY_OPEN = { method: "POST", template: "/api/buildings/:id/terminal/sessions" } as const;
+const ROUTE_PTY_INPUT = { method: "POST", template: "/api/buildings/:id/terminal/sessions/:sessionId/input" } as const;
+const ROUTE_PTY_OUTPUT = { method: "GET", template: "/api/buildings/:id/terminal/sessions/:sessionId/output" } as const;
+const ROUTE_PTY_CLOSE = { method: "POST", template: "/api/buildings/:id/terminal/sessions/:sessionId/close" } as const;
+
+/** Mismo formato que exige la tabla de rutas: al cumplirlo, el id no puede alterar la ruta interna. */
+const SESSION_ID: JsonSchema = { type: "string", pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", description: "Campo `sessionId` que devolvió pty_open. Solo vale para la clave que abrió la sesión." };
+const TERMINAL_SIZE = (what: string): JsonSchema => ({ type: "integer", minimum: 1, maximum: 500, description: what });
+/** No es de solo lectura, pero tampoco destruye nada ajeno: cierra el shell propio. */
+const CLOSES_OWN = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
+const sessionPath = (args: Args, suffix: string): string => buildingPath(args, `terminal/sessions/${String(args["sessionId"])}/${suffix}`);
 
 const buildingPath = (args: Args, suffix: string): string => `/api/buildings/${String(args["serverId"])}/${suffix}`;
 
@@ -367,6 +383,90 @@ export const MCP_TOOLS: readonly McpTool[] = [
       if (args["limit"] !== undefined) query["limit"] = String(args["limit"]);
       return rest({ method: "GET", path: "/api/audit", query });
     },
+  },
+  {
+    name: "readonly_exec",
+    scope: "terminal:readonly",
+    title: "Comando de solo lectura",
+    description:
+      "Ejecuta en el servidor UNO de los comandos de diagnóstico de la lista cerrada (coincidencia exacta, sin argumentos propios) y devuelve su salida (30 s y 256 KiB como máximo; `truncated` indica recorte). No modifica nada. Queda auditado.",
+    inputSchema: {
+      type: "object",
+      properties: { serverId: SERVER_ID, command: { type: "string", enum: READONLY_COMMANDS, description: "Comando exacto de la lista." } },
+      required: ["serverId", "command"],
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+    routes: [ROUTE_EXEC],
+    run: (args, rest) => rest({ method: "POST", path: buildingPath(args, "terminal/exec"), body: { command: args["command"] } }),
+  },
+  {
+    name: "pty_open",
+    scope: "terminal:pty",
+    title: "Abrir una terminal completa",
+    description:
+      "Abre un shell interactivo en el servidor y devuelve `sessionId`. Solo funciona si una persona permitió antes la terminal completa de esta clave en ESE servidor, el servidor tiene la terminal completa habilitada y su connector se arrancó con --allow-pty; nada de lo que envíes suple ese permiso. Máximo 2 sesiones abiertas por clave; se cierra sola tras 10 min sin entrada o 60 min. Todo lo que teclees queda auditado. Ciérrala con pty_close al terminar.",
+    inputSchema: {
+      type: "object",
+      properties: { serverId: SERVER_ID, cols: TERMINAL_SIZE("Columnas (por omisión, 120)."), rows: TERMINAL_SIZE("Filas (por omisión, 32).") },
+      required: ["serverId"],
+      additionalProperties: false,
+    },
+    annotations: DESTRUCTIVE,
+    routes: [ROUTE_PTY_OPEN],
+    run: (args, rest) => rest({ method: "POST", path: buildingPath(args, "terminal/sessions"), body: pick(args, ["cols", "rows"]) }),
+  },
+  {
+    name: "pty_write",
+    scope: "terminal:pty",
+    title: "Teclear en la terminal",
+    description:
+      "Envía texto al shell tal cual, como si se tecleara. Para ejecutar una orden termina con un retorno de carro (\\r). Máximo 16 KB por llamada. Cada línea queda auditada ANTES de llegar al shell. Lee el resultado con pty_read.",
+    inputSchema: {
+      type: "object",
+      properties: { serverId: SERVER_ID, sessionId: SESSION_ID, input: { type: "string", minLength: 1, maxLength: KEY_PTY_MAX_INPUT_BYTES, description: "Texto a teclear (UTF-8; incluye \\r para Enter)." } },
+      required: ["serverId", "sessionId", "input"],
+      additionalProperties: false,
+    },
+    annotations: DESTRUCTIVE,
+    routes: [ROUTE_PTY_INPUT],
+    run: (args, rest) => rest({ method: "POST", path: sessionPath(args, "input"), body: { input: args["input"] } }),
+  },
+  {
+    name: "pty_read",
+    scope: "terminal:pty",
+    title: "Leer la salida de la terminal",
+    description:
+      "Devuelve la salida del shell desde `cursor` y el `cursor` para la siguiente lectura. Con `waitMs` espera a que haya salida nueva. `dropped` indica que parte de la salida pedida ya no se conserva (se guardan los últimos 256 KiB); `closed` y `reason`, que la sesión terminó. La salida no se audita.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        serverId: SERVER_ID,
+        sessionId: SESSION_ID,
+        cursor: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: "Cursor devuelto por pty_open o por la lectura anterior (por omisión, 0)." },
+        waitMs: { type: "integer", minimum: 0, maximum: KEY_PTY_READ_MAX_WAIT_MS, description: "Milisegundos que se espera a que haya salida nueva (por omisión, 0)." },
+      },
+      required: ["serverId", "sessionId"],
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+    routes: [ROUTE_PTY_OUTPUT],
+    run: (args, rest) => {
+      const query: Record<string, string> = {};
+      if (args["cursor"] !== undefined) query["cursor"] = String(args["cursor"]);
+      if (args["waitMs"] !== undefined) query["waitMs"] = String(args["waitMs"]);
+      return rest({ method: "GET", path: sessionPath(args, "output"), query });
+    },
+  },
+  {
+    name: "pty_close",
+    scope: "terminal:pty",
+    title: "Cerrar la terminal",
+    description: "Cierra la sesión: el shell y sus procesos terminan en el servidor. Queda auditado. Hazlo siempre al acabar.",
+    inputSchema: { type: "object", properties: { serverId: SERVER_ID, sessionId: SESSION_ID }, required: ["serverId", "sessionId"], additionalProperties: false },
+    annotations: CLOSES_OWN,
+    routes: [ROUTE_PTY_CLOSE],
+    run: (args, rest) => rest({ method: "POST", path: sessionPath(args, "close") }),
   },
 ];
 

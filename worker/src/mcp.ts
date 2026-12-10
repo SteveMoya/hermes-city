@@ -30,7 +30,9 @@ const SERVER_INFO = { name: "agents-city", title: "agents.city", version: "1.0.0
 const INSTRUCTIONS =
   "Opera los servidores de agents.city. Empieza con get_world para conocer el id y el nombre de cada servidor. " +
   "Las acciones que modifican algo exigen `confirm` con el nombre exacto del servidor y quedan auditadas. " +
-  "Límite: 120 llamadas por minuto y clave (HTTP 429 con Retry-After). No hay herramientas de terminal.";
+  "Límite: 120 llamadas por minuto y clave (HTTP 429 con Retry-After). " +
+  "Terminal: readonly_exec ejecuta un comando de diagnóstico de la lista cerrada; pty_open, pty_write, pty_read y pty_close manejan un shell completo, " +
+  "solo en los servidores donde una persona lo permitió para esta clave. Cierra siempre la sesión con pty_close.";
 
 const PARSE_ERROR = -32700;
 const INVALID_REQUEST = -32600;
