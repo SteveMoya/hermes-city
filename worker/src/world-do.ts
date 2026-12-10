@@ -22,6 +22,7 @@
 //   /api/public/world ni en /ws/public. Una acción sin respuesta pasado su plazo se marca `timeout`
 //   en cada alarma (cada ≤ 30 s) y de forma perezosa al leerla por REST.
 import { DurableObject } from "cloudflare:workers";
+import { KEY_EXEC_MAX_CONCURRENT, KEY_EXEC_TIMEOUT_MS, type KeyExecResponse } from "../../src/lib/key-terminal-protocol";
 import {
   READONLY_COMMANDS,
   type Alert,
@@ -92,6 +93,7 @@ import {
   type TerminalAttachment,
   type WorldAttachment,
 } from "./room-sockets";
+import { BoundedOutput } from "./key-terminal";
 import { buildingStateChanges, evaluateRules } from "./rules";
 import {
   auditThenForward,
@@ -168,6 +170,16 @@ export type RoomResult = { ok: true; at: string } | { ok: false; status: 404 | 5
  * Fase 7: respuesta del canal síncrono de almacenamiento. 404 servidor desconocido, 409 sin connector
  * en línea / sin --allow-actions / negativa del connector, 502 respuesta inválida, 504 sin respuesta.
  */
+/** Resultado de un comando de solo lectura pedido por una clave de agente (key-terminal-route.ts). */
+export type KeyExecResult = { ok: true; response: KeyExecResponse } | { ok: false; status: 404 | 409 | 422 | 429 | 502 | 504; error: string };
+
+/** Comando de solo lectura de una clave en curso: acumula la salida hasta `exec.exit`, error o tiempo máximo. */
+interface KeyExecWaiter {
+  buildingId: string;
+  output: BoundedOutput;
+  settle(end: { kind: "exit"; code: number | null } | { kind: "error"; message: string }): void;
+}
+
 export type StorageRequestResult = { ok: true; response: StorageResponse } | { ok: false; status: 404 | 409 | 502 | 504; error: string };
 
 type PendingEntry = { kind: "agent"; data: AgentStateWrite } | { kind: "building_state"; data: BuildingStateWrite };
@@ -227,6 +239,8 @@ export class WorldRoom extends DurableObject<Env> {
   private hermesDraining: Promise<void> | null = null;
   /** Cola por sesión de terminal: el orden de la entrada se respeta aunque haya awaits (auditoría). */
   private readonly terminalChains = new Map<string, Promise<void>>();
+  /** Comandos de solo lectura de claves de agente en curso, por id de sesión (memoria). */
+  private readonly keyExecs = new Map<string, KeyExecWaiter>();
   /** Proyección pública vigente (se invalida con cada cambio del mundo). */
   private publicMemo: { world: PublicWorld; json: string } | null = null;
   private publicSecret: Promise<string> | null = null;
@@ -1602,12 +1616,89 @@ export class WorldRoom extends DurableObject<Env> {
     }
   }
 
+  /**
+   * RPC (fase 10, entrega 3): UN comando de solo lectura en nombre de una clave de agente, en
+   * petición/respuesta. Mismas condiciones y misma auditoría que `term.open` (solo lectura) +
+   * `term.exec` + `term.close` de la terminal web: connector en línea, comando EXACTO de la lista
+   * cerrada (si no, se audita RECHAZADO y nada llega al servidor), y apertura y comando auditados
+   * ANTES de enviar. No exige `terminalEnabled` ni `--allow-pty`. La ruta ya comprobó clave, alcance,
+   * servidor y `AES_KEY`.
+   */
+  async keyReadonlyExec(buildingId: string, actor: string, command: string): Promise<KeyExecResult> {
+    const world = await this.ensureLoaded();
+    const building = world?.buildings.find((b) => b.id === buildingId);
+    if (!building) return { ok: false, status: 404, error: `No existe el servidor ${buildingId}` };
+    const socket = this.connectorSocket(buildingId);
+    if (!building.connector || building.connector.status !== "online" || !socket) {
+      return { ok: false, status: 409, error: "El connector de este servidor no está en línea." };
+    }
+    const sessionId = crypto.randomUUID();
+    const base = { buildingId, sessionId, actor, mode: "readonly" as const };
+    if (!isReadonlyCommand(command)) {
+      // El intento queda auditado; el comando NUNCA llega al servidor.
+      await this.audit({ ...base, kind: "command", detail: `RECHAZADO: ${command}` });
+      return { ok: false, status: 422, error: "Comando no permitido en modo solo lectura." };
+    }
+    let running = 0;
+    for (const waiter of this.keyExecs.values()) if (waiter.buildingId === buildingId) running += 1;
+    if (running >= KEY_EXEC_MAX_CONCURRENT) return { ok: false, status: 429, error: "Demasiados comandos en curso en este servidor. Reintenta en unos segundos." };
+
+    // Auditar ANTES de enviar: si no se puede registrar, no se ejecuta.
+    await this.audit({ ...base, kind: "terminal.open", detail: "solo lectura" });
+    await this.audit({ ...base, kind: "command", detail: command });
+    const output = new BoundedOutput();
+    type End = Parameters<KeyExecWaiter["settle"]>[0] | { kind: "timeout" };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ended = new Promise<End>((resolve) => {
+      this.keyExecs.set(sessionId, { buildingId, output, settle: resolve });
+      timer = setTimeout(() => resolve({ kind: "timeout" }), KEY_EXEC_TIMEOUT_MS);
+    });
+    let end: End;
+    try {
+      this.sendToConnector(socket, { type: "exec", sessionId, command });
+      end = await ended;
+    } catch {
+      // Socket que se cerró entre la comprobación y el envío.
+      end = { kind: "error", message: "El connector de este servidor no está disponible." };
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      this.keyExecs.delete(sessionId);
+    }
+    // La sesión termina SIEMPRE en el host (también tras el tiempo máximo) y su cierre se audita.
+    const live = this.connectorSocket(buildingId);
+    if (live) {
+      try {
+        this.sendToConnector(live, { type: "session.close", sessionId });
+      } catch {
+        // Socket ya cerrado: no queda nada que cerrar en el host.
+      }
+    }
+    const reason = end.kind === "exit" ? "comando finalizado" : end.kind === "timeout" ? "tiempo máximo agotado" : `error: ${end.message}`;
+    try {
+      await this.audit({ ...base, kind: "terminal.close", detail: reason });
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudo auditar el cierre", error: String(error) }));
+    }
+    if (end.kind === "timeout") return { ok: false, status: 504, error: "El servidor no respondió a tiempo." };
+    if (end.kind === "error") return { ok: false, status: 502, error: end.message };
+    return { ok: true, response: { command, output: output.text(), truncated: output.truncated, exitCode: end.code } };
+  }
+
   /** Mensajes del connector para una sesión: solo a terminales del MISMO servidor. */
   private async relayToTerminal(
     connector: ConnectorAttachment,
     message: Exclude<ConnectorInbound, { type: "hello" | "capabilities" | "heartbeat" | "agents" | "state" | "action.result" }>,
   ): Promise<void> {
     if (message.sessionId === null) return;
+    // Sesión de solo lectura de una clave de agente: no hay socket de navegador, la salida se acumula.
+    const keyExec = this.keyExecs.get(message.sessionId);
+    if (keyExec) {
+      if (keyExec.buildingId !== connector.buildingId) return;
+      if (message.type === "exec.output") keyExec.output.pushBase64(message.b64);
+      else if (message.type === "exec.exit") keyExec.settle({ kind: "exit", code: message.code });
+      else if (message.type === "error") keyExec.settle({ kind: "error", message: message.message });
+      return;
+    }
     const ws = this.ctx.getWebSockets(terminalSessionTag(message.sessionId))[0];
     const att = ws ? terminalAttachment(ws) : null;
     if (!ws || !att || att.buildingId !== connector.buildingId) return;

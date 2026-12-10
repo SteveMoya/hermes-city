@@ -21,6 +21,7 @@ import type { Env } from "./env";
 import { resolveAuthMode } from "./jwt";
 import { actionScope } from "./key-scopes";
 import { createMcpRoutes } from "./mcp";
+import { keyTerminalRoutes } from "./key-terminal-route";
 import { storageRoutes } from "./storage-route";
 import {
   isValidActionId,
@@ -542,6 +543,9 @@ app.get("/api/buildings/:id/actions/:actionId", async (c) => {
 // Fase 7: canal síncrono de almacenamiento (auditoría de espacio, explorador, descarga, editor y subida).
 // Va por el objeto y no por D1; la escritura se audita antes de despachar (storage-route.ts).
 app.route("/", storageRoutes);
+
+// Fase 10 (entrega 3): terminal de solo lectura para claves de agente (key-terminal-route.ts).
+app.route("/", keyTerminalRoutes);
 
 /** Ajustes del servidor (actualización automática). Se audita ANTES de guardar y se empujan al connector. */
 app.put("/api/buildings/:id/settings", async (c) => {

@@ -7,8 +7,8 @@
 // Lo que NUNCA entra en esta tabla (queda solo para la sesión humana): gestión de claves
 // (KEY_ROUTES), alta/edición/borrado de servidores, pisos y agentes, exportación, ingesta, emitir o
 // revocar tokens de connector, habilitar la PTY de un servidor, ajustes del servidor, marcar
-// notificaciones y TODOS los WebSocket. Los alcances `terminal:readonly` y `terminal:pty` existen
-// pero en esta entrega todavía no abren ninguna ruta.
+// notificaciones y TODOS los WebSocket. `terminal:readonly` abre solo `POST …/terminal/exec`; el
+// alcance `terminal:pty` existe pero todavía no abre ninguna ruta.
 import type { AgentKeyScope } from "../../src/lib/keys-protocol";
 
 export interface KeyRouteRule {
@@ -36,6 +36,8 @@ export const KEY_ROUTE_RULES: readonly KeyRouteRule[] = [
   { method: "GET", template: "/api/buildings/:id/actions/:actionId", pattern: new RegExp(`^/api/buildings/${SEGMENT}/actions/[^/]+$`), scopes: ["read"], building: true },
   { method: "POST", template: "/api/buildings/:id/actions", pattern: new RegExp(`^/api/buildings/${SEGMENT}/actions$`), scopes: ["read", "actions"], building: true, refine: "action" },
   { method: "POST", template: "/api/buildings/:id/storage", pattern: new RegExp(`^/api/buildings/${SEGMENT}/storage$`), scopes: ["read", "actions", "files:write"], building: true, refine: "storage" },
+  // Entrega 3: UN comando de la lista cerrada de solo lectura, en petición/respuesta (key-terminal-route.ts).
+  { method: "POST", template: "/api/buildings/:id/terminal/exec", pattern: new RegExp(`^/api/buildings/${SEGMENT}/terminal/exec$`), scopes: ["terminal:readonly"], building: true },
 ];
 
 export interface KeyRouteMatch {

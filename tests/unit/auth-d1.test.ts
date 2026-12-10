@@ -130,6 +130,7 @@ export function createRoom(): { namespace: Env["WORLD_ROOM"]; room: RoomStub } {
     getProcesses: async (...args: unknown[]) => (record("getProcesses", args), null),
     requestProcesses: async (...args: unknown[]) => (record("requestProcesses", args), { ok: true, state: { processes: [], measuredAt: "2026-12-09T10:00:00.000Z" } }),
     requestStorage: async (...args: unknown[]) => (record("requestStorage", args), { ok: true, response: { op: "audit" } }),
+    keyReadonlyExec: async (...args: unknown[]) => (record("keyReadonlyExec", args), { ok: false, status: 409, error: "El connector de este servidor no está en línea." }),
     dispatchAction: async (...args: unknown[]) => (record("dispatchAction", args), true),
     settingsChanged: async (...args: unknown[]) => record("settingsChanged", args),
   };

@@ -132,6 +132,7 @@ const CASES: Case[] = [
   { route: "POST /api/buildings/:id/storage", path: `/api/buildings/${B}/storage`, body: { op: "write", path: "/srv/a.txt", base64: "eA==", confirm: B }, scope: "files:write" },
   { route: "POST /api/buildings/:id/storage", path: `/api/buildings/${B}/storage`, body: { op: "no-existe", path: "/srv/a.txt" }, scope: "files:write" },
   { route: "POST /api/buildings/:id/storage", path: `/api/buildings/${B}/storage`, body: { op: "remove", paths: ["/srv/a.txt"], confirm: B }, scope: "files:write" },
+  { route: "POST /api/buildings/:id/terminal/exec", path: `/api/buildings/${B}/terminal/exec`, body: { command: "uptime" }, scope: "terminal:readonly" },
   { route: "PUT /api/buildings/:id/settings", path: `/api/buildings/${B}/settings`, body: { autoUpdate: true, autoUpdateHour: 4 }, scope: null },
   { route: "GET /api/notifications", path: "/api/notifications", scope: "read" },
   { route: "POST /api/notifications/read", path: "/api/notifications/read", body: { all: true }, scope: null },

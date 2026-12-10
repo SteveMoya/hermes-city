@@ -52,11 +52,15 @@ describe("matchKeyRoute: lista blanca exacta de método + ruta", () => {
     expect(authorizeKeyRoute(method, path, ALL, null)).toMatchObject({ ok: false });
   });
 
-  it("los alcances de terminal existen pero todavía no abren ninguna ruta", () => {
-    for (const rule of KEY_ROUTE_RULES) {
-      expect(rule.scopes).not.toContain("terminal:readonly");
-      expect(rule.scopes).not.toContain("terminal:pty");
+  it("terminal:readonly abre SOLO el exec de solo lectura; terminal:pty todavía no abre ninguna ruta", () => {
+    expect(KEY_ROUTE_RULES.filter((r) => r.scopes.includes("terminal:readonly")).map((r) => `${r.method} ${r.template}`)).toEqual(["POST /api/buildings/:id/terminal/exec"]);
+    expect(matchKeyRoute("POST", "/api/buildings/dokploy-01/terminal/exec")).toMatchObject({ buildingId: "dokploy-01", rule: { scopes: ["terminal:readonly"] } });
+    for (const [method, path] of [["GET", "/api/buildings/dokploy-01/terminal/exec"], ["POST", "/api/buildings/dokploy-01/terminal"], ["PATCH", "/api/buildings/dokploy-01/terminal"], ["POST", "/api/buildings/dokploy-01/terminal/exec/"], ["POST", "/api/buildings/dokploy-01/terminal/sessions"]] as const) {
+      expect(matchKeyRoute(method, path), `${method} ${path}`).toBeNull();
     }
+    expect(authorizeKeyRoute("POST", "/api/buildings/dokploy-01/terminal/exec", ["read", "actions", "files:write", "terminal:pty", "audit"], null)).toMatchObject({ ok: false, reason: "scope" });
+    expect(authorizeKeyRoute("POST", "/api/buildings/dokploy-01/terminal/exec", ["terminal:readonly"], ["hermes-local"])).toMatchObject({ ok: false, reason: "building" });
+    for (const rule of KEY_ROUTE_RULES) expect(rule.scopes).not.toContain("terminal:pty");
     expect(authorizeKeyRoute("GET", "/api/world", ["terminal:readonly", "terminal:pty"], null)).toMatchObject({ ok: false });
   });
 });

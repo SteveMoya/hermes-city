@@ -26,6 +26,7 @@
     "../src/lib/protocol.ts",
     "../src/lib/admin-protocol.ts",
     "../src/lib/keys-protocol.ts",
+    "../src/lib/key-terminal-protocol.ts",
     "../tests/unit/rules.test.ts",
     "../tests/unit/validation.test.ts",
     "../tests/unit/jwt.test.ts",
@@ -59,6 +60,7 @@
     "../tests/unit/agent-keys-audit-scope.test.ts",
     "../tests/unit/agent-keys-routes.test.ts",
     "../tests/unit/mcp-protocol.test.ts",
-    "../tests/unit/mcp-tools.test.ts"
+    "../tests/unit/mcp-tools.test.ts",
+    "../tests/unit/key-terminal-readonly.test.ts"
   ]
 }
