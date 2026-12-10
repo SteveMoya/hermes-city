@@ -344,7 +344,7 @@ test("el secreto desaparece también al cerrar el panel, y reabrirlo no lo muest
   expect(await secretLeaks(page, secret)).toEqual([]);
 });
 
-test("crear una clave MCP muestra el bloque de configuración con /mcp y avisa de la siguiente entrega", async ({ page }) => {
+test("crear una clave MCP muestra la configuración real: URL /mcp, transporte HTTP y cabecera Bearer", async ({ page }) => {
   const { keys } = await openKeys(page, []);
   await page.getByTestId("keys-new").click();
   await page.getByTestId("key-name").fill("cliente mcp");
@@ -359,7 +359,9 @@ test("crear una clave MCP muestra el bloque de configuración con /mcp y avisa d
   const server = config.mcpServers["agents-city"];
   expect(server?.url).toBe(`${new URL(page.url()).origin}/mcp`);
   expect(server?.headers["Authorization"]).toBe("Bearer <pega aquí la clave>");
-  await expect(page.getByTestId("key-usage-note")).toContainText("disponible en la siguiente entrega");
+  await expect(page.getByTestId("key-usage-note")).toContainText("Transporte HTTP");
+  await expect(page.getByTestId("key-usage-note")).toContainText("Authorization: Bearer");
+  await expect(page.getByTestId("key-usage-note")).not.toContainText("siguiente entrega");
   expect(keys.requests.find((r) => r.method === "POST")?.body).toEqual({ name: "cliente mcp", kind: "mcp", scopes: ["actions"], buildingIds: null, expiresInDays: 90 });
   // Sin terminal completa no hay recordatorio de concesiones.
   await expect(page.getByTestId("key-secret-pty-next")).toHaveCount(0);

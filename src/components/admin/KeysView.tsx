@@ -471,11 +471,16 @@ function CreateForm({ buildings, onCancel, onCreated }: { buildings: readonly Ke
 /* Secreto (una sola vez)                                               */
 /* ------------------------------------------------------------------ */
 
+/** Cómo se conecta un cliente con una clave MCP (el bloque de arriba lleva la URL y la cabecera). */
+const MCP_USAGE_NOTE = "Transporte HTTP (Streamable HTTP): el cliente envía POST a esa URL con la cabecera Authorization: Bearer y la clave. La guía de cada cliente está en docs/MCP.md.";
+
 function SecretPanel({ keyInfo, secret, onDone }: { keyInfo: AgentKeyInfo; secret: string; onDone: () => void }) {
   const [note, setNote] = useState<"copied" | "selected" | null>(null);
   const secretRef = useRef<HTMLElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const example = usageExample(keyInfo.kind, window.location.origin, keyInfo.scopes);
+  // El endpoint MCP ya existe: la nota de una clave MCP describe la conexión real (guía en docs/MCP.md).
+  const usageNote = keyInfo.kind === "mcp" ? MCP_USAGE_NOTE : example.note;
 
   useEffect(() => {
     headingRef.current?.focus({ preventScroll: true });
@@ -529,8 +534,8 @@ function SecretPanel({ keyInfo, secret, onDone }: { keyInfo: AgentKeyInfo; secre
         <pre data-testid="key-usage" className="mt-1.5 max-w-full overflow-x-auto whitespace-pre-wrap break-all border border-line bg-night px-2.5 py-2 text-xs leading-relaxed text-ink">
           {example.code}
         </pre>
-        {example.note && (
-          <p className="mt-1.5 text-[11px] text-ink-dim" data-testid="key-usage-note">{example.note}</p>
+        {usageNote && (
+          <p className="mt-1.5 text-[11px] text-ink-dim" data-testid="key-usage-note">{usageNote}</p>
         )}
       </div>
 
