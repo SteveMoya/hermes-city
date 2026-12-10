@@ -133,6 +133,10 @@ const CASES: Case[] = [
   { route: "POST /api/buildings/:id/storage", path: `/api/buildings/${B}/storage`, body: { op: "no-existe", path: "/srv/a.txt" }, scope: "files:write" },
   { route: "POST /api/buildings/:id/storage", path: `/api/buildings/${B}/storage`, body: { op: "remove", paths: ["/srv/a.txt"], confirm: B }, scope: "files:write" },
   { route: "POST /api/buildings/:id/terminal/exec", path: `/api/buildings/${B}/terminal/exec`, body: { command: "uptime" }, scope: "terminal:readonly" },
+  { route: "POST /api/buildings/:id/terminal/sessions", path: `/api/buildings/${B}/terminal/sessions`, body: {}, scope: "terminal:pty" },
+  { route: "POST /api/buildings/:id/terminal/sessions/:sessionId/input", path: `/api/buildings/${B}/terminal/sessions/${ACTION_ID}/input`, body: { input: "id\r" }, scope: "terminal:pty" },
+  { route: "GET /api/buildings/:id/terminal/sessions/:sessionId/output", path: `/api/buildings/${B}/terminal/sessions/${ACTION_ID}/output`, scope: "terminal:pty" },
+  { route: "POST /api/buildings/:id/terminal/sessions/:sessionId/close", path: `/api/buildings/${B}/terminal/sessions/${ACTION_ID}/close`, scope: "terminal:pty" },
   { route: "PUT /api/buildings/:id/settings", path: `/api/buildings/${B}/settings`, body: { autoUpdate: true, autoUpdateHour: 4 }, scope: null },
   { route: "GET /api/notifications", path: "/api/notifications", scope: "read" },
   { route: "POST /api/notifications/read", path: "/api/notifications/read", body: { all: true }, scope: null },
@@ -175,6 +179,8 @@ describe("matriz ruta × alcance × credencial", () => {
   it.each(credentials)("clave con %s", async (_name, scopes) => {
     const h = await createHarness();
     const key = await seedKey(h, scopes);
+    // El alcance terminal:pty no basta: escribir en una sesión exige además la concesión humana del servidor.
+    if (scopes.includes("terminal:pty")) h.d1.sql.prepare("INSERT INTO agent_key_pty_grants (key_id, building_id, granted_by, granted_at) VALUES (?, ?, 'steve', '2026-12-10T00:00:00.000Z')").run(key.id, B);
     const before = snapshot(h);
     const denied = CASES.filter((c) => c.scope === null || !scopes.includes(c.scope));
     const allowed = CASES.filter((c) => c.scope !== null && scopes.includes(c.scope));

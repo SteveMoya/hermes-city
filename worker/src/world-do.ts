@@ -22,7 +22,19 @@
 //   /api/public/world ni en /ws/public. Una acción sin respuesta pasado su plazo se marca `timeout`
 //   en cada alarma (cada ≤ 30 s) y de forma perezosa al leerla por REST.
 import { DurableObject } from "cloudflare:workers";
-import { KEY_EXEC_MAX_CONCURRENT, KEY_EXEC_TIMEOUT_MS, type KeyExecResponse } from "../../src/lib/key-terminal-protocol";
+import {
+  KEY_EXEC_MAX_CONCURRENT,
+  KEY_EXEC_TIMEOUT_MS,
+  KEY_PTY_MAX_SESSIONS_PER_KEY,
+  KEY_PTY_OPEN_TIMEOUT_MS,
+  KEY_PTY_READ_MAX_BYTES,
+  KEY_PTY_READ_MAX_WAIT_MS,
+  type KeyExecResponse,
+  type KeyPtyCloseResponse,
+  type KeyPtyOpenResponse,
+  type KeyPtyReadResponse,
+  type KeyPtyWriteResponse,
+} from "../../src/lib/key-terminal-protocol";
 import {
   READONLY_COMMANDS,
   type Alert,
@@ -93,13 +105,17 @@ import {
   type TerminalAttachment,
   type WorldAttachment,
 } from "./room-sockets";
-import { BoundedOutput } from "./key-terminal";
+import { agentKeyStatus, keyActor } from "./agent-keys";
+import { D1AgentKeyRepository } from "./agent-keys-db";
+import { BoundedOutput, CursorBuffer } from "./key-terminal";
 import { buildingStateChanges, evaluateRules } from "./rules";
 import {
   auditThenForward,
   flushLine,
+  isLineState,
   isReadonlyCommand,
   newLineState,
+  type LineState,
   parseTerminalClientMessage,
   ptyOpenError,
   TERMINAL_IDLE_TIMEOUT_SEC,
@@ -180,6 +196,64 @@ interface KeyExecWaiter {
   settle(end: { kind: "exit"; code: number | null } | { kind: "error"; message: string }): void;
 }
 
+/** Resultado de una operación de terminal completa pedida por una clave de agente. */
+export type KeyPtyResult<T> = { ok: true; response: T } | { ok: false; status: 403 | 404 | 409 | 502 | 504; error: string };
+
+/**
+ * Sesión PTY de una clave de agente. No hay socket de navegador: el estado vive en memoria y se
+ * copia al almacenamiento del objeto, para que la alarma y las revocaciones puedan cerrarla aunque el
+ * objeto se haya descargado de memoria entre medias. La salida acumulada solo vive en memoria.
+ */
+interface KeyPtySession {
+  sessionId: string;
+  buildingId: string;
+  /** Clave que la abrió: la ÚNICA que puede escribirla, leerla o cerrarla. */
+  keyId: string;
+  actor: string;
+  /** Caducidad de la clave (ms): al pasar, la alarma cierra la sesión. */
+  keyExpiresAt: number;
+  cols: number;
+  rows: number;
+  /** El host confirmó `pty.opened`. */
+  ready: boolean;
+  openedAt: number;
+  lastActivityAt: number;
+  /** Línea en curso para auditar por líneas (mismo estado que la terminal web). */
+  line: LineState;
+}
+
+/** Sesión de clave ya cerrada: se recuerda un rato para que su dueña lea el final y el motivo. */
+interface KeyPtyTombstone {
+  buildingId: string;
+  keyId: string;
+  reason: string;
+  code: number | null;
+  output: CursorBuffer;
+  closedAt: number;
+}
+
+const KEY_PTY_TOMBSTONE_MS = 10 * 60_000;
+const KEY_PTY_TOMBSTONE_MAX = 32;
+const KEY_PTY_NOT_FOUND = "No existe la sesión de terminal";
+
+function isKeyPtySession(value: unknown): value is KeyPtySession {
+  if (typeof value !== "object" || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v["sessionId"] === "string" &&
+    typeof v["buildingId"] === "string" &&
+    typeof v["keyId"] === "string" &&
+    typeof v["actor"] === "string" &&
+    typeof v["keyExpiresAt"] === "number" &&
+    typeof v["cols"] === "number" &&
+    typeof v["rows"] === "number" &&
+    typeof v["ready"] === "boolean" &&
+    typeof v["openedAt"] === "number" &&
+    typeof v["lastActivityAt"] === "number" &&
+    isLineState(v["line"])
+  );
+}
+
 export type StorageRequestResult = { ok: true; response: StorageResponse } | { ok: false; status: 404 | 409 | 502 | 504; error: string };
 
 type PendingEntry = { kind: "agent"; data: AgentStateWrite } | { kind: "building_state"; data: BuildingStateWrite };
@@ -241,6 +315,14 @@ export class WorldRoom extends DurableObject<Env> {
   private readonly terminalChains = new Map<string, Promise<void>>();
   /** Comandos de solo lectura de claves de agente en curso, por id de sesión (memoria). */
   private readonly keyExecs = new Map<string, KeyExecWaiter>();
+  /** Sesiones PTY vivas de claves de agente, por id de sesión (memoria + tabla `key_pty_sessions`). */
+  private readonly keyPtys = new Map<string, KeyPtySession>();
+  private readonly keyPtyOutput = new Map<string, CursorBuffer>();
+  private readonly keyPtyOpening = new Map<string, (result: { ok: true } | { ok: false; message: string }) => void>();
+  private readonly keyPtyWaiters = new Map<string, Set<() => void>>();
+  private readonly keyPtyClosed = new Map<string, KeyPtyTombstone>();
+  /** `allowPty` del último hello de cada connector (memoria; si falta se lee de D1). */
+  private readonly allowPtyMemo = new Map<string, boolean>();
   /** Proyección pública vigente (se invalida con cada cambio del mundo). */
   private publicMemo: { world: PublicWorld; json: string } | null = null;
   private publicSecret: Promise<string> | null = null;
@@ -283,6 +365,16 @@ export class WorldRoom extends DurableObject<Env> {
       );
       // Copia local del último mundo cargado de D1: si D1 se agota, el objeto sigue sirviendo la vista.
       this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS world_cache (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL, saved_at TEXT NOT NULL)`);
+      // Sesiones PTY de claves de agente (entrega 3): sobreviven a que el objeto se descargue de memoria.
+      this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS key_pty_sessions (session_id TEXT PRIMARY KEY, json TEXT NOT NULL)`);
+      for (const row of this.ctx.storage.sql.exec<{ json: string } & Record<string, SqlStorageValue>>("SELECT json FROM key_pty_sessions").toArray()) {
+        try {
+          const session: unknown = JSON.parse(row.json);
+          if (isKeyPtySession(session)) this.keyPtys.set(session.sessionId, session);
+        } catch {
+          // Fila ilegible: se ignora (el host cierra la PTY por inactividad).
+        }
+      }
       // Las métricas ya no se persisten: se descartan las que dejó la versión anterior.
       this.ctx.storage.sql.exec("DELETE FROM pending WHERE kind = 'metrics'");
     });
@@ -1043,6 +1135,7 @@ export class WorldRoom extends DurableObject<Env> {
       case "hello": {
         building.connector.version = message.version || building.connector.version;
         building.connector.hostname = message.hostname || building.connector.hostname;
+        this.allowPtyMemo.set(att.connectorId, message.allowPty);
         try {
           await this.connectors.updateHello(att.connectorId, message);
         } catch (error) {
@@ -1117,6 +1210,12 @@ export class WorldRoom extends DurableObject<Env> {
       } else if (now - att.openedAt > TERMINAL_MAX_SESSION_MS) {
         await this.closeTerminal(ws, att, "duración máxima (60 min)", null, { notifyConnector: true, sendExit: true });
       }
+    }
+    // Sesiones PTY de claves de agente: mismos límites, más la caducidad de la clave.
+    for (const session of [...this.keyPtys.values()]) {
+      if (now >= session.keyExpiresAt) await this.closeKeyPty(session, "clave caducada", null, true);
+      else if (now - session.lastActivityAt > TERMINAL_IDLE_TIMEOUT_SEC * 1000) await this.closeKeyPty(session, "inactividad (10 min)", null, true);
+      else if (now - session.openedAt > TERMINAL_MAX_SESSION_MS) await this.closeKeyPty(session, "duración máxima (60 min)", null, true);
     }
   }
 
@@ -1684,6 +1783,318 @@ export class WorldRoom extends DurableObject<Env> {
     return { ok: true, response: { command, output: output.text(), truncated: output.truncated, exitCode: end.code } };
   }
 
+  // --- Terminal completa para claves de agente (fase 10, entrega 3) ---
+
+  private saveKeyPty(session: KeyPtySession): void {
+    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO key_pty_sessions (session_id, json) VALUES (?, ?)", session.sessionId, JSON.stringify(session));
+  }
+
+  /** La sesión viva, SOLO si es de esa clave y de ese servidor; si no, como si no existiera. */
+  private ownKeyPty(buildingId: string, keyId: string, sessionId: string): KeyPtySession | null {
+    const session = this.keyPtys.get(sessionId);
+    return session && session.keyId === keyId && session.buildingId === buildingId ? session : null;
+  }
+
+  private ownKeyPtyTombstone(buildingId: string, keyId: string, sessionId: string): KeyPtyTombstone | null {
+    const tomb = this.keyPtyClosed.get(sessionId);
+    return tomb && tomb.keyId === keyId && tomb.buildingId === buildingId ? tomb : null;
+  }
+
+  private keyPtyBuffer(sessionId: string): CursorBuffer {
+    let buffer = this.keyPtyOutput.get(sessionId);
+    if (!buffer) {
+      buffer = new CursorBuffer();
+      this.keyPtyOutput.set(sessionId, buffer);
+    }
+    return buffer;
+  }
+
+  private wakeKeyPty(sessionId: string): void {
+    const waiters = this.keyPtyWaiters.get(sessionId);
+    if (!waiters) return;
+    this.keyPtyWaiters.delete(sessionId);
+    for (const wake of waiters) wake();
+  }
+
+  /** Serializa por sesión (misma cola que la terminal web): la auditoría no puede desordenar la entrada. */
+  private chainKeyPty<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+    const run = (this.terminalChains.get(sessionId) ?? Promise.resolve()).then(fn);
+    const next = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.terminalChains.set(sessionId, next);
+    void next.finally(() => {
+      if (this.terminalChains.get(sessionId) === next) this.terminalChains.delete(sessionId);
+    });
+    return run;
+  }
+
+  /** ¿El connector vigente arrancó con `--allow-pty`? Lo que declaró en su hello (memoria o D1). */
+  private async connectorAllowsPty(connectorId: string): Promise<boolean> {
+    const memo = this.allowPtyMemo.get(connectorId);
+    if (memo !== undefined) return memo;
+    const row = await this.env.DB.prepare("SELECT fingerprint FROM connectors WHERE id = ? AND revoked_at IS NULL").bind(connectorId).first<{ fingerprint: string | null }>();
+    let allow = false;
+    try {
+      const hello: unknown = row?.fingerprint ? JSON.parse(row.fingerprint) : null;
+      allow = typeof hello === "object" && hello !== null && (hello as Record<string, unknown>)["allowPty"] === true;
+    } catch {
+      allow = false;
+    }
+    this.allowPtyMemo.set(connectorId, allow);
+    return allow;
+  }
+
+  /**
+   * RPC: abre una PTY en nombre de una clave de agente. TODAS las condiciones se comprueban aquí, en
+   * el momento de abrir y contra el estado guardado (nada de la petición las suple):
+   *   a. la clave está vigente y tiene `terminal:pty`;
+   *   b. existe concesión humana para (clave, servidor) — hace de `confirm` de la terminal web;
+   *   c. el servidor está dentro de los `buildingIds` de la clave;
+   *   d. el servidor tiene la terminal completa habilitada;
+   *   e. el connector está en línea y arrancó con `--allow-pty` (y el host, al recibir `pty.open`,
+   *      tiene la última palabra).
+   * `terminal.open` se audita ANTES de enviar nada al host.
+   */
+  async keyPtyOpen(buildingId: string, keyId: string, cols: number, rows: number): Promise<KeyPtyResult<KeyPtyOpenResponse>> {
+    const world = await this.ensureLoaded();
+    const building = world?.buildings.find((b) => b.id === buildingId);
+    if (!building) return { ok: false, status: 404, error: `No existe el servidor ${buildingId}` };
+    const now = Date.now();
+    const key = await new D1AgentKeyRepository(this.env.DB).get(this.env.WORLD_ID, keyId);
+    if (!key || agentKeyStatus(key, now) !== "active") return { ok: false, status: 403, error: "La clave no está vigente" };
+    if (!key.scopes.includes("terminal:pty")) return { ok: false, status: 403, error: "La clave no tiene el alcance necesario (terminal:pty)" };
+    if (key.buildingIds !== null && !key.buildingIds.includes(buildingId)) return { ok: false, status: 403, error: "La clave no tiene acceso a este servidor" };
+    if (!key.ptyBuildingIds.includes(buildingId)) {
+      return { ok: false, status: 403, error: "Una persona debe permitir antes la terminal completa de esta clave en este servidor" };
+    }
+    const connector = building.connector;
+    const socket = this.connectorSocket(buildingId);
+    if (!connector || connector.status !== "online" || !socket) return { ok: false, status: 409, error: "El connector de este servidor no está en línea." };
+    // La concesión humana (comprobada arriba) es la confirmación: la misma regla que la terminal web.
+    const refused = ptyOpenError(connector.terminalEnabled, true);
+    if (refused) return { ok: false, status: 409, error: refused };
+    if (!(await this.connectorAllowsPty(connector.id))) return { ok: false, status: 409, error: "El connector de este servidor no se arrancó con --allow-pty." };
+    let mine = 0;
+    for (const other of this.keyPtys.values()) if (other.keyId === keyId) mine += 1;
+    if (mine >= KEY_PTY_MAX_SESSIONS_PER_KEY) return { ok: false, status: 409, error: `Esta clave ya tiene ${KEY_PTY_MAX_SESSIONS_PER_KEY} sesiones de terminal abiertas: cierra una antes.` };
+
+    const session: KeyPtySession = {
+      sessionId: crypto.randomUUID(),
+      buildingId,
+      keyId,
+      actor: keyActor(keyId),
+      keyExpiresAt: Date.parse(key.expiresAt),
+      cols,
+      rows,
+      ready: false,
+      openedAt: now,
+      lastActivityAt: now,
+      line: newLineState(),
+    };
+    // Se reserva ANTES del primer await: dos aperturas simultáneas no pueden saltarse el tope.
+    this.keyPtys.set(session.sessionId, session);
+    try {
+      // Auditar ANTES de abrir: si no se puede registrar, no se abre.
+      await this.audit({ buildingId, sessionId: session.sessionId, actor: session.actor, kind: "terminal.open", mode: "pty", detail: `terminal completa ${cols}x${rows}` });
+    } catch (error) {
+      this.keyPtys.delete(session.sessionId);
+      throw error;
+    }
+    if (!this.keyPtys.has(session.sessionId)) return { ok: false, status: 409, error: "La sesión se cerró antes de abrirse." };
+    this.saveKeyPty(session);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const opened = new Promise<{ ok: true } | { ok: false; message: string; timeout?: true }>((resolve) => {
+      this.keyPtyOpening.set(session.sessionId, resolve);
+      timer = setTimeout(() => resolve({ ok: false, message: "el servidor no respondió a tiempo", timeout: true }), KEY_PTY_OPEN_TIMEOUT_MS);
+    });
+    let result: Awaited<typeof opened>;
+    try {
+      this.sendToConnector(socket, { type: "pty.open", sessionId: session.sessionId, cols, rows });
+      result = await opened;
+    } catch {
+      result = { ok: false, message: "el connector no está disponible" };
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      this.keyPtyOpening.delete(session.sessionId);
+    }
+    if (!result.ok) {
+      // Solo tras el tiempo máximo puede quedar algo abierto en el host: se le pide cerrarlo.
+      await this.closeKeyPty(session, `no se abrió: ${result.message}`, null, result.timeout === true);
+      return result.timeout === true ? { ok: false, status: 504, error: "El servidor no respondió a tiempo." } : { ok: false, status: 409, error: `No se abrió la terminal: ${result.message}` };
+    }
+    await this.ensureAlarmBy(Math.min(now + 30_000, session.keyExpiresAt + 500));
+    return {
+      ok: true,
+      response: { sessionId: session.sessionId, cols, rows, cursor: 0, idleTimeoutSec: TERMINAL_IDLE_TIMEOUT_SEC, maxSessionSec: TERMINAL_MAX_SESSION_MS / 1000 },
+    };
+  }
+
+  /** RPC: teclea en la PTY de una clave. CADA Enter se audita ANTES de reenviar (auditThenForward). */
+  keyPtyWrite(buildingId: string, keyId: string, sessionId: string, b64: string): Promise<KeyPtyResult<KeyPtyWriteResponse>> {
+    return this.chainKeyPty(sessionId, async (): Promise<KeyPtyResult<KeyPtyWriteResponse>> => {
+      const session = this.ownKeyPty(buildingId, keyId, sessionId);
+      if (!session) {
+        const tomb = this.ownKeyPtyTombstone(buildingId, keyId, sessionId);
+        return tomb ? { ok: false, status: 409, error: `La sesión está cerrada: ${tomb.reason}` } : { ok: false, status: 404, error: KEY_PTY_NOT_FOUND };
+      }
+      const now = Date.now();
+      if (now >= session.keyExpiresAt) {
+        await this.closeKeyPty(session, "clave caducada", null, true);
+        return { ok: false, status: 409, error: "La sesión está cerrada: clave caducada" };
+      }
+      const world = await this.ensureLoaded();
+      const building = world?.buildings.find((b) => b.id === buildingId);
+      if (!building?.connector?.terminalEnabled) {
+        await this.closeKeyPty(session, building ? "terminal completa deshabilitada" : "el servidor ya no existe", null, true);
+        return { ok: false, status: 409, error: "La sesión está cerrada: terminal completa deshabilitada" };
+      }
+      const socket = this.connectorSocket(buildingId);
+      const bytes = base64ToBytes(b64);
+      if (!session.ready || !socket || !bytes || bytes.length === 0) return { ok: false, status: 409, error: "El connector de este servidor no está en línea." };
+      const base = { buildingId, sessionId, actor: session.actor, kind: "command" as const, mode: "pty" as const };
+      try {
+        await auditThenForward(
+          session.line,
+          bytes,
+          (detail) => this.audit({ ...base, detail }),
+          () => {
+            session.lastActivityAt = now;
+            this.saveKeyPty(session);
+            this.sendToConnector(socket, { type: "pty.data", sessionId, b64 });
+          },
+        );
+      } catch (error) {
+        // Sin auditoría nada llega al shell, y la sesión no sigue abierta a medias.
+        await this.closeKeyPty(session, "error interno de la terminal", null, true);
+        throw error;
+      }
+      return { ok: true, response: { accepted: bytes.length } };
+    });
+  }
+
+  /** RPC: salida desde `cursor`; puede esperar hasta `waitMs` a que haya salida nueva o la sesión se cierre. */
+  async keyPtyRead(buildingId: string, keyId: string, sessionId: string, cursor: number, waitMs: number): Promise<KeyPtyResult<KeyPtyReadResponse>> {
+    const view = (): { buffer: CursorBuffer; tomb: KeyPtyTombstone | null } | null => {
+      if (this.ownKeyPty(buildingId, keyId, sessionId)) return { buffer: this.keyPtyBuffer(sessionId), tomb: null };
+      const tomb = this.ownKeyPtyTombstone(buildingId, keyId, sessionId);
+      return tomb ? { buffer: tomb.output, tomb } : null;
+    };
+    let current = view();
+    if (!current) return { ok: false, status: 404, error: KEY_PTY_NOT_FOUND };
+    const wait = Math.min(waitMs, KEY_PTY_READ_MAX_WAIT_MS);
+    if (!current.tomb && wait > 0 && current.buffer.end <= cursor) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let wake: () => void = () => undefined;
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+        const waiters = this.keyPtyWaiters.get(sessionId) ?? new Set<() => void>();
+        waiters.add(resolve);
+        this.keyPtyWaiters.set(sessionId, waiters);
+        timer = setTimeout(resolve, wait);
+      });
+      if (timer !== undefined) clearTimeout(timer);
+      this.keyPtyWaiters.get(sessionId)?.delete(wake);
+      current = view();
+      if (!current) return { ok: false, status: 404, error: KEY_PTY_NOT_FOUND };
+    }
+    const chunk = current.buffer.read(cursor, KEY_PTY_READ_MAX_BYTES);
+    return {
+      ok: true,
+      response: { output: chunk.output, cursor: chunk.next, dropped: chunk.dropped, closed: current.tomb !== null, exitCode: current.tomb?.code ?? null, reason: current.tomb?.reason ?? null },
+    };
+  }
+
+  /** RPC: cierra la sesión (el shell termina en el host). Idempotente para su dueña. */
+  async keyPtyClose(buildingId: string, keyId: string, sessionId: string): Promise<KeyPtyResult<KeyPtyCloseResponse>> {
+    const session = this.ownKeyPty(buildingId, keyId, sessionId);
+    if (!session) {
+      return this.ownKeyPtyTombstone(buildingId, keyId, sessionId) ? { ok: true, response: { closed: true } } : { ok: false, status: 404, error: KEY_PTY_NOT_FOUND };
+    }
+    await this.chainKeyPty(sessionId, () => this.closeKeyPty(session, "sesión cerrada", null, true));
+    return { ok: true, response: { closed: true } };
+  }
+
+  /**
+   * RPC (S4): cierra YA las sesiones PTY de una clave — todas (clave revocada) o las de un servidor
+   * (concesión retirada). El shell termina en el host: no basta con rechazar la siguiente petición.
+   */
+  async keyPtyRevoked(keyId: string, buildingId: string | null, reason: string): Promise<number> {
+    let closed = 0;
+    for (const session of [...this.keyPtys.values()]) {
+      if (session.keyId !== keyId || (buildingId !== null && session.buildingId !== buildingId)) continue;
+      await this.closeKeyPty(session, reason, null, true);
+      closed += 1;
+    }
+    return closed;
+  }
+
+  private async onKeyPtyMessage(
+    session: KeyPtySession,
+    message: Exclude<ConnectorInbound, { type: "hello" | "capabilities" | "heartbeat" | "agents" | "state" | "action.result" }>,
+  ): Promise<void> {
+    switch (message.type) {
+      case "pty.opened":
+        if (!session.ready) {
+          session.ready = true;
+          this.saveKeyPty(session);
+          this.keyPtyOpening.get(session.sessionId)?.({ ok: true });
+        }
+        return;
+      case "pty.data": {
+        const data = session.ready ? base64ToBytes(message.b64) : null;
+        if (data) {
+          this.keyPtyBuffer(session.sessionId).push(data);
+          this.wakeKeyPty(session.sessionId);
+        }
+        return;
+      }
+      case "pty.exit":
+        await this.closeKeyPty(session, message.reason || "el shell terminó", message.code, false);
+        return;
+      case "error":
+        // La PTY no llegó a abrirse (p. ej. connector sin --allow-pty o tope de sesiones del host).
+        if (!session.ready) this.keyPtyOpening.get(session.sessionId)?.({ ok: false, message: message.message });
+        return;
+      default:
+        return;
+    }
+  }
+
+  /** Cierra una sesión de clave: avisa al host, audita (línea pendiente + cierre) y despierta las lecturas. */
+  private async closeKeyPty(session: KeyPtySession, reason: string, code: number | null, notifyConnector: boolean): Promise<void> {
+    // Se retira antes de los awaits: un segundo cierre concurrente no duplica nada.
+    if (!this.keyPtys.delete(session.sessionId)) return;
+    this.ctx.storage.sql.exec("DELETE FROM key_pty_sessions WHERE session_id = ?", session.sessionId);
+    const pending = flushLine(session.line);
+    const now = Date.now();
+    for (const [id, tomb] of this.keyPtyClosed) {
+      if (now - tomb.closedAt > KEY_PTY_TOMBSTONE_MS || this.keyPtyClosed.size >= KEY_PTY_TOMBSTONE_MAX) this.keyPtyClosed.delete(id);
+    }
+    this.keyPtyClosed.set(session.sessionId, { buildingId: session.buildingId, keyId: session.keyId, reason, code, output: this.keyPtyBuffer(session.sessionId), closedAt: now });
+    this.keyPtyOutput.delete(session.sessionId);
+    this.keyPtyOpening.get(session.sessionId)?.({ ok: false, message: reason });
+    this.wakeKeyPty(session.sessionId);
+    if (notifyConnector) {
+      const socket = this.connectorSocket(session.buildingId);
+      if (socket) {
+        try {
+          this.sendToConnector(socket, { type: "session.close", sessionId: session.sessionId });
+        } catch {
+          // Socket ya cerrado: el host cierra sus PTY al perder la conexión.
+        }
+      }
+    }
+    const base = { buildingId: session.buildingId, sessionId: session.sessionId, actor: session.actor, mode: "pty" as const };
+    try {
+      if (pending !== null) await this.audit({ ...base, kind: "command", detail: `${pending} (sin Enter)` });
+      await this.audit({ ...base, kind: "terminal.close", detail: reason });
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudo auditar el cierre", error: String(error) }));
+    }
+  }
+
   /** Mensajes del connector para una sesión: solo a terminales del MISMO servidor. */
   private async relayToTerminal(
     connector: ConnectorAttachment,
@@ -1697,6 +2108,12 @@ export class WorldRoom extends DurableObject<Env> {
       if (message.type === "exec.output") keyExec.output.pushBase64(message.b64);
       else if (message.type === "exec.exit") keyExec.settle({ kind: "exit", code: message.code });
       else if (message.type === "error") keyExec.settle({ kind: "error", message: message.message });
+      return;
+    }
+    // Sesión PTY de una clave de agente: la salida se acumula para sus lecturas con cursor.
+    const keyPty = this.keyPtys.get(message.sessionId);
+    if (keyPty) {
+      if (keyPty.buildingId === connector.buildingId) await this.onKeyPtyMessage(keyPty, message);
       return;
     }
     const ws = this.ctx.getWebSockets(terminalSessionTag(message.sessionId))[0];
@@ -1773,6 +2190,10 @@ export class WorldRoom extends DurableObject<Env> {
       const att = terminalAttachment(ws);
       if (!att || (onlyPty && att.mode !== "pty")) continue;
       await this.closeTerminal(ws, att, reason, null, { notifyConnector: true, sendExit: true });
+    }
+    // Las sesiones de claves de agente son siempre PTY: se cierran por los mismos motivos.
+    for (const session of [...this.keyPtys.values()]) {
+      if (session.buildingId === buildingId) await this.closeKeyPty(session, reason, null, true);
     }
   }
 }

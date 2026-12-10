@@ -52,15 +52,27 @@ describe("matchKeyRoute: lista blanca exacta de método + ruta", () => {
     expect(authorizeKeyRoute(method, path, ALL, null)).toMatchObject({ ok: false });
   });
 
-  it("terminal:readonly abre SOLO el exec de solo lectura; terminal:pty todavía no abre ninguna ruta", () => {
+  it("terminal:readonly abre SOLO el exec de solo lectura; terminal:pty, SOLO las cuatro rutas de sesión", () => {
     expect(KEY_ROUTE_RULES.filter((r) => r.scopes.includes("terminal:readonly")).map((r) => `${r.method} ${r.template}`)).toEqual(["POST /api/buildings/:id/terminal/exec"]);
     expect(matchKeyRoute("POST", "/api/buildings/dokploy-01/terminal/exec")).toMatchObject({ buildingId: "dokploy-01", rule: { scopes: ["terminal:readonly"] } });
-    for (const [method, path] of [["GET", "/api/buildings/dokploy-01/terminal/exec"], ["POST", "/api/buildings/dokploy-01/terminal"], ["PATCH", "/api/buildings/dokploy-01/terminal"], ["POST", "/api/buildings/dokploy-01/terminal/exec/"], ["POST", "/api/buildings/dokploy-01/terminal/sessions"]] as const) {
+    for (const [method, path] of [["GET", "/api/buildings/dokploy-01/terminal/exec"], ["POST", "/api/buildings/dokploy-01/terminal"], ["PATCH", "/api/buildings/dokploy-01/terminal"], ["POST", "/api/buildings/dokploy-01/terminal/exec/"]] as const) {
       expect(matchKeyRoute(method, path), `${method} ${path}`).toBeNull();
     }
     expect(authorizeKeyRoute("POST", "/api/buildings/dokploy-01/terminal/exec", ["read", "actions", "files:write", "terminal:pty", "audit"], null)).toMatchObject({ ok: false, reason: "scope" });
     expect(authorizeKeyRoute("POST", "/api/buildings/dokploy-01/terminal/exec", ["terminal:readonly"], ["hermes-local"])).toMatchObject({ ok: false, reason: "building" });
-    for (const rule of KEY_ROUTE_RULES) expect(rule.scopes).not.toContain("terminal:pty");
+    expect(KEY_ROUTE_RULES.filter((r) => r.scopes.includes("terminal:pty")).map((r) => `${r.method} ${r.template}`)).toEqual([
+      "POST /api/buildings/:id/terminal/sessions",
+      "POST /api/buildings/:id/terminal/sessions/:sessionId/input",
+      "GET /api/buildings/:id/terminal/sessions/:sessionId/output",
+      "POST /api/buildings/:id/terminal/sessions/:sessionId/close",
+    ]);
+    const sid = "0b0e7a52-6c1d-4f6e-9d51-3f3c1f0a9b77";
+    expect(matchKeyRoute("GET", `/api/buildings/dokploy-01/terminal/sessions/${sid}/output`)).toMatchObject({ buildingId: "dokploy-01" });
+    // Sin listado de sesiones, sin ids que no sean un UUID y sin subrutas nuevas.
+    for (const [method, path] of [["GET", "/api/buildings/dokploy-01/terminal/sessions"], ["POST", "/api/buildings/dokploy-01/terminal/sessions/abc/input"], ["POST", `/api/buildings/dokploy-01/terminal/sessions/${sid.toUpperCase()}/input`], ["POST", `/api/buildings/dokploy-01/terminal/sessions/${sid}/resize`], ["GET", `/api/buildings/dokploy-01/terminal/sessions/${sid}`], ["POST", `/api/buildings/dokploy-01/terminal/sessions/${sid}/input/x`]] as const) {
+      expect(matchKeyRoute(method, path), `${method} ${path}`).toBeNull();
+    }
+    for (const rule of KEY_ROUTE_RULES.filter((r) => r.scopes.includes("terminal:pty"))) expect(rule.scopes).toEqual(["terminal:pty"]);
     expect(authorizeKeyRoute("GET", "/api/world", ["terminal:readonly", "terminal:pty"], null)).toMatchObject({ ok: false });
   });
 });

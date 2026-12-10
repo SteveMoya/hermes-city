@@ -7,8 +7,8 @@
 // Lo que NUNCA entra en esta tabla (queda solo para la sesión humana): gestión de claves
 // (KEY_ROUTES), alta/edición/borrado de servidores, pisos y agentes, exportación, ingesta, emitir o
 // revocar tokens de connector, habilitar la PTY de un servidor, ajustes del servidor, marcar
-// notificaciones y TODOS los WebSocket. `terminal:readonly` abre solo `POST …/terminal/exec`; el
-// alcance `terminal:pty` existe pero todavía no abre ninguna ruta.
+// notificaciones y TODOS los WebSocket. `terminal:readonly` abre solo `POST …/terminal/exec` y
+// `terminal:pty` las cuatro rutas de sesión PTY (que además exigen concesión humana por servidor).
 import type { AgentKeyScope } from "../../src/lib/keys-protocol";
 
 export interface KeyRouteRule {
@@ -25,6 +25,8 @@ export interface KeyRouteRule {
 }
 
 const SEGMENT = "([^/]+)";
+/** Id de sesión de terminal (UUID). Sin grupo de captura: el primer grupo es siempre el servidor. */
+const SESSION = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 /** Mismo formato que los ids del Worker (validation.ts). En la ruta se exige literal, sin decodificar. */
 const CANONICAL_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
@@ -38,6 +40,12 @@ export const KEY_ROUTE_RULES: readonly KeyRouteRule[] = [
   { method: "POST", template: "/api/buildings/:id/storage", pattern: new RegExp(`^/api/buildings/${SEGMENT}/storage$`), scopes: ["read", "actions", "files:write"], building: true, refine: "storage" },
   // Entrega 3: UN comando de la lista cerrada de solo lectura, en petición/respuesta (key-terminal-route.ts).
   { method: "POST", template: "/api/buildings/:id/terminal/exec", pattern: new RegExp(`^/api/buildings/${SEGMENT}/terminal/exec$`), scopes: ["terminal:readonly"], building: true },
+  // Entrega 3: sesiones PTY. El alcance es solo la PRIMERA condición: abrir exige además concesión humana
+  // para ese servidor, terminal habilitada y --allow-pty (world-do.ts, `keyPtyOpen`). No hay ruta que liste sesiones.
+  { method: "POST", template: "/api/buildings/:id/terminal/sessions", pattern: new RegExp(`^/api/buildings/${SEGMENT}/terminal/sessions$`), scopes: ["terminal:pty"], building: true },
+  { method: "POST", template: "/api/buildings/:id/terminal/sessions/:sessionId/input", pattern: new RegExp(`^/api/buildings/${SEGMENT}/terminal/sessions/${SESSION}/input$`), scopes: ["terminal:pty"], building: true },
+  { method: "GET", template: "/api/buildings/:id/terminal/sessions/:sessionId/output", pattern: new RegExp(`^/api/buildings/${SEGMENT}/terminal/sessions/${SESSION}/output$`), scopes: ["terminal:pty"], building: true },
+  { method: "POST", template: "/api/buildings/:id/terminal/sessions/:sessionId/close", pattern: new RegExp(`^/api/buildings/${SEGMENT}/terminal/sessions/${SESSION}/close$`), scopes: ["terminal:pty"], building: true },
 ];
 
 export interface KeyRouteMatch {

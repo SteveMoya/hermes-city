@@ -131,6 +131,11 @@ export function createRoom(): { namespace: Env["WORLD_ROOM"]; room: RoomStub } {
     requestProcesses: async (...args: unknown[]) => (record("requestProcesses", args), { ok: true, state: { processes: [], measuredAt: "2026-12-09T10:00:00.000Z" } }),
     requestStorage: async (...args: unknown[]) => (record("requestStorage", args), { ok: true, response: { op: "audit" } }),
     keyReadonlyExec: async (...args: unknown[]) => (record("keyReadonlyExec", args), { ok: false, status: 409, error: "El connector de este servidor no está en línea." }),
+    keyPtyOpen: async (...args: unknown[]) => (record("keyPtyOpen", args), { ok: false, status: 409, error: "El connector de este servidor no está en línea." }),
+    keyPtyWrite: async (...args: unknown[]) => (record("keyPtyWrite", args), { ok: false, status: 404, error: "No existe la sesión de terminal" }),
+    keyPtyRead: async (...args: unknown[]) => (record("keyPtyRead", args), { ok: false, status: 404, error: "No existe la sesión de terminal" }),
+    keyPtyClose: async (...args: unknown[]) => (record("keyPtyClose", args), { ok: false, status: 404, error: "No existe la sesión de terminal" }),
+    keyPtyRevoked: async (...args: unknown[]) => (record("keyPtyRevoked", args), 0),
     dispatchAction: async (...args: unknown[]) => (record("dispatchAction", args), true),
     settingsChanged: async (...args: unknown[]) => record("settingsChanged", args),
   };
