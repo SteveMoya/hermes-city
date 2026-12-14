@@ -836,3 +836,21 @@ describe("migración 0010", () => {
     expect(indexes.map((i) => i.name)).toEqual(expect.arrayContaining(["idx_server_actions_building", "idx_server_actions_live"]));
   });
 });
+
+describe("migración 0012", () => {
+  it("server_actions acepta cache.clean y conserva las acciones anteriores y sus filas", () => {
+    const { sql } = createTestD1();
+    sql.prepare("INSERT INTO server_actions (id, building_id, action, status, requested_at) VALUES ('a1', 'dokploy-01', 'cache.clean', 'pending', '2026-11-27T10:00:00.000Z')").run();
+    for (const action of ["updates.check", "updates.apply", "av.scan", "reboot", "proc.list", "proc.signal", "connector.update", "clamav.install"]) {
+      sql.prepare("INSERT INTO server_actions (id, building_id, action, status, requested_at) VALUES (?, 'dokploy-01', ?, 'pending', '2026-11-27T10:00:00.000Z')").run(`id-${action}`, action);
+    }
+    expect(() => sql.prepare("INSERT INTO server_actions (id, building_id, action, status, requested_at) VALUES ('z', 'dokploy-01', 'shell', 'pending', 't')").run()).toThrow();
+    expect((sql.prepare("SELECT COUNT(*) AS n FROM server_actions").all()[0] as { n: number }).n).toBe(9);
+  });
+
+  it("el índice de acciones vivas sigue existiendo tras reconstruir la tabla", () => {
+    const { sql } = createTestD1();
+    const indexes = sql.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'server_actions'").all() as Array<{ name: string }>;
+    expect(indexes.map((i) => i.name)).toEqual(expect.arrayContaining(["idx_server_actions_building", "idx_server_actions_live"]));
+  });
+});
