@@ -7,11 +7,11 @@
 /* Acciones (lista cerrada: nada de shell libre)                       */
 /* ------------------------------------------------------------------ */
 
-export const SERVER_ACTIONS = ["updates.check", "updates.apply", "av.scan", "reboot", "proc.list", "proc.signal", "connector.update", "clamav.install"] as const;
+export const SERVER_ACTIONS = ["updates.check", "updates.apply", "av.scan", "reboot", "proc.list", "proc.signal", "connector.update", "clamav.install", "cache.clean"] as const;
 export type ServerAction = (typeof SERVER_ACTIONS)[number];
 
 /** Acciones que exigen confirmar escribiendo el nombre del servidor (campo `confirm` del POST). */
-export const CONFIRMED_ACTIONS: readonly ServerAction[] = ["updates.apply", "reboot", "proc.signal", "connector.update", "clamav.install"];
+export const CONFIRMED_ACTIONS: readonly ServerAction[] = ["updates.apply", "reboot", "proc.signal", "connector.update", "clamav.install", "cache.clean"];
 
 /**
  * Acciones INTERNAS del canal de almacenamiento. Viajan por el socket como `action`, pero no se
@@ -350,4 +350,5 @@ export const ACTION_TIMEOUT_MS: Record<ServerAction, number> = {
   "proc.signal": 15_000,
   "connector.update": 300_000,
   "clamav.install": 900_000,
+  "cache.clean": 120_000,
 };

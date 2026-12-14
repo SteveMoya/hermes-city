@@ -402,7 +402,7 @@ describe("ataques", () => {
     h.d1.sql.prepare("UPDATE buildings SET name = 'Dokploy Producción' WHERE id = ?").run(B);
     const name = nameOf(h, B);
     expect(name).not.toBe(B);
-    for (const action of ["updates.apply", "reboot", "connector.update", "clamav.install"]) {
+    for (const action of ["updates.apply", "reboot", "connector.update", "clamav.install", "cache.clean"]) {
       for (const confirm of [undefined, B, `${name} `, name.toUpperCase(), "otro"]) {
         const reply = await call(h, key.secret, "run_action", { serverId: B, action, ...(confirm === undefined ? {} : { confirm }) });
         expect(reply.isError, `${action} ${String(confirm)}`).toBe(true);

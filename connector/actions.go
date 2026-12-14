@@ -56,7 +56,7 @@ var allowedRoots = []string{"/home", "/tmp", "/var/tmp", "/srv"}
 
 var processSignals = map[string]syscall.Signal{"TERM": syscall.SIGTERM, "KILL": syscall.SIGKILL, "HUP": syscall.SIGHUP}
 
-var actionNames = []string{"updates.check", "updates.apply", "av.scan", "reboot", "proc.list", "proc.signal", "connector.update", "clamav.install"}
+var actionNames = []string{"updates.check", "updates.apply", "av.scan", "reboot", "proc.list", "proc.signal", "connector.update", "clamav.install", "cache.clean"}
 
 // SupportedActions devuelve la lista cerrada de acciones (copia de SERVER_ACTIONS).
 func SupportedActions() []string { return append([]string(nil), actionNames...) }
@@ -677,6 +677,8 @@ func (m *ActionManager) execute(req actionRequest) (status, summary string, data
 		status, summary = m.actAVScan(req.Paths)
 	case "clamav.install":
 		status, summary = m.actClamavInstall()
+	case "cache.clean":
+		status, summary = m.actCacheClean()
 	case "connector.update":
 		status, summary = m.actConnectorUpdate()
 	case "reboot":

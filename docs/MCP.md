@@ -105,9 +105,10 @@ línea o sin `--allow-pty`, o ya hay 2 sesiones abiertas) y `Error 504` (el serv
 
 Detalles de uso:
 
-- **Confirmación.** `updates.apply`, `reboot`, `proc.signal`, `connector.update` y `clamav.install`
-  (en `run_action`), `storage_write` y `storage_remove` exigen `confirm` con el **nombre exacto** del
-  servidor (el campo `name` de `get_world`, no su `id`). No hay atajo ni valor por defecto.
+- **Confirmación.** `updates.apply`, `reboot`, `proc.signal`, `connector.update`, `clamav.install` y
+  `cache.clean` (en `run_action`), `storage_write` y `storage_remove` exigen `confirm` con el
+  **nombre exacto** del servidor (el campo `name` de `get_world`, no su `id`). No hay atajo ni
+  valor por defecto.
 - **Acciones asíncronas.** `run_action` devuelve la acción registrada; su resultado se consulta con
   `get_action`. Solo puede haber una acción en curso por servidor.
 - **Restricción por servidor.** Una clave limitada a ciertos servidores recibe un error en los demás;

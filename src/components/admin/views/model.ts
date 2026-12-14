@@ -32,6 +32,7 @@ export const ACTION_LABELS: Record<ServerAction, string> = {
   "connector.update": "Actualizar el connector",
   "clamav.install": "Instalar ClamAV",
   "proc.signal": "Señal a proceso",
+  "cache.clean": "Liberar caché",
 };
 
 export const STATUS_INFO: Record<ActionStatus, { label: string; color: string }> = {
