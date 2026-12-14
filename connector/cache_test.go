@@ -1,34 +1,21 @@
 package main
 
-// Pruebas de cache.clean: la lista cerrada de gestores, la orden fija de cada uno, la medición
-// antes/después y que un fallo del gestor no se reporte como éxito.
+// Pruebas de cache.clean: va por el helper root con el subcomando CERRADO `clean-cache` (borrar bajo
+// /var/cache exige root y el connector corre sin privilegios), reporta lo medido por el helper y un
+// fallo no se presenta como éxito.
 
 import (
 	"strings"
 	"testing"
 )
 
-// cacheReply simula `du` con la secuencia de tamaños dada (MiB) y deja pasar el resto.
-func cacheReply(sizes ...string) func(string, []string) cmdResult {
-	duCalls := 0
-	return func(name string, _ []string) cmdResult {
-		if name != "du" {
-			return cmdResult{}
-		}
-		idx := duCalls
-		duCalls++
-		if idx >= len(sizes) {
-			idx = len(sizes) - 1
-		}
-		return cmdResult{Stdout: []byte(sizes[idx] + "\t/cache\n")}
-	}
-}
-
-func TestCacheCleanAptMeasuresFreedSpace(t *testing.T) {
+func TestCacheCleanCallsHelperAndReportsMeasuredSpace(t *testing.T) {
 	m := newTestManager(t, true)
-	runner := &fakeRunner{reply: cacheReply("1200", "300")}
+	runner := &fakeRunner{reply: func(string, []string) cmdResult {
+		return cmdResult{Stdout: []byte("manager=apt cache=/var/cache/apt/archives before=1200 after=300 freed=900\n")}
+	}}
 	m.run = runner.run
-	withBinaries(m, "apt-get", "du")
+	withBinaries(m, "sudo")
 	col := newMsgCollector()
 	m.attach(col.send)
 
@@ -39,124 +26,95 @@ func TestCacheCleanAptMeasuresFreedSpace(t *testing.T) {
 		t.Fatalf("resultado: %+v", res)
 	}
 	summary, _ := res["summary"].(string)
-	if !strings.Contains(summary, "900 MiB") || !strings.Contains(summary, "1200 → 300") {
-		t.Fatalf("el resumen debe llevar lo medido: %q", summary)
+	if !strings.Contains(summary, "900 MiB") || !strings.Contains(summary, "apt") {
+		t.Fatalf("el resumen debe llevar lo que midió el helper: %q", summary)
 	}
 	calls := runner.called()
-	if len(calls) != 3 {
-		t.Fatalf("llamadas: %+v", calls)
+	if len(calls) != 1 || calls[0].Name != "sudo" {
+		t.Fatalf("debe ir por el helper y solo una vez: %+v", calls)
 	}
-	if calls[0].Name != "du" || calls[1].Name != "apt-get" || strings.Join(calls[1].Args, " ") != "clean" {
-		t.Fatalf("orden esperada du → apt-get clean → du: %+v", calls)
-	}
-	if calls[2].Name != "du" {
-		t.Fatalf("la medición posterior falta: %+v", calls)
+	if strings.Join(calls[0].Args, " ") != "-n "+m.helperPath+" clean-cache" {
+		t.Fatalf("el subcomando debe ser clean-cache, sin argumentos: %+v", calls[0])
 	}
 }
 
-func TestCacheCleanPacmanUsesPaccacheKeepingTwoVersions(t *testing.T) {
+func TestCacheCleanPropagatesHelperFailure(t *testing.T) {
 	m := newTestManager(t, true)
-	runner := &fakeRunner{reply: cacheReply("27787", "100")}
+	runner := &fakeRunner{reply: func(string, []string) cmdResult {
+		return cmdResult{Code: 1, Stderr: []byte("E: no se pudo limpiar\n")}
+	}}
 	m.run = runner.run
-	withBinaries(m, "pacman", "paccache", "du")
+	withBinaries(m, "sudo")
 	col := newMsgCollector()
 	m.attach(col.send)
 
 	m.handle(action("k-2", "cache.clean", ""))
 	res := col.waitFor(t, isResult("k-2"))
 	m.wait()
-	if res["status"] != "ok" {
-		t.Fatalf("resultado: %+v", res)
-	}
-	var clean recordedCall
-	for _, c := range runner.called() {
-		if c.Name == "paccache" {
-			clean = c
-		}
-	}
-	if clean.Name != "paccache" || strings.Join(clean.Args, " ") != "-r -k 2" {
-		t.Fatalf("pacman debe limpiarse con paccache -r -k 2: %+v", runner.called())
+	summary, _ := res["summary"].(string)
+	if res["status"] != "failed" || !strings.Contains(summary, "código 1") {
+		t.Fatalf("un fallo del helper no puede salir ok: %+v", res)
 	}
 }
 
-func TestCacheCleanPacmanWithoutPaccacheFails(t *testing.T) {
+func TestCacheCleanWithoutHelperFails(t *testing.T) {
 	m := newTestManager(t, true)
+	m.helperPath = m.helperPath + "-no-existe"
 	runner := &fakeRunner{}
 	m.run = runner.run
-	withBinaries(m, "pacman", "du")
+	withBinaries(m, "sudo")
 	col := newMsgCollector()
 	m.attach(col.send)
 
 	m.handle(action("k-3", "cache.clean", ""))
 	res := col.waitFor(t, isResult("k-3"))
 	m.wait()
-	if res["status"] != "failed" || !strings.Contains(res["summary"].(string), "paccache") {
+	if res["status"] != "failed" || !strings.Contains(res["summary"].(string), "helper") {
 		t.Fatalf("resultado: %+v", res)
 	}
 	if len(runner.called()) != 0 {
-		t.Fatalf("no debe intentar limpiar sin el binario: %+v", runner.called())
+		t.Fatalf("sin helper no debe ejecutar nada: %+v", runner.called())
 	}
 }
 
-func TestCacheCleanWithoutPackageManagerFails(t *testing.T) {
+func TestCacheCleanReportsOkWithoutInventingSpaceWhenUnmeasured(t *testing.T) {
 	m := newTestManager(t, true)
-	runner := &fakeRunner{}
+	runner := &fakeRunner{reply: func(string, []string) cmdResult {
+		// El helper borró pero no pudo medir: freed viene vacío.
+		return cmdResult{Stdout: []byte("manager=pacman cache=/var/cache/pacman/pkg before= after= freed=\n")}
+	}}
 	m.run = runner.run
-	withBinaries(m)
+	withBinaries(m, "sudo")
 	col := newMsgCollector()
 	m.attach(col.send)
 
 	m.handle(action("k-4", "cache.clean", ""))
 	res := col.waitFor(t, isResult("k-4"))
 	m.wait()
-	if res["status"] != "failed" || !strings.Contains(res["summary"].(string), "gestor de paquetes") {
+	summary, _ := res["summary"].(string)
+	if res["status"] != "ok" || !strings.Contains(summary, "no se pudo medir") {
 		t.Fatalf("resultado: %+v", res)
 	}
-	if len(runner.called()) != 0 {
-		t.Fatalf("no debe ejecutar nada sin gestor: %+v", runner.called())
+	if strings.Contains(summary, "MiB") {
+		t.Fatalf("no debe afirmar una cantidad sin medir: %q", summary)
 	}
 }
 
-func TestCacheCleanPropagatesCommandFailure(t *testing.T) {
+func TestCacheCleanWithoutHelperDetailSaysSo(t *testing.T) {
 	m := newTestManager(t, true)
-	runner := &fakeRunner{reply: func(name string, _ []string) cmdResult {
-		if name == "du" {
-			return cmdResult{Stdout: []byte("500\t/cache\n")}
-		}
-		return cmdResult{Code: 1, Stderr: []byte("E: no se pudo limpiar\n")}
+	runner := &fakeRunner{reply: func(string, []string) cmdResult {
+		return cmdResult{Stdout: []byte("salida inesperada\n")}
 	}}
 	m.run = runner.run
-	withBinaries(m, "apt-get", "du")
+	withBinaries(m, "sudo")
 	col := newMsgCollector()
 	m.attach(col.send)
 
 	m.handle(action("k-5", "cache.clean", ""))
 	res := col.waitFor(t, isResult("k-5"))
 	m.wait()
-	summary, _ := res["summary"].(string)
-	if res["status"] != "failed" || !strings.Contains(summary, "código 1") {
-		t.Fatalf("un fallo del gestor no puede salir ok: %+v", res)
-	}
-}
-
-func TestCacheCleanReportsOkWithoutInventingSpaceWhenUnmeasured(t *testing.T) {
-	m := newTestManager(t, true)
-	runner := &fakeRunner{reply: cacheReply("500", "500")}
-	m.run = runner.run
-	// Sin `du` en el sistema: la limpieza puede constar, pero el número no se inventa.
-	withBinaries(m, "apt-get")
-	col := newMsgCollector()
-	m.attach(col.send)
-
-	m.handle(action("k-6", "cache.clean", ""))
-	res := col.waitFor(t, isResult("k-6"))
-	m.wait()
-	summary, _ := res["summary"].(string)
-	if res["status"] != "ok" || !strings.Contains(summary, "no se pudo medir") {
+	if res["status"] != "ok" || !strings.Contains(res["summary"].(string), "no reportó el detalle") {
 		t.Fatalf("resultado: %+v", res)
-	}
-	if strings.Contains(summary, "MiB liberada") {
-		t.Fatalf("no debe afirmar una cantidad sin medir: %q", summary)
 	}
 }
 
@@ -164,12 +122,12 @@ func TestCacheCleanRejectsArguments(t *testing.T) {
 	m := newTestManager(t, true)
 	runner := &fakeRunner{}
 	m.run = runner.run
-	withBinaries(m, "apt-get", "du")
+	withBinaries(m, "sudo")
 	col := newMsgCollector()
 	m.attach(col.send)
 
-	m.handle(action("k-7", "cache.clean", `{"paths":["/tmp"]}`))
-	res := col.waitFor(t, isResult("k-7"))
+	m.handle(action("k-6", "cache.clean", `{"paths":["/tmp"]}`))
+	res := col.waitFor(t, isResult("k-6"))
 	m.wait()
 	if res["status"] != "rejected" || len(runner.called()) != 0 {
 		t.Fatalf("resultado: %+v llamadas=%+v", res, runner.called())

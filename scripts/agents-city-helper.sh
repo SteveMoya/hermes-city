@@ -13,6 +13,7 @@
 #   reboot               reinicia el servidor
 #   kill <pid> <sig>     envía TERM, KILL o HUP a un proceso (pid entero > 1)
 #   install-clamav       instala ClamAV con el gestor presente y actualiza sus firmas (best-effort)
+#   clean-cache          libera la caché del gestor presente y reporta los MiB liberados (medidos)
 #   self-update [ver]    instala la última Release (o vX.Y.Z) firmada del connector y de este helper,
 #                        y programa el reinicio del servicio
 #
@@ -35,7 +36,7 @@ CONNECTOR_UNIT=agents-city-connector.service
 
 die_usage() {
   echo "agents-city-helper: $1" >&2
-  echo "uso: agents-city-helper updates-apply | reboot | kill <pid> <TERM|KILL|HUP> | install-clamav | self-update [latest|vX.Y.Z]" >&2
+  echo "uso: agents-city-helper updates-apply | reboot | kill <pid> <TERM|KILL|HUP> | install-clamav | clean-cache | self-update [latest|vX.Y.Z]" >&2
   exit 64
 }
 
@@ -261,6 +262,53 @@ cmd_self_update() {
   echo "connector actualizado a $tag; el servicio se reinicia en 5 s"
 }
 
+# --- caché de paquetes -------------------------------------------------------------------------
+# Libera la caché del gestor presente y reporta lo liberado en MiB, MEDIDO antes y después. Sin
+# argumentos: el gestor decide la única ruta que se toca, nunca el llamador.
+size_mib() {
+  if ! command -v du >/dev/null 2>&1; then
+    echo ""
+    return 0
+  fi
+  du -sm "$1" 2>/dev/null | cut -f1
+}
+
+cmd_clean_cache() {
+  if command -v apt-get >/dev/null 2>&1; then
+    manager=apt
+    cache=/var/cache/apt/archives
+  elif command -v dnf >/dev/null 2>&1; then
+    manager=dnf
+    cache=/var/cache/dnf
+  elif command -v pacman >/dev/null 2>&1; then
+    manager=pacman
+    cache=/var/cache/pacman/pkg
+  else
+    echo "agents-city-helper: no se detectó apt, dnf ni pacman" >&2
+    exit 69
+  fi
+  # pacman no trae paccache en el paquete base: sin él no se toca nada (mejor que borrar de más).
+  if [ "$manager" = pacman ] && ! command -v paccache >/dev/null 2>&1; then
+    echo "agents-city-helper: la limpieza de pacman necesita paccache (pacman-contrib)" >&2
+    exit 69
+  fi
+  before=$(size_mib "$cache")
+  case $manager in
+    apt) DEBIAN_FRONTEND=noninteractive apt-get clean </dev/null ;;
+    dnf) dnf clean all </dev/null ;;
+    pacman) paccache -r -k 2 </dev/null ;;
+  esac
+  after=$(size_mib "$cache")
+  freed=""
+  if [ -n "$before" ] && [ -n "$after" ]; then
+    freed=$((before - after))
+    if [ "$freed" -lt 0 ]; then
+      freed=0
+    fi
+  fi
+  echo "manager=$manager cache=$cache before=$before after=$after freed=$freed"
+}
+
 # --- despacho (lista cerrada) ---------------------------------------------------------------
 [ "$#" -ge 1 ] || die_usage "falta el subcomando"
 sub=$1
@@ -281,6 +329,10 @@ case $sub in
   install-clamav)
     [ "$#" -eq 0 ] || die_usage "install-clamav no admite argumentos"
     cmd_install_clamav
+    ;;
+  clean-cache)
+    [ "$#" -eq 0 ] || die_usage "clean-cache no admite argumentos"
+    cmd_clean_cache
     ;;
   self-update)
     [ "$#" -le 1 ] || die_usage "self-update admite como mucho una versión"

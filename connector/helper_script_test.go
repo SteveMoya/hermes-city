@@ -312,3 +312,63 @@ func TestHelperKillsAValidProcess(t *testing.T) {
 		t.Fatal("matar un pid inexistente debe fallar")
 	}
 }
+
+func TestHelperCleanCacheUsesTheFixedCommandPerManager(t *testing.T) {
+	cases := []struct {
+		name     string
+		binaries []string
+		want     string
+		manager  string
+	}{
+		{"apt", []string{"apt-get"}, "apt-get|clean ", "apt"},
+		{"dnf", []string{"dnf"}, "dnf|clean all ", "dnf"},
+		{"pacman", []string{"pacman", "paccache"}, "paccache|-r -k 2 ", "pacman"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHelperEnv(t, c.binaries...)
+			out, code := h.run(t, nil, "clean-cache")
+			if code != 0 {
+				t.Fatalf("código %d: %s", code, out)
+			}
+			if !strings.Contains(h.calls(t), c.want) {
+				t.Fatalf("llamadas: %s (se esperaba %q)", h.calls(t), c.want)
+			}
+			if !strings.Contains(out, "manager="+c.manager) {
+				t.Fatalf("la salida debe nombrar el gestor: %q", out)
+			}
+			if !strings.Contains(out, "freed=") {
+				t.Fatalf("la salida debe traer freed= (aunque venga vacío): %q", out)
+			}
+		})
+	}
+}
+
+func TestHelperCleanCachePacmanNeedsPaccache(t *testing.T) {
+	h := newHelperEnv(t, "pacman")
+	out, code := h.run(t, nil, "clean-cache")
+	if code != 69 || !strings.Contains(out, "paccache") {
+		t.Fatalf("sin paccache no debe limpiar: %d %s", code, out)
+	}
+	if strings.Contains(h.calls(t), "pacman|") {
+		t.Fatalf("no debe invocar pacman sin paccache: %s", h.calls(t))
+	}
+}
+
+func TestHelperCleanCacheRejectsArguments(t *testing.T) {
+	h := newHelperEnv(t, "apt-get")
+	if _, code := h.run(t, nil, "clean-cache", "extra"); code != 64 {
+		t.Fatalf("clean-cache no admite argumentos (código %d)", code)
+	}
+	if strings.Contains(h.calls(t), "apt-get|") {
+		t.Fatalf("al rechazar argumentos no debe ejecutar nada: %s", h.calls(t))
+	}
+}
+
+func TestHelperCleanCacheWithoutPackageManagerFails(t *testing.T) {
+	h := newHelperEnv(t)
+	out, code := h.run(t, nil, "clean-cache")
+	if code != 69 || !strings.Contains(out, "no se detectó") {
+		t.Fatalf("sin gestor debe salir 69 con motivo: %d %s", code, out)
+	}
+}
