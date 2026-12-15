@@ -26,8 +26,9 @@ export interface KeyExecResponse {
   command: ReadonlyCommand;
   /** Salida (stdout y stderr mezclados) decodificada como UTF-8. */
   output: string;
+  /** Recorte del Worker (256 KiB) o del connector (64 KB); en este último caso `exitCode` es null. */
   truncated: boolean;
-  /** Código de salida que informó el connector; `null` si no lo informó. */
+  /** Código de salida que informó el connector; `null` si la salida se recortó en el host. */
   exitCode: number | null;
 }
 

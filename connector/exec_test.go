@@ -86,7 +86,7 @@ func TestRunCommandTimeoutKillsPipeline(t *testing.T) {
 	var out collector
 	started := time.Now()
 	res := runCommand(context.Background(), "sleep 30 | cat", 300*time.Millisecond, out.emit)
-	if res.Code != nil || !strings.Contains(res.Reason, "tiempo agotado") {
+	if res.Code != nil || !strings.HasPrefix(res.Reason, "tiempo agotado") {
 		t.Fatalf("timeout: %+v", res)
 	}
 	if time.Since(started) > 5*time.Second {
@@ -97,7 +97,7 @@ func TestRunCommandTimeoutKillsPipeline(t *testing.T) {
 func TestRunCommandCapsOutput(t *testing.T) {
 	var out collector
 	res := runCommand(context.Background(), "yes agents-city", 5*time.Second, out.emit)
-	if !strings.Contains(res.Reason, "truncada") || len(out.String()) != execMaxOutput {
+	if res.Code != nil || !strings.HasPrefix(res.Reason, "salida truncada") || len(out.String()) != execMaxOutput {
 		t.Fatalf("salida no acotada: reason=%q len=%d", res.Reason, len(out.String()))
 	}
 }

@@ -8,7 +8,7 @@
 // Fase 3 (IMPLEMENTATION §7): el mismo objeto guarda los sockets de los connectors (por
 // servidor) y las sesiones de terminal, y hace de relé navegador ⇄ connector:
 // - heartbeat → métricas por la ruta de ingesta de siempre (measuredAt obligatorio) y
-//   last_heartbeat; sin heartbeat > 45 s → connector offline (alarma) y sus agentes de Hermes
+//   last_heartbeat; sin heartbeat > 90 s (CONNECTOR_HEARTBEAT_TIMEOUT_MS) → connector offline (alarma) y sus agentes de Hermes
 //   pasan a offline. La regla heartbeat_missing sigue mirando la edad de la última métrica.
 // - agentes de Hermes → altas/bajas en D1 (piso "Hermes") y estados por la ruta de ingesta.
 // - terminal: solo lectura por allowlist o PTY (habilitada + confirmada); cada apertura,
@@ -193,8 +193,16 @@ export type KeyExecResult = { ok: true; response: KeyExecResponse } | { ok: fals
 interface KeyExecWaiter {
   buildingId: string;
   output: BoundedOutput;
-  settle(end: { kind: "exit"; code: number | null } | { kind: "error"; message: string }): void;
+  settle(end: { kind: "exit"; code: number | null; reason: string } | { kind: "error"; message: string }): void;
 }
+
+/**
+ * Motivos de `exec.exit` sin código que manda el connector (connector/exec.go, `runCommand`): el
+ * texto ES el contrato, igual que en la terminal web. Recorte de salida → la respuesta lo marca con
+ * `truncated`; tiempo agotado → 504; cualquier otro motivo sin código → 502. Nunca un 200 «completo».
+ */
+const CONNECTOR_TRUNCATED_PREFIX = "salida truncada";
+const CONNECTOR_TIMEOUT_PREFIX = "tiempo agotado";
 
 /** Resultado de una operación de terminal completa pedida por una clave de agente. */
 export type KeyPtyResult<T> = { ok: true; response: T } | { ok: false; status: 403 | 404 | 409 | 502 | 504; error: string };
@@ -1777,7 +1785,7 @@ export class WorldRoom extends DurableObject<Env> {
         // Socket ya cerrado: no queda nada que cerrar en el host.
       }
     }
-    const reason = end.kind === "exit" ? "comando finalizado" : end.kind === "timeout" ? "tiempo máximo agotado" : `error: ${end.message}`;
+    const reason = end.kind === "exit" ? end.reason || "comando finalizado" : end.kind === "timeout" ? "tiempo máximo agotado" : `error: ${end.message}`;
     try {
       await this.audit({ ...base, kind: "terminal.close", detail: reason });
     } catch (error) {
@@ -1785,7 +1793,14 @@ export class WorldRoom extends DurableObject<Env> {
     }
     if (end.kind === "timeout") return { ok: false, status: 504, error: "El servidor no respondió a tiempo." };
     if (end.kind === "error") return { ok: false, status: 502, error: end.message };
-    return { ok: true, response: { command, output: output.text(), truncated: output.truncated, exitCode: end.code } };
+    const cutByHost = end.code === null && end.reason.startsWith(CONNECTOR_TRUNCATED_PREFIX);
+    if (end.code === null && !cutByHost) {
+      if (end.reason.startsWith(CONNECTOR_TIMEOUT_PREFIX)) {
+        return { ok: false, status: 504, error: `El comando no terminó en el servidor: ${end.reason}.` };
+      }
+      return { ok: false, status: 502, error: `El servidor no completó el comando: ${end.reason || "sin motivo"}.` };
+    }
+    return { ok: true, response: { command, output: output.text(), truncated: output.truncated || cutByHost, exitCode: end.code } };
   }
 
   // --- Terminal completa para claves de agente (fase 10, entrega 3) ---
@@ -2149,7 +2164,7 @@ export class WorldRoom extends DurableObject<Env> {
     if (keyExec) {
       if (keyExec.buildingId !== connector.buildingId) return;
       if (message.type === "exec.output") keyExec.output.pushBase64(message.b64);
-      else if (message.type === "exec.exit") keyExec.settle({ kind: "exit", code: message.code });
+      else if (message.type === "exec.exit") keyExec.settle({ kind: "exit", code: message.code, reason: message.reason });
       else if (message.type === "error") keyExec.settle({ kind: "error", message: message.message });
       return;
     }

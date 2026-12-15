@@ -389,7 +389,7 @@ export const MCP_TOOLS: readonly McpTool[] = [
     scope: "terminal:readonly",
     title: "Comando de solo lectura",
     description:
-      "Ejecuta en el servidor UNO de los comandos de diagnóstico de la lista cerrada (coincidencia exacta, sin argumentos propios) y devuelve su salida (30 s y 256 KiB como máximo; `truncated` indica recorte). No modifica nada. Queda auditado.",
+      "Ejecuta en el servidor UNO de los comandos de diagnóstico de la lista cerrada (coincidencia exacta, sin argumentos propios) y devuelve su salida (10 s y 64 KB como máximo en el servidor; `truncated` indica recorte y un comando que agota el tiempo es un error). No modifica nada. Queda auditado.",
     inputSchema: {
       type: "object",
       properties: { serverId: SERVER_ID, command: { type: "string", enum: READONLY_COMMANDS, description: "Comando exacto de la lista." } },

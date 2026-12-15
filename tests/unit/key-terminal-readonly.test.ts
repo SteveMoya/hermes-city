@@ -413,6 +413,63 @@ describe("S1: terminal de solo lectura con clave (terminal:readonly)", () => {
     expect(String(res.body["output"]).length).toBe(KEY_EXEC_MAX_OUTPUT_BYTES);
   });
 
+  /** El connector contesta al `exec` con `text` y un `exec.exit` con este código y motivo (como el binario real). */
+  function exitWith(conn: FakeConnector, text: string, code: number | null, reason: string): void {
+    conn.ws.onSend = (data) => {
+      const message = JSON.parse(data) as Record<string, unknown>;
+      if (message["type"] !== "exec") return;
+      queueMicrotask(async () => {
+        await conn.emit({ type: "exec.output", sessionId: message["sessionId"], b64: b64(text) });
+        await conn.emit({ type: "exec.exit", sessionId: message["sessionId"], code, reason });
+      });
+    };
+  }
+
+  it("si el connector recorta la salida (64 KB), responde 200 con truncated: true y la salida recibida", async () => {
+    const h = await createTerminalHarness();
+    const conn = await connectConnector(h, B, { respond: false });
+    const key = await seedKey(h, ["terminal:readonly"]);
+    exitWith(conn, "contenedores…\n", null, "salida truncada a 64 KB");
+    const res = await withKey(h, key.secret, "POST", execPath(B), { command: "docker ps" });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ command: "docker ps", output: "contenedores…\n", truncated: true, exitCode: null });
+    expect(conn.received().map((m) => m["type"])).toEqual(["exec", "session.close"]);
+    expect((await auditOf(h, B)).at(-1)).toMatchObject({ kind: "terminal.close", detail: "salida truncada a 64 KB" });
+  });
+
+  it("si el comando agota el tiempo del connector, responde 504 (no un 200 con exitCode null) y audita el motivo", async () => {
+    const h = await createTerminalHarness();
+    const conn = await connectConnector(h, B, { respond: false });
+    const key = await seedKey(h, ["terminal:readonly"]);
+    exitWith(conn, "parcial\n", null, "tiempo agotado (10 s)");
+    const res = await withKey(h, key.secret, "POST", execPath(B), { command: "journalctl -n 50 --no-pager" });
+    expect(res.status).toBe(504);
+    expect(String(res.body["error"])).toContain("tiempo agotado (10 s)");
+    expect(conn.received().map((m) => m["type"])).toEqual(["exec", "session.close"]);
+    expect((await auditOf(h, B)).at(-1)).toMatchObject({ kind: "terminal.close", detail: "tiempo agotado (10 s)" });
+  });
+
+  it("si el connector termina sin código por otro motivo, responde 502 con ese motivo", async () => {
+    const h = await createTerminalHarness();
+    const conn = await connectConnector(h, B, { respond: false });
+    const key = await seedKey(h, ["terminal:readonly"]);
+    exitWith(conn, "", null, "no se pudo ejecutar: exec: \"/bin/sh\": not found");
+    const res = await withKey(h, key.secret, "POST", execPath(B), { command: "uptime" });
+    expect(res.status).toBe(502);
+    expect(String(res.body["error"])).toContain("no se pudo ejecutar");
+  });
+
+  it("un código de salida distinto de 0 sigue siendo una respuesta 200 con ese código", async () => {
+    const h = await createTerminalHarness();
+    const conn = await connectConnector(h, B, { respond: false });
+    const key = await seedKey(h, ["terminal:readonly"]);
+    exitWith(conn, "1 loaded units listed.\n", 1, "comando finalizado");
+    const res = await withKey(h, key.secret, "POST", execPath(B), { command: "systemctl --failed" });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ output: "1 loaded units listed.\n", truncated: false, exitCode: 1 });
+    expect((await auditOf(h, B)).at(-1)).toMatchObject({ kind: "terminal.close", detail: "comando finalizado" });
+  });
+
   it("una persona (cookie) no usa estas rutas: son solo para claves", async () => {
     const h = await createTerminalHarness();
     const conn = await connectConnector(h, B);

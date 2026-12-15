@@ -83,6 +83,9 @@ func runCommand(ctx context.Context, command string, timeout time.Duration, emit
 	cmd.Stderr = out
 	err := cmd.Run()
 	redactor.flush()
+	// Contrato con el Worker (worker/src/world-do.ts, keyReadonlyExec): sin código, un motivo que empieza
+	// por «salida truncada» marca la respuesta como recortada y uno por «tiempo agotado» responde 504.
+	// No cambies esos prefijos sin cambiar también el Worker.
 	switch {
 	case out.truncated:
 		return ExecResult{Reason: "salida truncada a 64 KB"}
