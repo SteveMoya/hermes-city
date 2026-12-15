@@ -19,7 +19,7 @@
 // Connector → Worker (JSON de texto):
 //
 //	{"type":"hello","version","hostname","os","arch","allowPty":bool}
-//	{"type":"heartbeat","metrics":Metrics|null,"hermes":HermesSnapshot}   cada 15 s
+//	{"type":"heartbeat","metrics":Metrics|null,"hermes":HermesSnapshot}   cada 30 s
 //	{"type":"agents","hermes":HermesSnapshot}                             al cambiar (sondeo cada 4 s)
 //	{"type":"exec.output","sessionId","b64"}                              trozos de salida (base64)
 //	{"type":"exec.exit","sessionId","code":int|null,"reason"}

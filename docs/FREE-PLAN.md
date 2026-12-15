@@ -22,6 +22,8 @@ puede dar en vivo no se guarda**.
 | Lista de procesos | Solo memoria | Nunca; `proc.list` no genera acción ni auditoría |
 | Mundo (edificios, pisos, agentes) | D1 | Solo al editarlo |
 | Alertas, notificaciones, auditoría | D1 | Solo cuando ocurre algo |
+| Estado medido del servidor (`server_state`) | D1 | En cada comprobación del connector: cada 6 h por tipo |
+| Último uso de una clave de agente (`last_used_at`) | D1 | Como mucho cada 10 min por clave |
 
 Tras un reinicio del objeto la telemetría reaparece con el siguiente latido (≤ 30 s); mientras tanto no
 se muestra ningún dato (nunca se inventa). Si D1 falla (p. ej. cupo agotado), el objeto sirve la copia

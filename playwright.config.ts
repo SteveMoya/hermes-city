@@ -3,8 +3,8 @@ import { defineConfig, devices } from "@playwright/test";
 // E2E sobre el build estático servido por `astro preview`.
 // Chromium headless con SwiftShader para que WebGL funcione sin GPU (también en CI).
 //
-// Puerto configurable: `E2E_PORT=4181` permite que dos agentes (o dos ejecuciones) levanten
-// su propio preview y no se pisen en el 4173.
+// Puerto configurable con `E2E_PORT`. Ojo: Astro 7 admite un solo `astro preview` por proyecto, así
+// que cambiar el puerto NO permite dos corridas a la vez del mismo checkout (ver AGENTS.md).
 const PORT = Number(process.env["E2E_PORT"] ?? 4173);
 const BASE_URL = `http://localhost:${PORT}`;
 

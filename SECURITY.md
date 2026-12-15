@@ -33,18 +33,24 @@ Interesa especialmente lo que permita, sin ser administrador:
   `X-AC-Client` y comprobación de `Origin` en toda mutación; cerrar sesión la invalida en el servidor.
 - Límite de 5 intentos de login por IP cada 15 min, reservado de forma atómica.
 - Claves de agente (API y MCP) = `Authorization: Bearer`, nunca cookie. El secreto se muestra una vez
-  y en la base solo queda su SHA-256. Cada clave lleva alcances de una lista cerrada, caducidad
+  y en la base solo quedan su SHA-256 y un prefijo visible de 14 caracteres (`ack_mcp_`/`ack_api_` + 6
+  del secreto) para reconocerla en el panel. Cada clave lleva alcances de una lista cerrada, caducidad
   obligatoria y, si se quiere, una lista de servidores. Solo abre las rutas de una lista blanca (lo
   demás, 403) y nunca puede gestionar claves, connectors o servidores, habilitar la PTY ni abrir un
   WebSocket. Una petición con clave se evalúa solo como clave (no cae a la sesión), se rechaza si
-  lleva `Origin` y, si la base no responde, se deniega. Crear, revocar y rechazar quedan auditados.
+  lleva `Origin` y, si la base no responde, se deniega. Crear y revocar quedan auditados (la auditoría
+  de la revocación es de mejor esfuerzo: si falla, la revocación sigue en pie). Los rechazos se auditan
+  con tope (uno por clave y motivo por minuto; diez por minuto en total para secretos desconocidos);
+  un Bearer mal formado, un `429` y una base caída no se auditan.
 - Escribir y borrar archivos exige el alcance propio `files:write`; `actions` solo ejecuta acciones de
   la lista cerrada y lee contenido. En un host con `--allow-files-write`, `files:write` equivale a
   ejecutar código como el usuario del servicio: concédelo como concederías un shell. Una clave creada
   antes de existir este alcance no lo gana: pierde la escritura hasta que se emita otra.
 - Terminal de solo lectura con clave (alcance `terminal:readonly`; ruta
   `POST /api/buildings/:id/terminal/exec` o herramienta MCP `readonly_exec`): UN comando exacto de la
-  lista cerrada, con 30 s y 256 KiB como máximo. Mismas condiciones que la terminal web de solo lectura
+  lista cerrada. El connector corta el comando a los 10 s o a los 64 KB de salida: un recorte se
+  devuelve con `truncated: true` y un tiempo agotado responde 504, nunca como un resultado completo
+  (el Worker espera además un máximo de 30 s y 256 KiB). Mismas condiciones que la terminal web de solo lectura
   (connector en línea; no exige la terminal completa habilitada ni `--allow-pty`) y misma auditoría,
   con actor `key:<id>`. Un comando fuera de la lista nunca llega al servidor: por REST queda anotado
   como rechazado; por MCP lo corta antes el esquema de la herramienta y no deja fila. Sin `AES_KEY`
@@ -69,7 +75,9 @@ Interesa especialmente lo que permita, sin ser administrador:
   Se audita la entrada, **no la salida**. El secreto de la clave nunca aparece.
 - Cómo se revoca: revocar la clave, retirar la concesión de ese servidor, deshabilitar la terminal
   completa del servidor o la caducidad de la clave **cierran las sesiones abiertas** (el shell termina en
-  el host), además de impedir abrir otras.
+  el host), además de impedir abrir otras. El cierre es de mejor esfuerzo: si el aviso al objeto falla,
+  la clave ya no autentica, cada escritura vuelve a comprobar la concesión y el host cierra el shell a
+  los 10 min sin entrada.
 - Riesgo aceptado: quien obtenga una clave con la terminal concedida tiene un shell en ese servidor,
   como el usuario del servicio, hasta que la clave caduque o se revoque. Trátala como una credencial de
   acceso remoto: caducidad corta (se recomiendan 7 días), limitada a los servidores imprescindibles, y

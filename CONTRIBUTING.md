@@ -13,14 +13,24 @@ pnpm worker:migrate && pnpm worker:dev     # Worker local (copia worker/.dev.var
 
 ## Antes de abrir un pull request
 
+Lo mismo que ejecuta la CI (`.github/workflows/ci.yml`), en su orden:
+
 ```bash
 pnpm exec astro check       # 0 errores, 0 avisos, 0 sugerencias
 pnpm worker:check
 pnpm test:unit
-pnpm build && pnpm check:public
-(cd connector && go vet ./... && go test -race ./...)
+PUBLIC_WORLD_SOURCE=api pnpm build && pnpm check:public --dist   # compila como producción y revisa también dist/
+(cd connector && go vet ./... && go test -race -count=1 ./...)
+pnpm exec playwright install --with-deps chromium   # solo la primera vez en un clon nuevo
 pnpm exec playwright test   # pruebas de punta a punta (WebGL por software)
 ```
+
+La CI ejecuta además, en jobs aparte:
+
+- Si tocas `public/*.sh` o `scripts/*.sh`: `sh -n <fichero>` y `shellcheck public/*.sh scripts/*.sh`.
+- Si tocas el connector: `govulncheck ./...` dentro de `connector/`
+  (`go install golang.org/x/vuln/cmd/govulncheck@latest`).
+- gitleaks sobre todo el historial (`.gitleaks.toml`; solo admite fixtures de `tests/` y `connector/*_test.go`).
 
 ## Reglas
 

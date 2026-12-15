@@ -13,7 +13,7 @@ así que los datos son de mentira; con el connector son reales.*
 
 - Producto: `agents.stevemoya.me`
 - Repo: `SteveMoya/hermes-city`
-- Licencia prevista: MIT
+- Licencia: MIT ([LICENSE](LICENSE))
 
 ## Cómo arrancar
 
@@ -76,7 +76,8 @@ curl -fsSL https://<tu-subdominio>.workers.dev/install.sh | sudo sh -s -- \
 # Actualizar: repite la línea.  Desinstalar: ... | sudo sh -s -- --uninstall [--purge]
 ```
 
-Revisa el script antes de ejecutarlo. Verifica el SHA256 de la Release, registra el connector y deja un
+Revisa el script antes de ejecutarlo. Verifica la firma de `SHA256SUMS` (exige `ssh-keygen`, OpenSSH 8.0+)
+y los checksums de la Release, registra el connector y deja un
 servicio systemd que corre, por defecto, como el usuario que ejecutó `sudo` (así hereda su `HOME`, su `PATH`
 y su shell: `hermes` y su configuración funcionan dentro del panel); `--run-as-service` crea en su lugar el
 usuario de sistema `agentscity`, encerrado. Con `--allow-actions` añade un helper con sudoers mínimo (detalle
@@ -140,17 +141,19 @@ trampas conocidas, como reiniciar los connectors tras desplegar) está en
 
 Controles: click para seleccionar edificio, piso o agente (un piso se abre en foco 3D); rueda
 (o pellizco) para zoom; arrastrar para mover; botón derecho, Shift+arrastrar, `Q`/`E` o los
-botones ↺ ↻ para girar; `Esc` sube un nivel en el inspector. El selector Auto · Ciclo · Día ·
-Noche controla el ciclo día/noche.
+botones ↺ ↻ para girar; `Esc` sube un nivel en el inspector. El selector Auto · Día · Noche
+controla el ciclo día/noche.
 
 ## Estructura
 
 ```
-src/pages/index.astro        shell; monta <CityView client:only="react" />
+src/pages/index.astro        shell; monta <App client:only="react" />
 src/pages/debug.astro        sprite lab
+src/components/App.tsx       raíz: decide rol (público | admin) y fuente de datos
 src/components/CityView.tsx  canvas + HUD + leyenda + hint
 src/components/Inspector.tsx mundo → servidor → piso → agente
 src/components/SpriteLab.tsx revisión de texturas
+src/components/admin/        panel de administración: servidores, connectors, claves, asistente
 src/game/scene.ts            Three.js: núcleo de la escena (cámara, edificios, picking, foco)
 src/game/modules.ts          puntos de extensión (SceneModule / SceneContext / AgentActor)
 src/game/city/               módulo ciudad: calles, parque, vehículos, peatones, día/noche
@@ -165,10 +168,15 @@ worker/src/index.ts          Hono: rutas REST, ingesta y /ws/world
 worker/src/world-do.ts       Durable Object WorldRoom (estado en vivo, alarmas, lotes a D1)
 worker/src/db.ts             repositorio D1 (consultas parametrizadas)
 worker/src/rules.ts          reglas de alerta puras
-worker/src/auth.ts, jwt.ts   Cloudflare Access (RS256) con bypass solo local
+worker/src/auth.ts, jwt.ts   autorización: cookie de admin, claves de agente, Access opcional (JWT RS256), bypass solo local
 worker/src/terminal.ts, audit.ts  terminal (allowlist/PTY) y auditoría cifrada AES-GCM
 worker/src/connectors.ts     registro, revocación y protocolo del connector
-worker/migrations/           esquema §4 + seed demo + connectors/auditoría
+worker/src/mcp.ts, mcp-tools.ts   servidor MCP para claves de agente
+worker/src/agent-keys*.ts    claves de agente (API y MCP): emisión, alcances, almacenamiento
+worker/migrations/           0001-0012: esquema, seed demo, connectors, auditoría, administración, claves
+public/install.sh            instalador del connector (firma + checksums, systemd)
+scripts/                     despliegue, higiene pública, helper root del connector, demo y capturas
+Dockerfile, docker-compose.yml, docker/  demo local sin cuenta de Cloudflare
 connector/                   connector Go: métricas, lector de Hermes, exec allowlist, PTY
 tests/unit/                  Vitest
 tests/live/                  prueba de latencia contra wrangler dev
@@ -181,6 +189,8 @@ tests/e2e/                   Playwright
 |-----------|----------------|
 | [`docs/PRD.md`](docs/PRD.md) | Qué se construye, para quién, con qué requisitos y criterios de aceptación |
 | [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md) | Cómo se construye: arquitectura, esquema de datos, fases, seguridad y despliegue |
+| [`docs/DEPLOY.md`](docs/DEPLOY.md) | Despliegue en Cloudflare, connector por servidor, dominio propio y demo con Docker |
+| [`docs/FREE-PLAN.md`](docs/FREE-PLAN.md) | Presupuesto del plan gratuito: qué se guarda, dónde y con qué frecuencia |
 | [`docs/MCP.md`](docs/MCP.md) | Servidor MCP para agentes: claves, alcances y herramientas, límites y cómo conectar Hermes, Claude Code, Codex y Antigravity |
 | [`docs/ARTICULO.md`](docs/ARTICULO.md) | El relato del proyecto: decisiones, lo que salió mal y lo que aprendí |
 

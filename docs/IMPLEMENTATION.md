@@ -13,9 +13,9 @@ Guía técnica del proyecto. El *qué* está en [`PRD.md`](PRD.md); aquí está 
 | Terminal | xterm.js | Estándar de facto sobre WebSocket |
 | Backend | Cloudflare Worker + Hono | Requisito del producto; sin servidor propio |
 | Estado en vivo | Durable Objects + WebSocket | Un objeto por mundo, sin polling |
-| Persistencia | D1 (SQL) + R2 (assets) | Relaciones en SQL, sprites fuera de la base |
+| Persistencia | D1 (SQL); la web estática de `dist/` con Workers Assets | Relaciones en SQL; R2 estaba previsto para sprites y no se usa (los packs son datos, §6) |
 | Connector | Go (binario único) | Sin dependencias en el VPS, multiplataforma |
-| Auth | Cloudflare Access (recomendado) o GitHub OAuth | No reinventar autenticación para un panel con SSH |
+| Auth | Sesión propia (cookie `ac_session` firmada con HMAC-SHA256 y `SESSION_SECRET`, 12 h) + claves de agente `Authorization: Bearer ack_…`; Cloudflare Access opcional | Sin dependencias externas y con vista pública sin login (§5, §12 2026-11-27 y fase 10) |
 
 **Versiones de referencia:** Node 22+, Astro 7.4+, React 19, Three 0.187+, TypeScript 6
 (astro check todavía no soporta TS 7).
@@ -30,7 +30,7 @@ agents-city/
 ├── docs/
 │   ├── PRD.md
 │   ├── IMPLEMENTATION.md
-│   └── SPRITE-SPEC.md          # extraído de este documento en la Fase 1
+│   └── DEPLOY.md, MCP.md, FREE-PLAN.md, ARTICULO.md
 ├── src/
 │   ├── pages/
 │   │   ├── index.astro         # ciudad
@@ -58,8 +58,9 @@ agents-city/
 │   ├── metrics.go
 │   ├── pty.go
 │   └── go.mod
-├── sprites/
-│   └── core/{pack.json,atlas.png,preview.png}
+├── public/
+│   ├── sprites/registry.json   # packs de sprites como datos (§6)
+│   └── install.sh              # instalador del connector
 ├── tests/
 │   ├── unit/
 │   └── e2e/                    # Playwright + capturas
@@ -73,6 +74,11 @@ agents-city/
 
 Cada fase termina con un **DT (Definition of Done)** verificable. No se pasa a la siguiente
 sin cumplirlo.
+
+> Las Fases 1-5 de esta sección son el plan original. El trabajo posterior se numeró de otra forma
+> en §12 y en el código (Fase 4 = dos roles, Fases 5-10 = administración de servidores, almacenamiento,
+> claves de agente…; por ejemplo, la migración 0007 dice «Fase 5» para la administración). Para el
+> orden real, la referencia es §12.
 
 ### Fase 1 — MVP visual con datos demo
 
@@ -119,7 +125,7 @@ sin cumplirlo.
 4. Ingesta de métricas desde el connector (sección 7).
 5. Lector de estado de Hermes (API o archivos de estado, según respuesta de Steve).
 6. Alertas: disco > 90 %, RAM > 90 %, agente en error > 15 min, servidor sin heartbeat.
-7. Deploy en Workers + D1 + R2.
+7. Deploy en Workers + D1 (R2 se descartó: §10).
 
 **DT**
 - El mundo demo y el real usan el mismo componente.
@@ -128,7 +134,7 @@ sin cumplirlo.
 
 ### Fase 3 — Connector y terminal
 
-1. Binario Go con: registro, heartbeat, métricas, logs y PTY.
+1. Binario Go con: registro, heartbeat, métricas y PTY (los logs bajo demanda no se implementaron, §7).
 2. Protocolo de la sección 7, con token de un solo uso.
 3. Cifrado AES-GCM de credenciales; clave en Worker Secrets.
 4. Terminal xterm.js con sesión efímera, timeout y auditoría.
@@ -146,7 +152,7 @@ sin cumplirlo.
 1. Editor de skin por edificio.
 2. Editor de agente (sprite, paleta, rol, departamento).
 3. Mover agentes entre pisos respetando capacidad.
-4. Tres packs de sprites + `sprites/registry.json`.
+4. Tres packs de sprites + `public/sprites/registry.json` (packs como datos, §6).
 5. Presets de ciudad para demo.
 
 **DT**
@@ -169,6 +175,13 @@ sin cumplirlo.
 ---
 
 ## 4. Esquema de datos (D1)
+
+Esquema efectivo tras las migraciones `0001`–`0012` de `worker/migrations/`, que son la fuente de
+verdad (`0001_init.sql` copió la primera versión de esta sección). `0002` solo carga el mundo demo,
+`0004` añade `audit_log.aad_version` y `0008` elimina `building_metrics`: las métricas viven en
+memoria del Durable Object (§12, 2026-11-27).
+
+Núcleo del mundo (0001, con las columnas que añaden 0003 y 0005 al final de cada tabla):
 
 ```sql
 CREATE TABLE worlds (
@@ -194,7 +207,9 @@ CREATE TABLE buildings (
   time_of_day   TEXT NOT NULL DEFAULT 'night' CHECK (time_of_day IN ('day','night')),
   position_x    REAL NOT NULL DEFAULT 0,
   position_z    REAL NOT NULL DEFAULT 0,
-  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+  style         TEXT CHECK (style IS NULL OR style IN
+                ('glass','brick','artdeco','datacenter','neon','eco','classic'))           -- 0005
 );
 
 CREATE TABLE floors (
@@ -205,7 +220,8 @@ CREATE TABLE floors (
                CHECK (kind IN ('infra','management','marketing','workspace','bar','disco','recreation')),
   position     INTEGER NOT NULL,
   capacity     INTEGER NOT NULL DEFAULT 3,
-  decoration   TEXT
+  decoration   TEXT,
+  source       TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('demo','manual','hermes'))  -- 0003
 );
 
 CREATE TABLE agents (
@@ -220,16 +236,24 @@ CREATE TABLE agents (
   sprite_pack    TEXT NOT NULL DEFAULT 'core',
   sprite_palette TEXT NOT NULL DEFAULT 'cobalt',
   tokens_today   INTEGER NOT NULL DEFAULT 0,
-  last_seen_at   TEXT
+  last_seen_at   TEXT,
+  source         TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('demo','manual','hermes')) -- 0003
 );
 
 CREATE TABLE connectors (
-  id             TEXT PRIMARY KEY,
-  building_id    TEXT NOT NULL REFERENCES buildings(id) ON DELETE CASCADE,
-  token_hash     TEXT NOT NULL,
-  version        TEXT,
-  last_heartbeat TEXT,
-  revoked_at     TEXT
+  id               TEXT PRIMARY KEY,
+  building_id      TEXT NOT NULL REFERENCES buildings(id) ON DELETE CASCADE,
+  token_hash       TEXT NOT NULL,          -- hash del token de instalación con el que se registró
+  version          TEXT,
+  last_heartbeat   TEXT,
+  revoked_at       TEXT,
+  status           TEXT NOT NULL DEFAULT 'pending'
+                   CHECK (status IN ('pending','online','offline','revoked')),             -- 0003
+  hostname         TEXT,                                                                   -- 0003
+  fingerprint      TEXT,                   -- JSON del hello {hostname, os, arch, version, allowPty…}
+  secret_hash      TEXT,                   -- SHA-256 del secreto Bearer (único)
+  terminal_enabled INTEGER NOT NULL DEFAULT 0 CHECK (terminal_enabled IN (0, 1)),          -- 0003
+  created_at       TEXT                                                                    -- 0003
 );
 
 CREATE TABLE agent_events (
@@ -255,43 +279,117 @@ CREATE INDEX idx_floors_building  ON floors(building_id, position);
 CREATE INDEX idx_agents_floor     ON agents(floor_id);
 CREATE INDEX idx_events_agent     ON agent_events(agent_id, created_at DESC);
 CREATE INDEX idx_alerts_open      ON alerts(created_at DESC) WHERE resolved_at IS NULL;
+CREATE UNIQUE INDEX idx_connectors_secret ON connectors(secret_hash) WHERE secret_hash IS NOT NULL;
+CREATE INDEX idx_connectors_building      ON connectors(building_id, created_at DESC);
 ```
+
+Resto de tablas (columnas en el orden de la migración; todas las que apuntan a `buildings` llevan
+`ON DELETE CASCADE`, salvo `audit_log`):
+
+| Tabla | Migración | Columnas y restricciones |
+|-------|-----------|--------------------------|
+| `connector_tokens` | 0003 | `token_hash` PK, `building_id`, `expires_at`, `used_at`, `created_at`, `created_by`. Token de instalación de un uso (10 min), consumido con `UPDATE … RETURNING` |
+| `audit_log` | 0003; reconstruida en 0005, 0007 y 0011 | `id`, `building_id` (sin FK: sobrevive al borrado; `_auth` para sesiones y claves), `session_id`, `actor`, `kind`, `mode` (`readonly`\|`pty`\|NULL), `detail_ciphertext`, `detail_iv` (AES-GCM), `created_at`, `aad_version` (0004, DEFAULT 1). `kind` es un CHECK cerrado: `terminal.open`, `terminal.close`, `command`, `connector.register`, `connector.revoke`, `terminal.toggle`, `auth.login`, `auth.fail`, `auth.logout`, `auth.lockout`, `building.delete`, `action.request`, `action.result`, `settings.update`, `key.create`, `key.revoke`, `key.pty.grant`, `key.pty.revoke`, `key.reject`. Índice `idx_audit_building` |
+| `login_attempts` | 0005 | `ip_hash` PK (HMAC de la IP, nunca la IP), `window_start` (ms), `failures` ≥ 0 |
+| `revoked_sessions` | 0006 | `sid` PK, `exp` (s Unix). Cookies cerradas hasta su caducidad |
+| `server_state` | 0007 | PK (`building_id`, `kind`); `kind` ∈ `updates`, `security`, `processes`; `data` (JSON validado), `measured_at`. Hoy solo se escriben `updates` y `security`: los procesos viven en memoria del objeto |
+| `server_actions` | 0007; reconstruida en 0009, 0010 y 0012 | `id` PK, `building_id`, `action`, `args` (JSON o NULL), `status` ∈ `pending`, `running`, `ok`, `failed`, `timeout`, `rejected`; `requested_at`, `finished_at`, `summary` (≤ 300). `action` es un CHECK cerrado: `updates.check`, `updates.apply`, `av.scan`, `reboot`, `proc.list`, `proc.signal`, `connector.update` (0009), `clamav.install` (0010), `cache.clean` (0012). Índices `idx_server_actions_building` y `idx_server_actions_live` (parcial, `pending`/`running`: una acción viva por servidor) |
+| `server_settings` | 0007 | `building_id` PK, `auto_update` 0\|1 (DEFAULT 0), `auto_update_hour` 0–23 (DEFAULT 4). Sin fila = valores por defecto |
+| `server_capabilities` | 0007 | `building_id` PK, `allow_actions` 0\|1, `package_manager` (`apt`\|`dnf`\|`pacman`\|NULL), `clamav` 0\|1, `updated_at` |
+| `notifications` | 0007 | `id` PK, `building_id`, `kind` (CHECK con `NOTIFICATION_KINDS`, ver «Administración de servidores» en §5), `severity` ∈ `info`, `warn`, `critical`; `title`, `body`, `created_at`, `read_at`. Índices por lectura, fecha y servidor |
+| `agent_keys` | 0011 | `id` PK, `world_id` (FK a `worlds`), `name`, `kind` ∈ `api`, `mcp`; `secret_hash` (SHA-256, único), `prefix`, `scopes` (JSON), `building_ids` (JSON o NULL = todos), `created_by`, `created_at`, `expires_at`, `revoked_at`, `last_used_at` |
+| `agent_key_pty_grants` | 0011 | PK (`key_id`, `building_id`), `granted_by`, `granted_at`. Concesión humana de la PTY por (clave, servidor) |
+
+**Los CHECK cerrados obligan a migrar.** SQLite no altera un CHECK: añadir una acción a
+`server_actions`, un tipo a `audit_log` o una notificación nueva exige una migración que reconstruya
+la tabla copiando las filas (como 0009, 0010 y 0012) y aplicarla en D1 ANTES del deploy; si no, el
+Worker responde 500 al guardar (§12, 2026-12-06 y 2026-12-14).
+
+Fuera de D1, el SQLite propio del Durable Object guarda `pending` (ingesta por volcar),
+`world_cache` (copia local del mundo) y `key_pty_sessions` (metadatos de las PTY de clave).
 
 ---
 
 ## 5. API y protocolo en vivo
 
+### Autenticación
+
+`authorize()` (`worker/src/auth.ts`) clasifica cada petición por método y ruta exactos y falla cerrado:
+
+- **Pública** (lista blanca exacta): `GET` `/api/health`, `/api/auth/me`, `/api/public/world` y
+  `/ws/public`; `POST` `/api/auth/login` y `/api/auth/logout`.
+- **Máquina** (credencial propia en el manejador): `POST /api/connectors/register` (token de un uso)
+  y `GET /ws/connector` (`Authorization: Bearer <secreto del connector>`).
+- **`/mcp`:** solo `Authorization: Bearer` de una clave `mcp` vigente; nunca cookie, Access ni bypass.
+- **Administrador:** todo lo demás. `Authorization: Bearer ack_…` se evalúa SOLO como clave `api`
+  (alcances de `worker/src/key-scopes.ts`; con `Origin` → 403; 120 peticiones/min por clave). Sin
+  clave, por orden: cookie `ac_session` (payload firmado con HMAC-SHA256 y `SESSION_SECRET`, 12 h,
+  `HttpOnly; SameSite=Strict`, revocable en `revoked_sessions`), JWT de Cloudflare Access si
+  `ACCESS_TEAM_DOMAIN` y `ACCESS_AUD` están definidos (opcional), o `DEV_AUTH_BYPASS="true"` solo sin
+  ningún `ADMIN_*`. Las mutaciones con cookie exigen además `X-AC-Client: web` y `Origin` propio.
+
+No existe OAuth. Sin `ADMIN_*` y `SESSION_SECRET` válidos el login responde 503 y la vista pública
+sigue funcionando.
+
 ### REST
 
-| Método | Ruta | Uso |
-|--------|------|-----|
-| GET | `/api/world` | Mundo completo (edificios, pisos, agentes, métricas) |
-| POST | `/api/buildings` | Crear servidor |
-| PATCH | `/api/buildings/:id` | Editar skin, nombre, host |
-| DELETE | `/api/buildings/:id` | Eliminar servidor |
-| POST | `/api/floors` · PATCH · DELETE | Gestión de departamentos |
-| POST | `/api/agents` · PATCH · DELETE | Gestión de agentes |
-| POST | `/api/agents/:id/move` | Mover a otro piso |
-| POST | `/api/connectors/register` | Alta de connector (token de un solo uso) |
-| POST | `/api/connectors/:id/revoke` | Revocar |
-| GET | `/api/export` | Respaldo JSON |
+Acceso: **Pub** = pública, **Máq** = máquina, **Adm** = sesión de administrador (o Access/bypass),
+**Clave** = clave `api` con el alcance indicado. «Solo humano» = sesión de administrador; una clave
+recibe 403. Contratos de cuerpo y respuesta en `src/lib/protocol.ts`, `src/lib/admin-protocol.ts` y
+`src/lib/keys-protocol.ts`.
 
-Todas las rutas exigen sesión válida (`Cf-Access-Jwt-Assertion` o cookie de OAuth).
+| Método y ruta | Acceso | Uso |
+|---------------|--------|-----|
+| `GET /api/health` | Pub | `{ok:true}`, sin datos |
+| `POST /api/auth/login` · `POST /api/auth/logout` · `GET /api/auth/me` | Pub | Sesión de administrador (5 fallos por IP cada 15 min) |
+| `GET /api/public/world` | Pub | Proyección pública por lista blanca (`PublicWorld`) |
+| `GET /api/world` | Adm · Clave `read` | Mundo completo con alertas abiertas (`WorldSnapshot`) |
+| `GET /api/export` | Adm | Respaldo JSON |
+| `POST /api/buildings` · `PATCH`/`DELETE /api/buildings/:id` | Adm | Servidores (nombre, host, skin) |
+| `POST /api/floors` · `PATCH`/`DELETE /api/floors/:id` | Adm | Departamentos |
+| `POST /api/agents` · `PATCH`/`DELETE /api/agents/:id` · `POST /api/agents/:id/move` | Adm | Agentes y cambio de piso |
+| `POST /api/ingest/metrics` · `POST /api/ingest/agent-state` | Adm | Ingesta manual: difusión inmediata y volcado por lotes (202) |
+| `POST /api/connectors/token` | Adm | Token de instalación de un uso (10 min) y comando de instalación |
+| `POST /api/connectors/register` | Máq | `{token, fingerprint:{hostname, os, arch, version}}` → `{connectorId, secret, buildingId}` (401 token desconocido, 410 usado o caducado) |
+| `POST /api/connectors/:id/revoke` | Adm | Revocación inmediata del connector |
+| `PATCH /api/buildings/:id/terminal` | Adm | `{enabled}`: terminal completa del servidor (auditado; 503 sin `AES_KEY`) |
+| `GET /api/buildings/:id/admin` | Adm · Clave `read` | `ServerAdminBundle`: capacidades, ajustes, estado medido y últimas 20 acciones |
+| `POST /api/buildings/:id/actions` | Adm · Clave `read` (`proc.list`) o `actions` (resto) | Acción de la lista cerrada → 202 (ver «Administración de servidores») |
+| `GET /api/buildings/:id/actions/:actionId` | Adm · Clave `read` | Estado de una acción |
+| `POST /api/buildings/:id/storage` | Adm · Clave `read` (`audit`, `list`), `actions` (`read`, `text`) o `files:write` (`write`, `remove`) | Canal síncrono de almacenamiento (cuerpo ≤ 6 MB) |
+| `PUT /api/buildings/:id/settings` | Adm | `{autoUpdate, autoUpdateHour}` |
+| `GET /api/notifications?unread=1&limit=50` | Adm · Clave `read` | Campana: `{notifications, unreadCount}` |
+| `POST /api/notifications/read` | Adm | `{ids}` o `{all:true}` |
+| `GET /api/audit?buildingId=…&limit=…` | Adm · Clave `audit` | Auditoría descifrada, más reciente primero |
+| `GET`/`POST /api/keys` · `POST /api/keys/:id/revoke` · `PUT /api/keys/:id/pty/:buildingId` | Solo humano | Claves de agente y concesión de la PTY por servidor |
+| `POST /api/buildings/:id/terminal/exec` | Solo Clave `terminal:readonly` | Un comando de `READONLY_COMMANDS` → `{command, output, truncated, exitCode}` |
+| `POST /api/buildings/:id/terminal/sessions` · `POST …/sessions/:sessionId/input` · `GET …/sessions/:sessionId/output?cursor&waitMs` · `POST …/sessions/:sessionId/close` | Solo Clave `terminal:pty` | PTY de clave (§12, 2026-12-10) |
+| `POST /mcp` | Clave `mcp` | JSON-RPC MCP sin estado; otro método → 405 (`docs/MCP.md`) |
 
-### WebSocket (`/ws/world`)
+Con lista de servidores en la clave, toda ruta con `:id` de otro servidor responde 403.
 
-Mensajes del servidor:
+### WebSocket
+
+| Ruta | Acceso | Mensajes |
+|------|--------|----------|
+| `/ws/world` | Adm (nunca clave) | Servidor → cliente: tabla siguiente. Cliente → servidor: solo `{type:"ping"}`; el resto de acciones va por REST. Socket atado al `sid`: se cierra al caducar (4002) o al cerrar sesión (4004) |
+| `/ws/public` | Pub | Solo `public.snapshot` (mundo público entero, ≤ 1/s y solo si cambió) y `pong`. Topes: 200 sockets y 10 por IP |
+| `/ws/terminal?buildingId=…` | Adm (nunca clave) | Cliente: `term.open {mode, cols, rows, confirm?}`, `term.exec {command}` (solo lectura), `term.input {b64}` (PTY), `term.resize`, `term.close`. Servidor: `term.ready {sessionId, mode, allowlist, idleTimeoutSec}`, `term.output {b64}`, `term.exit {code, reason}`, `term.error {message}` |
+| `/ws/connector` | Máq | §7 |
+
+Mensajes de `/ws/world` (`ServerMessage` en `src/lib/protocol.ts`):
 
 ```jsonc
-{ "type": "snapshot", "world": { /* ... */ } }
+{ "type": "snapshot", "world": { /* WorldSnapshot */ } }
 { "type": "agent.state", "agentId": "...", "state": "working", "task": "...", "at": "..." }
-{ "type": "metrics", "buildingId": "...", "metrics": { "cpu": 38, "ram": 61, "disk": 88 }, "at": "..." }
-{ "type": "alert.created", "alert": { "id": "...", "severity": "critical", "message": "..." } }
+{ "type": "metrics", "buildingId": "...", "metrics": { "cpu": 38, "ram": 61, "disk": 88, "load": 0.4, "uptimeDays": 12.5, "measuredAt": "..." }, "at": "..." }
+{ "type": "building.state", "buildingId": "...", "state": "warning", "at": "..." }
+{ "type": "alert.created", "alert": { "id": "...", "rule": "disk_high", "severity": "critical", "message": "..." } }
 { "type": "alert.resolved", "alertId": "..." }
+{ "type": "world.changed", "at": "..." }          // cambio estructural por REST: pedir snapshot
+{ "type": "connector.status", "buildingId": "...", "connector": { /* ConnectorInfo */ }, "at": "..." }
+{ "type": "pong", "at": "..." }
 ```
-
-Mensajes del cliente: solo `{ "type": "ping" }`. El resto de acciones van por REST para
-mantener el flujo de permisos en un único sitio.
 
 ### Durable Object `WorldRoom`
 
@@ -300,9 +398,61 @@ mantener el flujo de permisos en un único sitio.
 - `alarm()` cada 30 s para evaluar reglas y detectar heartbeats vencidos.
 - No escribe cada evento en D1: agrupa (batch) cada 10 s o al cerrar sesión.
 
+### Administración de servidores
+
+Fase 5 (migración 0007) y ampliaciones posteriores. Contrato en `src/lib/admin-protocol.ts`; rutas en
+`worker/src/index.ts`, estado, resultados y notificaciones en `worker/src/world-do.ts`, ejecución en
+`connector/actions.go`. Nada de esto llega a la vista pública.
+
+- **Acciones (lista cerrada, sin shell libre).** `SERVER_ACTIONS`: `updates.check`, `updates.apply`,
+  `av.scan` (`paths` opcional dentro de `/home`, `/tmp`, `/var/tmp` y `/srv`), `reboot`, `proc.list`,
+  `proc.signal` (`pid` > 1 y `TERM`\|`KILL`\|`HUP`), `connector.update`, `clamav.install` y
+  `cache.clean`. Las de `CONFIRMED_ACTIONS` (todas salvo `updates.check`, `av.scan` y `proc.list`)
+  exigen `confirm` igual al nombre del servidor.
+- **Flujo de `POST /api/buildings/:id/actions`:** forma (400) → servidor (404) → argumentos y
+  `confirm` (422) → `AES_KEY` (503) → connector en línea y con `--allow-actions` (409) → una sola
+  acción viva por servidor (429) → auditoría `action.request` (si falla, la acción queda `rejected` y
+  no se despacha) → mensaje `action` al connector → 202 con el `ActionRecord`. El connector contesta
+  `action.result`; el objeto cierra la fila, la audita (`action.result`, actor `connector:<id>`) y
+  genera notificaciones. Sin respuesta dentro de `ACTION_TIMEOUT_MS` (15 s en `proc.*`, hasta 30 min
+  en `updates.apply` y `av.scan`) la acción pasa a `timeout`. `proc.list` es efímera: va por el
+  objeto sin fila en D1 ni auditoría.
+- **Privilegios en el host.** Sin `--allow-actions` el connector no ejecuta ninguna acción. Lo que
+  necesita root pasa por `sudo -n agents-city-helper <subcomando>` con subcomandos cerrados
+  (`updates-apply`, `reboot`, `kill`, `install-clamav`, `clean-cache`, `self-update`) y la regla de
+  sudoers que escribe `public/install.sh`. `updates.check`, `av.scan` (`clamscan`) y `proc.list`
+  corren sin root; `proc.signal` señala directamente los procesos propios y usa el helper para el
+  resto. Un subcomando nuevo exige reinstalar el connector en cada host (§12, 2026-12-14).
+- **Estado medido.** El connector envía `state` (`updates`, `security`, `processes`) con
+  `measuredAt`; `updates` y `security` se guardan en `server_state` (solo el último; uno desordenado
+  se ignora) y `processes` solo en memoria del objeto. Con `--allow-actions` lanza `updates.check` a
+  los 30 s de arrancar y después cada 6 h.
+- **Capacidades.** `hello` y `capabilities` declaran `allowActions`, `packageManager` (`apt`\|`dnf`\|
+  `pacman`) y `clamav`; se guardan en `server_capabilities`. Tras `clamav.install` el connector se
+  reanuncia sin reconectar.
+- **Ajustes.** `PUT /api/buildings/:id/settings` `{autoUpdate, autoUpdateHour}` (sin fila:
+  desactivado, 04:00) se audita como `settings.update` antes de guardar y se envía al connector como
+  `settings`, también tras cada `hello` y `capabilities`. El planificador del connector lanza
+  `updates.apply` como mucho una vez al día a esa hora local del servidor.
+- **Notificaciones (campana).** Solo las genera el Worker, en `notifications`: `updates.available`,
+  `updates.applied`, `security.infected`, `security.scan_failed`, `server.offline`, `server.online`,
+  `server.reboot_required` y `action.failed`, con severidad `info`, `warn` o `critical` y como mucho
+  500 por servidor. Se leen con `GET /api/notifications` y se marcan con `POST /api/notifications/read`;
+  no viajan por WebSocket.
+- **Almacenamiento.** `POST /api/buildings/:id/storage` reutiliza el cable de acciones
+  (`storage.audit|list|read|text|write|remove` como `action`, respuesta en `action.result.data`), pero
+  es síncrono y no crea filas en `server_actions`; auditoría y límites en §12 (fases 7 y 8).
+- **Nueva acción = migración.** `server_actions.action` es un CHECK cerrado (§4): una acción nueva
+  exige reconstruir la tabla en una migración aplicada ANTES del deploy, además de añadirla a
+  `SERVER_ACTIONS`, `ACTION_TIMEOUT_MS` y `actionNames` del connector.
+
 ---
 
 ## 6. Sprite packs
+
+> **Formato futuro, no implementado.** Hoy los packs son datos en `public/sprites/registry.json`,
+> validados por `parseRegistry` (`src/game/sprite-packs.ts`), sin atlas PNG (§12, 2026-11-29). Lo
+> que sigue describe el formato con atlas que haría falta para variar la silueta o la animación.
 
 ```
 sprites/core/
@@ -344,19 +494,53 @@ la escena.
 
 ## 7. Protocolo del connector
 
-1. **Alta:** el usuario genera un token de un solo uso en la UI (válido 10 min).
-2. **Registro:** el connector llama `POST /api/connectors/register` con token + fingerprint;
-   el Worker devuelve un `connector_id` y un secreto de sesión. Solo se guarda el hash.
-3. **Conexión:** `WSS /ws/connector` con el secreto. La conexión la inicia el servidor, así
-   que no hace falta abrir puertos.
-4. **Heartbeat:** cada 30 s `{type:"heartbeat", metrics:{cpu,ram,disk,load,uptime}}`.
-5. **Logs:** `{type:"log", stream:"stdout", line:"..."}` bajo demanda.
-6. **PTY:** `{type:"pty.open", cols, rows}` → `{type:"pty.data", b64}` en ambos sentidos.
-7. **Revocación:** el Worker corta el socket y marca `revoked_at`; el connector reintenta y
-   recibe 401.
+Contrato: `ConnectorInbound`/`ConnectorOutbound` en `worker/src/connector-protocol.ts` y los mensajes
+de administración de `src/lib/admin-protocol.ts`; el connector Go replica esas formas. JSON por
+WebSocket; un mensaje que no pasa el parser se descarta sin aviso.
 
-**Permisos del connector:** usuario no-root, solo lectura de métricas por defecto. El modo
-terminal se habilita por servidor y por sesión.
+1. **Alta:** el administrador pide un token de un solo uso (`POST /api/connectors/token`, válido
+   10 min); en D1 solo queda su hash.
+2. **Registro:** el connector llama `POST /api/connectors/register` con
+   `{token, fingerprint:{hostname, os, arch, version}}`; el Worker consume el token de forma atómica
+   y devuelve `{connectorId, secret, buildingId}`. Solo se guarda el hash del secreto. Registrar uno
+   nuevo revoca el anterior del mismo edificio.
+3. **Conexión:** `WSS /ws/connector` con `Authorization: Bearer <secret>`. La conexión la inicia el
+   servidor, así que no hace falta abrir puertos. El connector envía primero `hello`.
+4. **Revocación:** el Worker marca `revoked_at`, cierra el socket (4001) y el connector, al
+   reintentar, recibe 401 y se detiene.
+
+Connector → Worker:
+
+| Mensaje | Campos | Uso |
+|---------|--------|-----|
+| `hello` | `version`, `hostname`, `os`, `arch`, `allowPty`, `allowActions`, `packageManager`, `clamav` | Al conectar; el Worker responde con `settings` |
+| `capabilities` | `data: {allowActions, packageManager, clamav}` | Reanuncio sin reconectar (p. ej. tras `clamav.install`) |
+| `heartbeat` | `metrics: {cpu, ram, disk, load, uptimeSec, measuredAt} \| null`, `hermes: HermesSnapshot \| null` | Cada 30 s; sin latido 90 s → `offline`. Métricas sin `uptimeSec` o `measuredAt` se descartan (`metrics: null`) |
+| `agents` | `hermes: {available, gatewayRunning, codeVersion, agents[]}` | Cambios de agentes de Hermes entre latidos (≤ 40 agentes) |
+| `exec.output` · `exec.exit` | `sessionId`, `b64` · `sessionId`, `code`, `reason` | Comando de solo lectura |
+| `pty.opened` · `pty.data` · `pty.exit` | `sessionId` (+ `b64` · `code`, `reason`) | PTY |
+| `error` | `sessionId \| null`, `message` | Fallo de una sesión |
+| `state` | `kind` (`updates`\|`security`\|`processes`), `data` con `measuredAt` | Estado medido (§5, «Administración de servidores») |
+| `action.result` | `actionId`, `status` (`ok`\|`failed`\|`rejected`), `summary`, `data?` | Resultado de una acción o del canal de almacenamiento |
+
+Worker → connector:
+
+| Mensaje | Campos | Uso |
+|---------|--------|-----|
+| `exec` | `sessionId`, `command` (uno de `READONLY_COMMANDS`) | Terminal de solo lectura |
+| `pty.open` · `pty.data` · `pty.resize` | `sessionId` + `cols`, `rows` · `b64` · `cols`, `rows` | PTY (el host decide con `--allow-pty`) |
+| `session.close` | `sessionId` | Cierra una sesión de exec o PTY |
+| `action` | `actionId`, `action`, `args` | Acción de la lista cerrada o del canal de almacenamiento |
+| `settings` | `autoUpdate`, `autoUpdateHour` | Ajustes de actualización automática |
+
+Límites del Worker: 1 MiB por mensaje (8 MiB para `action.result`) y tope de mensajes por ventana;
+una inundación cierra el socket (4008). No hay mensajes de logs: la Fase 3 los preveía, pero no se
+implementaron.
+
+**Permisos del connector:** sin root (`--allow-root` está desaconsejado); por defecto corre como el
+usuario que ejecutó `sudo` al instalar (§12, 2026-12-07). Solo métricas y estado de Hermes salvo que
+se active: `--allow-pty` (terminal completa, además habilitada por servidor), `--allow-actions`
+(acciones) y `--allow-files`/`--allow-files-all`/`--allow-files-write` (almacenamiento).
 
 ---
 
@@ -388,7 +572,7 @@ Checklist antes de cada deploy:
 | Nivel | Herramienta | Qué cubre |
 |-------|-------------|-----------|
 | Unitario | Vitest | Reglas de alerta, cálculo de estados, formato de métricas |
-| Componentes | Testing Library | Inspector: navegación entre niveles |
+| Componentes | — | No hay pruebas de componentes (Testing Library no está instalada): la navegación del inspector se cubre en E2E (`tests/e2e/city.spec.ts`) |
 | E2E visual | Playwright + Chromium | WebGL activo, picking en canvas, capturas por vista |
 | Contract | Vitest | API REST y mensajes del WebSocket |
 | Manual | Checklist | Instalación del connector en un VPS real |
@@ -412,26 +596,38 @@ rótulos se cortan, la prueba falla aunque no haya errores de consola.
 pnpm install
 pnpm dev                      # ciudad demo en http://localhost:4321
 
-# con backend
-wrangler d1 migrations apply agents-city --local
-wrangler dev
+# con backend (los comandos de wrangler usan worker/wrangler.toml; en la raíz no hay config)
+pnpm worker:migrate           # D1 local; siempre antes de worker:dev
+pnpm worker:dev               # Worker en :8787; exige worker/.dev.vars
 docker compose up             # demo completo sin Cloudflare
 ```
 
 ### Producción
 
-1. `wrangler d1 create agents-city` y aplicar migraciones.
-2. `wrangler r2 bucket create agents-city-assets`.
-3. Worker con `wrangler deploy` (o Workers Builds conectado al repo).
-4. Dominio `agents.stevemoya.me` en Cloudflare, proxy activo.
-5. Cloudflare Access: política solo para el correo de Steve.
-6. Secrets: `AES_KEY`, `GITHUB_OAUTH_SECRET` (si aplica), `TELEGRAM_BOT_TOKEN` (opcional).
+El paso a paso completo está en [DEPLOY.md](DEPLOY.md). Resumen:
+
+1. `wrangler d1 create agents-city` y guardar el id en `D1_DATABASE_ID` (entorno o `.env.deploy`).
+2. Secrets: `AES_KEY`, `SESSION_SECRET`, `ADMIN_USERNAME` y `ADMIN_PASSWORD_HASH` (o
+   `ADMIN_PASSWORD`). Sin `ADMIN_*` y un `SESSION_SECRET` válido, el login responde 503 y solo
+   funciona la vista pública. Sin `AES_KEY`, la auditoría y lo que depende de ella responden 503.
+3. `pnpm cf:migrate` (migraciones D1 en remoto) y `pnpm cf:deploy` (build con
+   `PUBLIC_WORLD_SOURCE=api` + `wrangler deploy`).
+4. Opcional: dominio propio en `routes` de `worker/wrangler.toml` y Cloudflare Access delante (§12,
+   2026-11-27).
+
+No se usan R2, GitHub OAuth ni Telegram: los assets salen de `dist/` con Workers Assets y la
+autenticación es la sesión propia de §12.
 
 ### CI (GitHub Actions)
 
-- `pnpm check` y `pnpm build` en cada PR.
-- Playwright con capturas adjuntas al job.
-- Bloqueo de merge si falla el build o hay secretos detectados.
+`.github/workflows/ci.yml`, en cada push y PR:
+
+- **Web y Worker:** `astro check`, `worker:check`, `test:unit`, `pnpm build` (con
+  `PUBLIC_WORLD_SOURCE=api`) y `check-public-safety.mjs --dist`.
+- **Connector (Go):** `go vet`, `go test -race -count=1` y `govulncheck`.
+- **Scripts de shell:** `sh -n` y `shellcheck`.
+- **Escaneo de secretos:** gitleaks.
+- **Punta a punta:** Playwright, después de «Web y Worker». Los resultados solo se adjuntan si falla.
 
 ---
 
@@ -564,3 +760,5 @@ docker compose up             # demo completo sin Cloudflare
 | 2026-12-10 | Fase 10 (entrega 3), carreras cerradas tras la verificación independiente: (1) `keyPtyOpen` vuelve a comprobar las cinco condiciones con la sesión ya reservada y justo antes de enviar `pty.open`, de modo que una revocación completada mientras se esperaba a D1 impide abrir y una posterior encuentra la sesión y la cierra; (2) una escritura cuya auditoría estaba en vuelo cuando la sesión se cerró ya no la vuelve a guardar ni reenvía nada (409); (3) el hueco de un `exec` de solo lectura se reserva antes del primer `await`, así que una ráfaga no supera los 4 simultáneos por servidor | Pruebas en `tests/unit/key-terminal-races.test.ts` (retienen una respuesta de D1 y dejan pasar el otro suceso) |
 | 2026-12-14 | Caché de paquetes: `cache.clean` es una acción más de la lista cerrada, sin argumentos. El connector ejecuta la orden fija del gestor presente (`paccache -r -k 2` en Arch, `apt-get clean` en Debian/Ubuntu, `dnf clean all` en Fedora) y solo toca la ruta de caché de ese gestor; sin gestor, sin binario o con el comando fallando, termina `failed` con el motivo. Lo liberado se MIDE con `du -sm` antes y después y va en el resumen; si no se puede medir se dice, no se estima. Exige `confirm` con el nombre del servidor y queda auditada | El disco del escritorio Arch estaba al 93% con 27 GiB en `/var/cache/pacman/pkg`; es lo único universal en la flota (Arch de escritorio + Ubuntu en VPS) y regenerable por definición, así que se libera desde el panel sin shell libre ni rutas que vengan del llamador |
 | 2026-12-14 | Se descartó la herramienta MCP `clean_all_caches` (un `tools/call` sobre todos los servidores): necesitaba `GET /api/world` (`read`) y `POST /api/buildings/:id/actions` (`actions`), y la matriz exige que todas las rutas de una herramienta las abra SU alcance, con uno solo por herramienta. La forma correcta sería una ruta REST propia (`POST /api/caches/clean`) con alcance `actions` que reparta dentro del Worker | No se debilita «una sola fuente de autorización» por comodidad; mientras tanto, «todos los servidores» es un bucle del agente sobre `get_world` + `run_action` |
+| 2026-12-14 | `cache.clean` pasa al helper root: el connector ya no ejecuta la orden, llama a `sudo -n agents-city-helper clean-cache`, que corre la orden fija del gestor y mide con `du -sm` como root (`connector/cache.go`, `scripts/agents-city-helper.sh`). Para desplegarlo hacen falta tres cosas: la migración `0012_cache_clean.sql` en D1 antes del deploy (el CHECK de `server_actions` rechaza la acción sin ella), la regla `clean-cache` en el sudoers que escribe `public/install.sh`, y que cada servidor ya instalado reinstale una vez sin `--token` y con `--allow-actions`, porque `self-update` reemplaza el binario y el helper pero no reescribe `/etc/sudoers.d/agents-city` | Sin root, la orden fallaba en la flota (la caché de pacman y apt es de root). Cualquier subcomando privilegiado nuevo del helper tiene este mismo coste de reinstalación; está documentado en docs/DEPLOY.md |
+| 2026-12-14 | Terminal de solo lectura con clave: el Worker ya no descarta el `reason` de `exec.exit`. Sin código de salida, «salida truncada…» (64 KB en el host) se devuelve como 200 con `truncated: true`, «tiempo agotado…» (10 s en el host) como 504 y cualquier otro motivo como 502; el cierre auditado lleva el motivo del connector. Los prefijos son contrato entre `connector/exec.go` y `worker/src/world-do.ts` y los fijan pruebas en los dos lados | Antes, un comando cortado por el host llegaba como 200 «completo» con `exitCode: null` y `truncated: false`: un agente tomaba por entera una salida parcial. SECURITY.md anunciaba 30 s y 256 KiB, que son los topes del Worker, no los del host |

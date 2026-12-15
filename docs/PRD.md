@@ -2,12 +2,12 @@
 
 | Campo | Valor |
 |-------|-------|
-| Producto | agents.city (repo `hermes-city`) |
+| Producto | Hermes City (`SITE_NAME` en `src/lib/site.ts`); `agents.city` es el nombre alterno; repo `hermes-city` |
 | Dominio | `agents.stevemoya.me` |
 | Autor | Steve Moya Cepeda |
-| Versión | 1.0 — borrador para aprobación |
-| Fecha | 2026-11-24 |
-| Estado | **Esperando aprobación para desarrollo** |
+| Versión | 1.1 — alineado con el producto entregado (fases 1–10) |
+| Fecha | 2026-11-24 (v1.0); revisado el 2026-12-14 |
+| Estado | **Aprobado, en desarrollo y desplegado.** Las decisiones posteriores a la v1.0 están en [`IMPLEMENTATION.md` §12](IMPLEMENTATION.md#12-registro-de-decisiones) |
 | Licencia prevista | MIT (código abierto en el lanzamiento) |
 
 ---
@@ -53,7 +53,7 @@ juegos. La intersección es el diferencial del producto.
 1. Visualizar N servidores como edificios y sus departamentos como pisos, en pixel art isométrico.
 2. Mostrar el estado en vivo de los agentes de Hermes por departamento.
 3. Permitir **personalizar** la vista: skin del edificio, sprite y rol de cada agente.
-4. Conectar servidores reales por **SSH** (a través de un connector) y mostrar métricas y terminal.
+4. Conectar servidores reales con un **connector** de conexión saliente (sin guardar claves SSH) y mostrar métricas y terminal.
 5. Ser **código abierto**, instalable en local con un comando y desplegable en Cloudflare Workers.
 6. Servir como caso de estudio real en el portafolio de Steve.
 
@@ -73,6 +73,7 @@ juegos. La intersección es el diferencial del producto.
 |---------|-----------|------------------------------|
 | **Steve** — dueño de la infraestructura | Ver de un vistazo el estado de sus VPS y agentes, y abrir una terminal sin saltar de herramienta | Ciudad + inspector + terminal web |
 | **Colaborador técnico** | Entender qué corre dónde sin que nadie se lo explique | Mapa visual con departamentos y agentes |
+| **Visitante de la web pública** | Ver que la infraestructura está viva sin acceder a datos sensibles | Vista pública: proyección por lista blanca (`Servidor N` y estado), sin nombres, hosts, métricas, tareas ni alertas |
 | **Visitante del repo (open source)** | Probar el proyecto sin infraestructura | Modo demo con datos simulados |
 | **Futuro contribuidor de arte** | Aportar sprites sin tocar el motor | Spec de packs y `sprites/` |
 
@@ -112,9 +113,11 @@ telemetría", nunca un número inventado. Cada métrica lleva su hora de actuali
 ### v0.2 (Fases 2–3)
 
 - Worker + D1 + Durable Objects: mundo persistente y estado en vivo por WebSocket.
-- Connector en el VPS: métricas, logs y terminal SSH.
-- Alertas configurables (disco, RAM, agente en error) con aviso opcional a Telegram.
-- Autenticación con Cloudflare Access.
+- Connector en el VPS: métricas y terminal (PTY) por una conexión saliente, sin SSH desde el Worker.
+- Alertas por reglas fijas: disco > 90 %, RAM > 90 %, agente en error > 15 min y servidor sin
+  latido > 2 min (constantes en `worker/src/rules.ts`). **Pendiente, no entregado:** umbrales
+  configurables desde la UI y aviso opcional a Telegram.
+- Autenticación (resuelta en la Fase 4 con sesión propia de administrador y vista pública; ver RF-51).
 
 ### v1.0 (Fases 4–5)
 
@@ -134,12 +137,12 @@ Prioridad MoSCoW (M = debe, S = debería, C = podría, W = no en esta versión).
 | ID | Requisito | Prioridad | Criterio de aceptación |
 |----|-----------|-----------|------------------------|
 | RF-01 | Renderizar la ciudad en isométrico pixel art 3D | M | Se ven N edificios sin solaparse; 60 fps en un portátil normal |
-| RF-02 | Cada edificio representa un servidor con nombre, host y estado | M | El rótulo flotante muestra nombre y host, sin truncar |
+| RF-02 | Cada edificio representa un servidor con nombre, host y estado | M | Para el administrador, el rótulo flotante muestra nombre y host sin truncar; en la vista pública solo `Servidor N` y «En línea» / «Sin conexión» |
 | RF-03 | Cada piso representa un departamento con color propio | M | 7 tipos definidos y visibles en la leyenda |
 | RF-04 | Cada agente se dibuja como sprite dentro de su piso | M | Los sprites se distinguen entre sí por color y posición |
 | RF-05 | Estado del servidor visible en el edificio (baliza, alerta) | M | Un servidor en error muestra señal roja y la alerta aparece en el HUD |
 | RF-06 | Zoom con rueda y paneo con arrastre | S | Se puede inspeccionar un piso sin perder la orientación |
-| RF-07 | Vista alternativa en tabla (datos crudos) | C | Conmutador ciudad ⇄ tabla |
+| RF-07 | Vista alternativa en tabla (datos crudos) | C | Conmutador ciudad ⇄ tabla. **Pendiente, no entregado** |
 | RF-08 | Modo día/noche por edificio | C | Cambia la iluminación del edificio, no la del mundo |
 
 ### Inspector y datos
@@ -151,7 +154,7 @@ Prioridad MoSCoW (M = debe, S = debería, C = podría, W = no en esta versión).
 | RF-12 | Al hacer click en un agente se abre su ficha | M | Nombre, rol, estado, modelo, tarea, tokens, última actividad |
 | RF-13 | Listar pisos y agentes desde el inspector | M | Navegación completa sin usar el canvas |
 | RF-14 | Mostrar la hora de cada métrica | M | Ningún valor sin "actualizado hace X" |
-| RF-15 | Historial de 24 h por edificio (mini gráfico) | S | Picos y caídas visibles |
+| RF-15 | Historial de 24 h por edificio (mini gráfico) — **aplazado** | W | No se implementa: desde la migración 0008 las métricas viven solo en memoria (última medición) para mantenerse en el plan gratuito de Cloudflare. Ver [`IMPLEMENTATION.md` §12](IMPLEMENTATION.md#12-registro-de-decisiones) (2026-11-27) y [`FREE-PLAN.md`](FREE-PLAN.md) |
 
 ### Agentes e integración con Hermes
 
@@ -161,13 +164,13 @@ Prioridad MoSCoW (M = debe, S = debería, C = podría, W = no en esta versión).
 | RF-21 | Actualización en vivo por WebSocket | M | El estado cambia en la UI sin recargar |
 | RF-22 | Asignar agente a un departamento | M | Cambiar de piso persiste y se refleja en la ciudad |
 | RF-23 | Crear/editar agentes desde la UI | S | Formulario con validación |
-| RF-24 | Contar tokens y tareas por agente y por día | C | Se muestra en la ficha y en el HUD |
+| RF-24 | Contar tokens y tareas por agente y por día | C | Se muestra en la ficha y en el HUD. **Parcial:** la ficha muestra «Tokens hoy»; no se cuentan tareas por día ni hay tokens en el HUD |
 
-### Servidores y SSH
+### Servidores y connector
 
 | ID | Requisito | Prioridad | Criterio de aceptación |
 |----|-----------|-----------|------------------------|
-| RF-30 | Registrar un servidor con host, usuario y clave | M | Validación real de conexión al guardar |
+| RF-30 | Registrar un servidor con un connector: token de un solo uso (10 min) y una línea de instalación | M | El edificio se enciende cuando el connector se registra; nunca se guardan claves SSH |
 | RF-31 | Métricas del servidor: CPU, RAM, disco, load, uptime | M | Valores del sistema, no estimados |
 | RF-32 | Terminal web con PTY | S | Se puede ejecutar `uptime` y ver la salida |
 | RF-33 | Modo solo lectura por defecto | M | Los comandos destructivos requieren habilitación explícita |
@@ -179,7 +182,7 @@ Prioridad MoSCoW (M = debe, S = debería, C = podría, W = no en esta versión).
 | ID | Requisito | Prioridad | Criterio de aceptación |
 |----|-----------|-----------|------------------------|
 | RF-40 | Cambiar el skin de un edificio (fachada, paleta, ambiente) | S | Se guarda y sobrevive a recargas |
-| RF-41 | Cambiar el sprite y el rol de un agente | M | Reflejado en la ciudad al instante |
+| RF-41 | Cambiar el sprite y el rol de un agente | M | Reflejado en la ciudad al instante. En los agentes descubiertos en Hermes (`source = hermes`) solo se cambian sprite y piso: el resto lo reescribe el connector y la API responde 409 (IMPLEMENTATION §12, 2026-11-29) |
 | RF-42 | Mover agentes entre pisos | S | La capacidad del piso se respeta |
 | RF-43 | Aportar sprite packs sin tocar el motor | S | Un pack nuevo aparece en la UI sin recompilar |
 
@@ -188,9 +191,51 @@ Prioridad MoSCoW (M = debe, S = debería, C = podría, W = no en esta versión).
 | ID | Requisito | Prioridad | Criterio de aceptación |
 |----|-----------|-----------|------------------------|
 | RF-50 | Modo demo sin backend | M | `pnpm dev` muestra la ciudad con datos simulados |
-| RF-51 | Autenticación | M | Sin sesión válida no se ve nada; Cloudflare Access o GitHub OAuth |
+| RF-51 | Dos roles: vista pública y administrador | M | Sin sesión de administrador solo se sirve la proyección pública por lista blanca; el administrador entra con usuario y contraseña (cookie firmada de 12 h); Cloudflare Access es opcional |
 | RF-52 | Despliegue en Cloudflare Workers | M | `agents.stevemoya.me` responde por HTTPS |
-| RF-53 | Exportar datos del mundo (JSON) | C | Descarga de respaldo |
+| RF-53 | Exportar datos del mundo (JSON) | C | Descarga de respaldo. **Parcial:** existe `GET /api/export` (administrador), sin botón en la interfaz |
+
+### Administración de servidores (fases 5–8)
+
+Solo para el administrador; nada de esto llega a la vista pública. Las acciones forman una lista
+cerrada (`SERVER_ACTIONS` en `src/lib/admin-protocol.ts`) y las ejecuta el connector.
+
+| ID | Requisito | Prioridad | Criterio de aceptación |
+|----|-----------|-----------|------------------------|
+| RF-60 | Vista de administración por servidor con pestañas Actualizaciones, Seguridad, Procesos, Almacenamiento y Energía | S | Si el connector no se registró con `--allow-actions`, la vista es de solo lectura y la API responde 409 |
+| RF-61 | Acciones auditadas y confirmadas | M | Una sola acción en curso por servidor (429); toda acción que modifica algo se audita antes de despacharse y, si la auditoría falla, no se despacha; `updates.apply`, `reboot`, `proc.signal`, `connector.update`, `clamav.install` y `cache.clean` exigen escribir el nombre exacto del servidor |
+| RF-62 | Actualizaciones del sistema | S | Paquetes pendientes medidos (y cuántos son de seguridad, si el gestor lo distingue), buscar y aplicar, y actualización automática opcional a una hora del servidor (apagada por defecto) |
+| RF-63 | Seguridad con ClamAV | S | Escaneo bajo demanda, instalación de ClamAV si falta (helper root) y último resultado con su hora; un archivo infectado genera notificación |
+| RF-64 | Procesos | S | Tabla con búsqueda y orden, refresco cada 10 s y envío de TERM/KILL confirmado |
+| RF-65 | Almacenamiento: auditoría de espacio, explorador, descarga, subida y editor rápido con copia `.bak` | S | Solo dentro de las raíces de `--allow-files` (o `--allow-files-all`); escribir y borrar exige además `--allow-files-write`; leer contenido y escribir se auditan antes de despachar |
+| RF-66 | Energía: reiniciar el servidor | S | Confirmación por nombre y estado «Reiniciando…» hasta que el connector vuelve |
+| RF-67 | Liberar la caché de paquetes (`cache.clean`) | C | Orden fija del gestor presente ejecutada por el helper root; el espacio liberado se mide, no se estima. Hoy solo por API o MCP (`run_action`), sin botón en el panel |
+
+### Notificaciones (fase 5)
+
+| ID | Requisito | Prioridad | Criterio de aceptación |
+|----|-----------|-----------|------------------------|
+| RF-70 | Campana de notificaciones en la barra de administración | S | Contador de no leídas, desplegable accesible, sondeo cada 20 s (en pausa con la pestaña oculta), marcar como leídas y abrir la vista del servidor |
+| RF-71 | Notificaciones generadas solo por el Worker | S | Tipos: actualizaciones disponibles o aplicadas, reinicio pendiente, archivo infectado, escaneo fallido, servidor fuera de línea o de vuelta, acción fallida. «Fuera de línea» solo tras 2 min sin latido; máximo 500 por servidor |
+
+### Claves de agente: API y MCP (fase 10)
+
+Detalle de uso en [`MCP.md`](MCP.md) y decisiones en [`IMPLEMENTATION.md` §12](IMPLEMENTATION.md#12-registro-de-decisiones) (2026-12-09 y 2026-12-10).
+
+| ID | Requisito | Prioridad | Criterio de aceptación |
+|----|-----------|-----------|------------------------|
+| RF-80 | Vista «Claves»: crear, listar y revocar claves de tipo `api` o `mcp` | S | El secreto se muestra una sola vez y en D1 solo queda su SHA-256; caducidad por defecto de 90 días (máx. 365); máximo 50 claves vivas |
+| RF-81 | Alcances por clave y restricción opcional por servidor | M | Alcances `read`, `actions`, `files:write`, `terminal:readonly`, `terminal:pty` y `audit`; solo se abren las rutas de la lista blanca de `worker/src/key-scopes.ts` (todo lo demás, 403); una clave nunca gestiona claves, servidores, pisos ni agentes, ni exporta, ni abre un WebSocket |
+| RF-82 | Servidor MCP en `POST /mcp` | S | Solo con clave `mcp` (una clave `api` recibe 403); cada herramienta reutiliza su ruta REST con la misma validación y auditoría (actor `key:<id>`); 120 peticiones por minuto y clave |
+| RF-83 | Terminal para claves | S | `terminal:readonly` ejecuta solo comandos de la lista cerrada; la PTY exige `terminal:pty` + concesión humana por servidor + terminal habilitada en el servidor + connector con `--allow-pty`; lo tecleado se audita; revocar la clave o retirar la concesión cierra las sesiones |
+
+### Ciclo de vida del connector (fases 6–8)
+
+| ID | Requisito | Prioridad | Criterio de aceptación |
+|----|-----------|-----------|------------------------|
+| RF-90 | Instalador `install.sh` | M | Verifica la firma de `SHA256SUMS` y los checksums antes de instalar; registra con el token de un solo uso sin imprimirlo ni guardarlo en la unidad; deja un servicio systemd; el asistente compone el comando con los permisos elegidos (`--allow-pty`, `--allow-actions`, `--allow-files…`) |
+| RF-91 | Autoactualización desde el panel (`connector.update`) | S | El helper descarga solo Releases de este repositorio y exige firma y checksum válidos antes de reemplazar el binario; la vista «Conectores» muestra versión y último latido y permite actualizar en lote |
+| RF-92 | Desinstalación guiada | S | Tres pasos: revocar el acceso en la aplicación, `install.sh --uninstall` (`--purge` borra también el estado y el usuario) y comprobar que no queda nada |
 
 ---
 
@@ -199,13 +244,13 @@ Prioridad MoSCoW (M = debe, S = debería, C = podría, W = no en esta versión).
 | Área | Requisito |
 |------|-----------|
 | **Rendimiento** | Ciudad con 10 edificios y 50 agentes a ≥ 50 fps en un portátil con GPU integrada; primera carga < 1,5 MB gzip |
-| **Seguridad** | Claves SSH cifradas en reposo (AES-GCM); nunca en el repositorio ni en logs. Panel cerrado por defecto |
+| **Seguridad** | No se guardan claves SSH: el connector abre una conexión saliente con su propio secreto. El detalle de la auditoría se cifra en reposo (AES-GCM). Secretos nunca en el repositorio ni en logs. Lo público es una proyección por lista blanca; todo lo demás exige administrador |
 | **Privacidad** | Datos de infraestructura propiedad de Steve; nada se envía a terceros |
 | **Accesibilidad** | Navegación por teclado, foco visible, contraste ≥ 4.5:1 en texto, estado no comunicado solo por color |
 | **Responsive** | Funcional en 360×640; el panel no debe tapar la ciudad |
-| **i18n** | Español por defecto; estructura preparada para inglés |
+| **i18n** | Español por defecto. **Pendiente:** los textos están escritos en los componentes, sin módulo de traducción |
 | **Mantenibilidad** | TypeScript estricto, `astro check` sin errores, componentes separados de la escena |
-| **Observabilidad** | Errores del cliente y del connector registrados con contexto suficiente para reproducir |
+| **Observabilidad** | Errores del cliente y del connector registrados con contexto suficiente para reproducir. **Parcial:** el Worker registra JSON estructurado y el connector escribe en el journal de systemd; los errores del navegador no se recogen |
 
 ---
 
@@ -216,15 +261,15 @@ World
 ├── id, name, owner_id, timestamps
 └── Building
     ├── id, name, host, provider, region, os, state
-    ├── skin: facade_color, accent_color, time_of_day
+    ├── skin: facade_color, accent_color, time_of_day, style
     ├── metrics: cpu, ram, disk, load, uptime_days, measured_at
     ├── Floors[]
     │   ├── id, name, kind, position, capacity, decoration
     │   └── Agents[]
-    │       ├── id, name, role, state, model, task
+    │       ├── id, name, role, state, model, task, source (demo | manual | hermes)
     │       ├── sprite_pack, sprite_palette, tokens_today, last_seen_at
     └── Connectors[]
-        └── id, token_hash, version, last_heartbeat, revoked_at
+        └── id, token_hash, secret_hash, status, terminal_enabled, version, last_heartbeat, revoked_at
 ```
 
 Detalle SQL en [`IMPLEMENTATION.md`](IMPLEMENTATION.md#4-esquema-de-datos-d1).
@@ -259,9 +304,12 @@ Reglas:
 - Cada agente usa un **sprite pack** y una **paleta**.
 - Formato: lienzo 16×24 px, anclaje en los pies, fondo transparente, nearest-neighbor.
 - Estados obligatorios: `idle`, `working`, `thinking`, `error`, `offline`.
-- Los packs se aportan como PNG + `pack.json`; el motor los carga sin recompilar.
-- Los packs generados con IA deben declararlo (`ai_assisted: true`).
-- Licencias aceptadas: MIT, CC0, CC-BY con atribución.
+- **Formato vigente:** los packs son datos, no imágenes. Cada pack es una entrada de
+  `public/sprites/registry.json` (aspecto y paletas) que valida `parseRegistry`
+  (`src/game/sprite-packs.ts`); el motor lo carga sin recompilar (IMPLEMENTATION §12, 2026-11-29).
+- **Futuro, no implementado:** packs como atlas PNG + `pack.json`, con declaración de IA
+  (`ai_assisted: true`) y licencia (MIT, CC0, CC-BY con atribución). El registro actual no tiene
+  esos campos.
 
 Especificación completa en [`IMPLEMENTATION.md`](IMPLEMENTATION.md#6-sprite-packs).
 
@@ -293,9 +341,13 @@ La UI explica cómo hacerlo y muestra el estado del heartbeat.
 1. **Ciudad** (inicio): mapa isométrico, HUD con servidores/agentes/pisos/alertas, leyenda.
 2. **Servidor**: ficha con métricas, lista de pisos y acciones.
 3. **Piso**: agentes del departamento, capacidad, descripción.
-4. **Agente**: rol, estado, tarea actual, tokens, sprite, historial.
+4. **Agente**: rol, estado, tarea actual, tokens, sprite. El historial está pendiente: los eventos se guardan en `agent_events`, pero la ficha no los muestra.
 5. **Terminal** (v0.2): consola sobre un servidor, con auditoría.
-6. **Ajustes**: skins, packs de sprites, reglas de alerta, connectores.
+6. **Ajustes** — *pendiente, no entregado*: una vista única con skins, packs de sprites, reglas de
+   alerta y connectores. Hoy el aspecto se edita en la edición de cada servidor, las reglas de
+   alerta son fijas (`worker/src/rules.ts`) y los connectores tienen su propia vista.
+7. **Administración** (barra del administrador): Servidores, Conectores, Claves y Auditoría, más la
+   campana de notificaciones y la vista de administración de cada servidor (RF-60 a RF-92).
 
 Flujo principal: *abrir la ciudad → ver una alerta → click en el edificio → click en el piso
 → abrir el agente → actuar*.
@@ -329,12 +381,21 @@ Flujo principal: *abrir la ciudad → ver una alerta → click en el edificio �
 
 ## 16. Preguntas abiertas (para Steve)
 
-1. ¿Nombre público definitivo: **agents.city**, Hermes City u otro?
-2. ¿Métricas de Hermes por API oficial o leyendo sus archivos de estado?
-3. ¿Autenticación con **Cloudflare Access** o GitHub OAuth?
-4. ¿El MVP se valida con el VPS de Dokploy o primero solo con demo?
-5. ¿Editor de skins dentro de la app o skins por archivo JSON en el repo?
-6. ¿Presupuesto de arte para sprites propios?
+1. ~~¿Nombre público definitivo?~~ **Resuelta:** Hermes City, con `agents.city` como nombre
+   alterno (`SITE_NAME` y `SITE_ALTERNATE_NAME` en `src/lib/site.ts`).
+2. ~~¿Métricas de Hermes por API oficial o leyendo sus archivos de estado?~~ **Resuelta:** el
+   connector lee en solo lectura `~/.hermes` (`gateway_state.json` y `state.db`;
+   `connector/hermes.go`). Ver IMPLEMENTATION §12 (2026-11-26).
+3. ~~¿Autenticación con Cloudflare Access o GitHub OAuth?~~ **Resuelta en la Fase 4:** ninguna de
+   las dos como requisito; sesión propia de administrador más vista pública, con Access opcional
+   (RF-51). Ver IMPLEMENTATION §12 (2026-11-27).
+4. ~~¿El MVP se valida con el VPS de Dokploy o primero solo con demo?~~ **Resuelta:** demo primero
+   y después servidores reales con el connector, ya en producción. Ver IMPLEMENTATION §12
+   (2026-11-24 y despliegue de la Fase 4, 2026-11-27).
+5. ~~¿Editor de skins dentro de la app o skins por archivo JSON?~~ **Resuelta:** el aspecto de
+   edificios y agentes se edita en la app; los packs de sprites son datos en
+   `public/sprites/registry.json`. Ver IMPLEMENTATION §12 (2026-11-29).
+6. ¿Presupuesto de arte para sprites propios? *Sigue abierta.*
 
 ---
 

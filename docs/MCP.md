@@ -57,7 +57,9 @@ auditoría (actor `key:<id>`).
 
 **Solo lectura (`readonly_exec`).** Ejecuta uno de los comandos de la lista cerrada (los mismos de la
 terminal web de solo lectura; `tools/list` los enumera en el esquema), sin argumentos propios, y
-devuelve `{command, output, truncated, exitCode}`. Basta con que el connector esté en línea.
+devuelve `{command, output, truncated, exitCode}`. Basta con que el connector esté en línea. El
+connector corta a los 10 s o a los 64 KB de salida: un recorte llega con `truncated: true` (y
+`exitCode: null`); un tiempo agotado responde 504 y cualquier otro fallo del host sin código, 502.
 
 **Completa (`pty_*`).** El alcance `terminal:pty` no basta. Para que `pty_open` funcione:
 
@@ -117,8 +119,9 @@ Detalles de uso:
 - **Errores.** Un fallo de la herramienta llega como resultado con `isError: true` y un mensaje en
   español (`Error 422: …`, `Argumentos no válidos: …`). Una herramienta inexistente o fuera de los
   alcances de la clave es un error JSON-RPC `-32602`.
-- **Salida.** JSON compacto en un bloque `text`; con protocolo `2025-06-18` o posterior, además en
-  `structuredContent` cuando el resultado es un objeto.
+- **Salida.** JSON compacto en un bloque `text`; además en `structuredContent` cuando el resultado es
+  un objeto y la cabecera HTTP `MCP-Protocol-Version` es `2025-06-18` o posterior. Cuenta la cabecera,
+  no la versión negociada en `initialize`: sin ella se asume `2025-03-26` y no se emite.
 
 ## 3. Límites
 
@@ -128,9 +131,12 @@ Detalles de uso:
 - **64 KB por petición.** Con `storage_write` eso son unos 45 KB de contenido. Para ficheros mayores
   usa el panel o la ruta REST con una clave de API (hasta 4 MiB).
 - **Plan gratuito de Cloudflare.** Cada petición MCP es una petición al Worker y una lectura de D1
-  para comprobar la clave; las acciones y las lecturas de contenido añaden una escritura de auditoría.
-  El plan gratuito admite 100 000 peticiones y 100 000 escrituras al día: un agente que sostuviera
-  120 peticiones por minuto las agotaría en unas 14 horas. Ver [FREE-PLAN.md](FREE-PLAN.md).
+  para comprobar la clave. Además escriben en D1: las lecturas de contenido (una fila de auditoría),
+  `run_action` (la acción, su actualización y su auditoría), `readonly_exec` (tres filas: apertura,
+  comando y cierre), `pty_open`/`pty_close` y cada línea de `pty_write`, y `last_used_at` de la clave
+  como mucho cada 10 min. El plan gratuito admite 100 000 peticiones y 100 000 escrituras al día: un
+  agente que sostuviera 120 peticiones por minuto agotaría las peticiones en unas 14 horas, y antes
+  las escrituras si usa terminal o acciones. Ver [FREE-PLAN.md](FREE-PLAN.md).
 - Sin `AES_KEY` en el Worker no hay auditoría: las herramientas auditadas responden `Error 503`.
 
 ## 4. Conectar un cliente
@@ -219,8 +225,11 @@ curl -s https://<tu-dominio>/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
-Respuestas habituales: `401` (falta la clave, es desconocida, caducó o se revocó), `403` (clave de
-API, o petición con `Origin`), `405` (método distinto de `POST`), `413` (más de 64 KB), `429` (límite).
+Respuestas habituales: `400` (JSON no válido, lote JSON-RPC, falta `method` o
+`MCP-Protocol-Version` no admitida), `401` (falta la clave, es desconocida, caducó o se revocó),
+`403` (clave de API, o petición con `Origin`; con una clave inválida gana el `401`), `405` (método
+distinto de `POST`), `413` (más de 64 KB), `415` (`Content-Type` distinto de `application/json`),
+`429` (límite) y `503` (la base no responde al comprobar la clave).
 
 ## 6. Seguridad
 

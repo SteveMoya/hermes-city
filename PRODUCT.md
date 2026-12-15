@@ -11,6 +11,7 @@ web
 - **Steve — dueño y operador de la infraestructura.** Situación: opera varios VPS y decenas de agentes de Hermes repartidos entre Dokploy, `df`, `htop`, uptime checks y chats. Trabajo: saber de un vistazo qué está sano, qué está en apuros y quién trabaja en qué, y abrir una terminal sin cambiar de herramienta.
 - **Colaborador técnico.** Situación: entra a una infraestructura que no armó. Trabajo: entender qué corre dónde sin que nadie se lo explique.
 - **Visitante de la vista pública** (reclutador, cliente potencial y operador de Hermes evaluando montarlo). Trabajo: entender el producto en segundos, ver la ciudad en vivo como demostración real, y quedar con una idea clara de que otro operador puede desplegar su propia instancia.
+- **Agentes de IA como clientes** (Hermes, Claude Code, Codex…). Trabajo: consultar el estado y operar los servidores por la API o el servidor MCP con una clave de alcance limitado, sin sesión de navegador; la terminal completa solo donde una persona la concedió, servidor a servidor.
 - **Futuro contribuidor de arte.** Trabajo: aportar sprite packs sin tocar el motor.
 
 ## Product Purpose
@@ -24,20 +25,20 @@ La intersección que ningún vecino puede copiar de verdad: los dashboards de in
 ## Operating Context
 
 - Despliegue del panel: Cloudflare Worker + Durable Objects + D1; frontend Astro estático. Producción en `agents.stevemoya.me`.
-- Cada servidor gestionado corre un **connector** Go instalado una vez, que abre una conexión saliente por 443 (funciona tras NAT, no exige abrir puertos ni guardar claves SSH en Cloudflare), envía métricas cada 15 s y reporta el estado de Hermes leyendo `~/.hermes` (solo metadatos).
+- Cada servidor gestionado corre un **connector** Go instalado una vez, que abre una conexión saliente por 443 (funciona tras NAT, no exige abrir puertos ni guardar claves SSH en Cloudflare), envía un latido cada 30 s con métricas y el estado de Hermes leído de `~/.hermes` (solo metadatos); sin latido durante 90 s el connector se da por caído.
 - El operador trabaja desde el navegador de escritorio mirando la ciudad; el panel se usa en ráfagas cortas de vigilancia, no en sesiones largas.
 - La vista pública y la vista de administración son roles distintos del mismo producto: la pública es una proyección por lista blanca armada en el servidor, la de administración exige sesión.
 - Los servidores gestionados son Linux. No se soporta Windows Server.
 
 ## Capabilities and Constraints
 
-**Confirmado y en operación:** ciudad isométrica con datos demo; edificios por pisos con siete tipos de departamento; agentes con sprite y estado; inspector mundo → servidor → piso → agente; mundo persistente y actualización por WebSocket; connector con métricas reales y estado de Hermes; terminal web de solo lectura por defecto y PTY completo tras habilitación explícita con auditoría; vista pública por proyección de lista blanca; login de administración por sesión de 12 h; siete estilos arquitectónicos de edificio.
+**Confirmado y en operación:** ciudad isométrica con datos demo; edificios por pisos con siete tipos de departamento; agentes con sprite y estado; inspector mundo → servidor → piso → agente; mundo persistente y actualización por WebSocket; connector con métricas reales y estado de Hermes; terminal web de solo lectura por defecto y PTY completo tras habilitación explícita con auditoría; vista pública por proyección de lista blanca; login de administración por sesión de 12 h; siete estilos arquitectónicos de edificio; administración por servidor (actualizaciones, seguridad con ClamAV, procesos, almacenamiento con explorador y editor de archivos, reinicio y limpieza de caché de paquetes por API/MCP), con acciones confirmadas por nombre y auditadas; campana de notificaciones; claves de agente de API y MCP con alcances, restricción por servidor y terminal para claves (solo lectura, o PTY con concesión humana por servidor); instalador `install.sh` con firma verificada, autoactualización del connector desde el panel y desinstalación guiada.
 
 **Modelo de producto:** cada operador despliega su propia instancia independiente (self-host). **No hay multiusuario dentro de una ciudad**: un workspace, un dueño.
 
 **Fuera de alcance de v1:** multiusuario con roles y permisos; aplicación móvil nativa; retención de métricas a largo plazo o alertas de tendencia; gestión de despliegues (eso es Dokploy); Windows Server; presupuesto o editor de arte dentro de la app más allá de los packs.
 
-**Restricciones técnicas que condicionan el producto:** TypeScript estricto; español como idioma de interfaz; `astro check` sin errores; primera carga < 1,5 MB gzip; ciudad con 10 edificios y 50 agentes a ≥ 50 fps en GPU integrada; claves SSH cifradas en reposo (AES-GCM) y nunca en repositorio ni logs.
+**Restricciones técnicas que condicionan el producto:** TypeScript estricto; español como idioma de interfaz; `astro check` sin errores; primera carga < 1,5 MB gzip; ciudad con 10 edificios y 50 agentes a ≥ 50 fps en GPU integrada; no se guardan claves SSH (el connector abre la conexión con su propio secreto); el detalle de auditoría se cifra en reposo (AES-GCM); secretos nunca en repositorio ni logs.
 
 ## Brand Commitments
 
@@ -51,9 +52,9 @@ La intersección que ningún vecino puede copiar de verdad: los dashboards de in
 
 - `docs/PRD.md`, `docs/IMPLEMENTATION.md`, `docs/DEPLOY.md`, `README.md`: producto, arquitectura y despliegue reales.
 - `src/data/demo-world.ts` y el seed de D1: mundo simulado navegable sin backend.
-- Connector Go funcionando contra un VPS real (métricas cada 15 s, WebSocket con ping/pong).
-- Capturas E2E en `tests/e2e/captures/*.png` del build real.
-- **Ausencias que el trabajo futuro no debe rellenar inventando:** no hay testimonios, clientes, benchmarks, precios ni métricas de adopción. No hay logotipo ni pack de sprites de terceros con licencia firmada todavía.
+- Connector Go funcionando contra un VPS real (latido cada 30 s, WebSocket con ping/pong).
+- Capturas del build real en `docs/img/` (las de `tests/e2e/captures/` las genera el e2e y no se versionan).
+- **Ausencias que el trabajo futuro no debe rellenar inventando:** no hay testimonios, clientes, benchmarks, precios ni métricas de adopción. Hay logotipo (`public/logo.svg`), pero no hay pack de sprites de terceros con licencia firmada todavía.
 
 ## Product Principles
 

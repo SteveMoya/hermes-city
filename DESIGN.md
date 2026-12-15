@@ -53,12 +53,6 @@ typography:
     fontWeight: 600
     lineHeight: 1.3
     letterSpacing: "0.025em"
-  compact:
-    fontFamily: 'ui-monospace, "SFMono-Regular", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace'
-    fontSize: "9px"
-    fontWeight: 400
-    lineHeight: 1
-    letterSpacing: "0em"
   fallback-display:
     fontFamily: 'ui-monospace, "SFMono-Regular", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace'
     fontSize: "30px"
@@ -119,7 +113,7 @@ Hermes City se ve como el turno de noche de una sala de control: la ciudad está
 
 La densidad es de consola, no de revista: 11 px es el tamaño de trabajo, 6 a 8 px es el aire entre piezas, y cada número se lee con cifras tabulares. La escala es corta y funcional —10, 11, 12, 14, 16 y 18 px— y solo la cifra de un dato sube al tramo de 16–18 px; no hay titulares porque no hay párrafos largos que jerarquizar. El resto lo hacen el color, la mayúscula y el tracking. El monoespaciado no es un disfraz de "técnico": el producto muestra hosts, rutas, métricas, tokens y una terminal real, así que la mono es la voz legítima de casi todo lo que aparece en pantalla.
 
-El color pertenece a la ciudad. Fuera del canvas, solo existen neutros, la baliza y el rojo de alerta. Los siete colores de departamento viven en la leyenda y en los datos de cada piso; nunca tiñen un botón, un borde de panel ni una fila seleccionada. Esa restricción es lo que permite que un edificio en rojo signifique algo.
+El color pertenece a la ciudad. Fuera del canvas existen los neutros, la baliza, el rojo de alerta y un juego corto de colores de estado (aviso, éxito, en curso, Hermes) que solo acompañan a un texto que ya nombra el estado. Los siete colores de departamento viven en la leyenda y en los datos de cada piso; nunca tiñen un botón, un borde de panel ni una fila seleccionada. Esa restricción es lo que permite que un edificio en rojo signifique algo.
 
 **Key Characteristics:**
 - Chrome oscuro (#0a1120 base) con la ciudad como única fuente de luz y color.
@@ -131,7 +125,7 @@ El color pertenece a la ciudad. Fuera del canvas, solo existen neutros, la baliz
 
 ## Colors
 
-Paleta nocturna de cuatro neutros azulados, un acento luminoso y un rojo reservado al fallo.
+Paleta nocturna de cuatro neutros azulados, un acento luminoso, un rojo reservado al fallo y unos pocos colores de estado para el chrome.
 
 ### Primary
 - **Baliza de cielo** (#38bdf8): el acento del sistema. Aparece en el borde y el texto de la acción primaria, en el 10–15 % de fondo de los estados seleccionados o pulsados (`bg-accent/10`, `bg-accent/15`), en el anillo de foco global y en las superficies de la leyenda. También es el color del departamento `infra`, lo que refuerza su lectura como "lo que está midiendo el sistema". Contraste medido sobre `night`: 8.80:1.
@@ -147,10 +141,20 @@ Paleta nocturna de cuatro neutros azulados, un acento luminoso y un rojo reserva
 ### Tertiary
 - **Rojo de alerta** (#f87171): exclusivo de error, peligro y estado `error`/`sin conexión`. Se aplica a borde y texto a la vez (`border-alert text-alert`) en un contenedor propio; nunca como relleno de un botón. Contraste sobre panel: 6.29:1.
 
+### Status (hex sueltos, sin token)
+Estos colores **no** son tokens de `src/styles/global.css`: se escriben como hex en los componentes (`text-[#FBBF24]`, `border-[#34D399]`) o en tablas `{ label, color }`. Siempre van con un texto que nombra el estado («Aviso», «En línea», «En curso»), nunca solos.
+- **Ámbar de aviso** (#FBBF24): atención sin fallo. Conexión `reconectando`, connector `sin conexión`, alerta y notificación de severidad aviso, acción remota sin respuesta (`timeout`), aviso de sesión de la barra de administración (`AdminBar`), avisos de antivirus no disponible y de reinicio en curso, y la confirmación de terminal completa (PTY). Es el «aviso de mantenimiento» que no merece el rojo.
+- **Verde de éxito** (#34D399): resultado correcto o vivo. Conexión `en vivo`, connector `en línea`, actualización `ok`, «Guardado», connector detectado en el paso de instalación, análisis sin infectados y terminal de solo lectura.
+- **Azul en curso** (#60A5FA): transición, sin juicio. Conexión `conectando`, connector `pendiente`, lote de actualización `en curso` y severidad `info` del inspector.
+- **Violeta Hermes** (#C084FC): solo el inspector (`Inspector.tsx`): la insignia `HERMES` y la flecha de tarea en vivo de un agente real leído por el connector.
+- **Gris demo** (#94A3B8): estado neutro sin dato real o aún sin empezar (`demo`, lote `pendiente`, acción en cola).
+
+El rojo de estado se escribe a veces como `#F87171`: es el mismo valor que el token `alert`, así que en piezas nuevas se prefiere la clase `alert`. Una pieza nueva reutiliza estos hex con el mismo significado y no inventa otro color de estado.
+
 ### Named Rules
 **La Regla de la Baliza.** El acento es una señal, no una marca. Nunca rellena una superficie grande, nunca es un degradado y nunca aparece en dos niveles de énfasis a la vez en la misma pieza. Su escasez es lo que lo vuelve legible como "esto está vivo".
 
-**La Regla del Departamento Fuera del Chrome.** Los colores de departamento existen en la leyenda, en los datos del piso y en la escena 3D. Ningún botón, borde de panel, fila seleccionada ni barra de progreso se tiñe con ellos: fuera de la leyenda, el chrome es neutro más baliza.
+**La Regla del Departamento Fuera del Chrome.** Los colores de departamento existen en la leyenda, en los datos del piso y en la escena 3D. Ningún botón, borde de panel, fila seleccionada ni barra de progreso se tiñe con ellos: fuera de la leyenda, el chrome es neutro más baliza, más los colores de estado (sección Status) junto a su texto.
 
 ## Typography
 
@@ -169,7 +173,6 @@ Paleta nocturna de cuatro neutros azulados, un acento luminoso y un rojo reserva
 - **Detail** (400, 12 px): mensajes de estado, errores y ayudas cortas dentro de formularios.
 - **Label** (400, 11 px, 0.12–0.14 em, mayúsculas): etiquetas de campo, botones y botones de la barra. Es el tamaño de trabajo de la interfaz.
 - **Micro** (400, 10 px, 0.18 em, mayúsculas): leyendas del HUD, chips de conexión y metadatos.
-- **Compact** (400, 9 px): una sola pieza, el selector de momento del día del rail de herramientas. Es la excepción medida, no una licencia para bajar más.
 
 ### Named Rules
 **La Regla del Instrumento.** Todo número se compone con cifras tabulares (`tabular-nums`), y toda etiqueta que nombre un dato va en micro o label con mayúsculas. Un dato sin hora de medición no entra a la interfaz.
@@ -182,7 +185,7 @@ El canvas 3D ocupa la ventana completa y es fijo; todo lo demás flota encima co
 
 - **Escritorio (≥861 px):** rail derecho de 352 px para el inspector (`w-[352px]`, borde izquierdo de 1 px, sin sombra) y columnas de HUD en las esquinas. La barra de administración ocupa la franja superior.
 - **Móvil (<861 px):** el inspector es una hoja inferior (`max-h-[46dvh]`, borde superior, sombra `0 -8px 24px`) que nunca tapa la ciudad entera. Los controles del HUD bajan a 10 px de etiqueta.
-- **Breakpoints usados:** 480 px (densidad de la barra de administración y de los selectores: texto y padding crecen) y 861 px (cambio estructural rail ⇄ hoja). No hay contenedor central ni grid de página.
+- **Breakpoints usados:** 480 px (densidad de la barra de administración y de los selectores: texto y padding crecen) y 861 px (cambio estructural rail ⇄ hoja). Dentro de las vistas de administración hay además rejillas internas con sus propios cortes (560 y 600 px, `sm:`/`lg:` en almacenamiento, `max-[860px]` para objetivos táctiles en claves); no cambian el layout global. No hay contenedor central ni grid de página.
 - **Ritmo:** `gap-1.5` (6 px) dentro de un grupo de controles, `gap-2` (8 px) entre piezas de una misma fila, `p-3` (12 px) dentro de paneles compactos, `p-4` (16 px) en el diálogo y las tarjetas de datos. `space-y-2` / `space-y-3` separan bloques de un panel. Las secciones de un formulario se separan con `border-t border-line pt-3`.
 
 ## Elevation & Depth
@@ -194,6 +197,7 @@ Profundidad por capas tonales y transparencia, no por sombra. Un panel se distin
 ### Shadow Vocabulary
 - **Diálogo flotante** (`box-shadow: 0 12px 40px rgba(0,0,0,0.55)`): el diálogo de login y cualquier modal centrado sobre el canvas.
 - **Hoja inferior** (`box-shadow: 0 -8px 24px rgba(0,0,0,0.45)`): el inspector en móvil, proyectando hacia arriba desde el borde de la pantalla.
+- **Hoja de terminal** (`box-shadow: 0 -12px 40px rgba(0,0,0,0.6)`): variante más densa de la hoja inferior, solo en la terminal (`Terminal.tsx`), que ocupa casi toda la altura.
 
 ## Shapes
 
@@ -231,7 +235,7 @@ El borde nunca se sustituye por una barra lateral, un filete interno ni una somb
 - **Disabled:** `opacity-50` y sin cambio de borde.
 
 ### Navigation
-- **AdminBar:** banda superior de 32 px de alto con botones de 10 px en mayúsculas (11 px desde 480 px), borde `line`, `hover:border-accent hover:text-accent`. En móvil se comprime el tracking antes que el texto.
+- **AdminBar:** banda superior de 44 px de alto (`h-11`) con botones de 32 px (`h-8`) y texto de 10 px en mayúsculas (11 px desde 480 px), borde `line`, `hover:border-accent hover:text-accent`. En móvil se comprime el tracking antes que el texto.
 - **HUD:** no es navegación, son lectores. Columnas de chips con `ink-dim`, cifras tabulares y la leyenda de departamentos como último bloque.
 - **Marcas:** la marca del producto es texto — nombre en mayúsculas con tracking 0.18–0.28 em — nunca un logotipo gráfico; el único icono de sistema es la marca de GitHub como SVG en línea.
 
@@ -256,5 +260,5 @@ El inspector es la pieza que define el producto: una columna de secciones separa
 - **Don't** introducir una segunda familia tipográfica ni un tamaño por encima de 18 px dentro de la aplicación.
 - **Don't** usar sombras en reposo, ni sombras duras sin desenfoque; la profundidad es tonal.
 - **Don't** poner la barra lateral de color a un contenedor (filete a un costado) en lugar de un borde completo.
-- **Don't** bajar el texto por debajo de 10 px —la única excepción medida es el selector de 9 px del rail— ni el contraste por debajo de 4.5:1; el placeholder mínimo es `ink-dim/70` sobre `night`, con 4.85:1 medidos.
+- **Don't** bajar el texto por debajo de 10 px ni el contraste por debajo de 4.5:1; el placeholder mínimo es `ink-dim/70` sobre `night`, con 4.85:1 medidos.
 - **Don't** mostrar un dato sin hora de medición ni rellenar un hueco con un valor estimado; "sin telemetría" es una respuesta válida y la única honesta.

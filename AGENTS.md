@@ -13,13 +13,19 @@ lleva ajustes de pnpm (`allowBuilds`, `minimumReleaseAgeExclude`).
   `src/pages/index.astro` monta `<App client:only="react" />`; `App.tsx` decide rol
   (público | admin) y fuente de datos. `src/pages/debug.astro` monta el sprite lab.
   Escena Three.js en `src/game/scene.ts`; puntos de extensión en `src/game/modules.ts`.
-- `src/lib/types.ts` (modelo UI ↔ escena) y `src/lib/protocol.ts` (mensajes WS) son el contrato
-  **compartido con el Worker**: cambiarlos obliga a comprobar ambos lados.
+- Contrato **compartido con el Worker** (`include` de `worker/tsconfig.json`): `src/lib/types.ts`
+  (modelo UI ↔ escena), `src/lib/protocol.ts` (mensajes WS), `admin-protocol.ts`, `keys-protocol.ts`
+  y `key-terminal-protocol.ts` (también en `src/lib/`). Cambiarlos obliga a comprobar ambos lados.
 - `worker/` — paquete TypeScript **separado** (tsconfig propio, excluido del `pnpm check` de raíz):
-  Hono + Durable Object `WorldRoom` + D1. Entrada `worker/src/index.ts`.
+  Hono + Durable Object `WorldRoom` + D1. Entrada `worker/src/index.ts`; servidor MCP en
+  `worker/src/mcp.ts` + `mcp-tools.ts` ([docs/MCP.md](docs/MCP.md)).
 - `connector/` — módulo Go **independiente** (Go 1.27): binario que abre conexión saliente al
-  Worker, envía métricas cada 15 s y estado de Hermes; exec allowlist + PTY opcional.
-- `scripts/` — `check-public-safety.mjs`, `deploy.mjs`. `worker/scripts/` — `hash-password.ts`,
+  Worker, latido con métricas cada 30 s y estado de Hermes; exec allowlist + PTY opcional. Lo instala
+  `public/install.sh` (verifica firma y checksums de la Release que publica
+  `.github/workflows/release.yml`).
+- `scripts/` — `check-public-safety.mjs`, `deploy.mjs`, `agents-city-helper.sh` (helper root del
+  connector), `demo.sh` y `captures.mjs`. `Dockerfile` + `docker-compose.yml` + `docker/` = demo local
+  (no producción). `worker/scripts/` — `hash-password.ts`,
   `mint-connector-token.ts`, `generate-seed.ts` (solo `hash-password` tiene script de pnpm).
 
 ## Comandos
@@ -42,8 +48,11 @@ pnpm cf:migrate / pnpm cf:deploy                     # remoto; D1_DATABASE_ID o 
 (cd connector && go vet ./... && go test -race ./...)
 ```
 
-Orden de verificación antes de PR (el de la CI): `astro check` → `worker:check` → `test:unit` →
-`build` + `check:public --dist` → e2e. El job Go (`go vet`, `go test -race -count=1`) corre aparte.
+Orden de verificación antes de PR (el de la CI, `.github/workflows/ci.yml`): `astro check` →
+`worker:check` → `test:unit` → `build` (con `PUBLIC_WORLD_SOURCE=api`) +
+`node scripts/check-public-safety.mjs --dist` → e2e. En paralelo, también bloqueantes: Go
+(`go vet`, `go test -race -count=1`, `govulncheck ./...`), shell (`sh -n` y `shellcheck` sobre
+`public/*.sh` y `scripts/*.sh`) y gitleaks.
 `tests/live/*.mjs` no están en ninguna suite: requieren `pnpm worker:dev` (`connector-e2e.mjs`
 además necesita el connector).
 
@@ -55,7 +64,8 @@ además necesita el connector).
   reutilizar un `astro dev`; `workers=1`; WebGL por software con
   `--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader`). `admin.spec.ts` y las
   specs de vista pública **no** necesitan Worker ni D1: simulan la API con
-  `tests/e2e/helpers/mock-api.ts` y `?source=api`. El build e2e no define `PUBLIC_WORLD_SOURCE`.
+  `tests/e2e/helpers/mock-api.ts` y `?source=api`. El build e2e fija `PUBLIC_WORLD_SOURCE=demo`
+  (anula `.env.production`).
 - **`check:public` escanea también `.hermes/plans/`**: un subdominio real de Workers, una IP o un
   correo en las notas de un plan tumban el job «Web y Worker». Escribe el destino como
   `<tu-subdominio>.workers.dev` en cualquier documento versionado.
@@ -82,7 +92,6 @@ además necesita el connector).
   viejas aparece `offline` a propósito (regla de heartbeat): no es un bug.
 - `astro.config.mjs` (`site`) y `SITE_URL` en `src/lib/site.ts` duplican el dominio: mantenlos
   iguales.
-- `PROMPT.md` es un prompt histórico de la Fase 1, **no** instrucciones vigentes.
 
 ## Convenciones
 
@@ -93,7 +102,7 @@ además necesita el connector).
 - Conventional Commits, sin atribución de IA. Dependencias nuevas se justifican en el PR.
 - Higiene de repo público: sin IPs públicas, correos no de ejemplo, rutas locales ni subdominios de
   cuenta reales (usa `example.com`, `vps-demo.example`, `<tu-subdominio>`); gitleaks solo permite
-  fixtures de `tests/`.
+  fixtures de `tests/` y `connector/*_test.go`.
 - No tocar generados: `dist/`, `.astro/`, `worker/.wrangler/`, `worker/wrangler.deploy.toml`,
   `test-results/`, `tests/e2e/captures/*.png`.
 - ODD: feature docs en `odd/tasks/<feature>.md`, briefs en `odd/briefs/`; registry de skills en
