@@ -11,8 +11,8 @@
 # de SHA256SUMS y los checksums antes de instalar nada, registra el connector con el token de un solo uso y lo
 # deja como servicio systemd. Por defecto el servicio corre como el usuario que ejecutó `sudo` (así hereda su
 # HOME, su PATH y su shell: `hermes` y su configuración existen dentro del panel); `--run-as-service` crea en
-# su lugar el usuario de sistema «agentscity», sin shell y con el home de solo lectura. El token solo viaja
-# como argumento de `register`: no se imprime ni se guarda en la unidad.
+# su lugar el usuario de sistema «agentscity», sin shell y con el home de solo lectura. El token llega a
+# `register` por stdin (`--token-stdin`): no se imprime ni se guarda en la unidad.
 # Variables de prueba: INSTALL_ROOT (prefijo de todas las rutas).
 set -eu
 
@@ -342,7 +342,7 @@ if [ "$ALLOW_ACTIONS" -eq 1 ]; then
       printf '%s\n' "# Agents City: el usuario del servicio solo puede ejecutar el helper (nada más)."
       [ "$1" = "with-requiretty" ] && printf '%s\n' "Defaults!$HELPER_PATH !requiretty"
       # Subcomandos explícitos (el helper valida además sus argumentos): nunca «helper *».
-      printf '%s\n' "$RUN_USER ALL=(root) NOPASSWD: $HELPER_PATH updates-apply, $HELPER_PATH reboot, $HELPER_PATH kill *, $HELPER_PATH self-update *, $HELPER_PATH install-clamav"
+      printf '%s\n' "$RUN_USER ALL=(root) NOPASSWD: $HELPER_PATH updates-apply, $HELPER_PATH reboot, $HELPER_PATH kill *, $HELPER_PATH self-update *, $HELPER_PATH install-clamav, $HELPER_PATH clean-cache"
     } > "$SUDOERS.new"
     chmod 0440 "$SUDOERS.new"
   }
@@ -360,7 +360,7 @@ if [ "$ALLOW_ACTIONS" -eq 1 ]; then
   fi
   mv -f "$SUDOERS.new" "$SUDOERS"
   if [ -n "$RUN_HOME" ]; then
-    log "AVISO: sudoers permite a $RUN_USER ejecutar el helper sin contraseña (updates-apply, reboot, kill, self-update, install-clamav)"
+    log "AVISO: sudoers permite a $RUN_USER ejecutar el helper sin contraseña (updates-apply, reboot, kill, self-update, install-clamav, clean-cache)"
   fi
 else
   # Reinstalar sin acciones retira cualquier permiso anterior.

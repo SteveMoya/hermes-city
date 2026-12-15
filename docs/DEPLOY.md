@@ -2,7 +2,10 @@
 
 agents.city se despliega como **un solo Worker** (`hermes-city`) que sirve la web estática, la API,
 los WebSockets y un Durable Object (`WorldRoom`), con una base D1. Para un uso personal cabe en el
-plan gratuito de Cloudflare. El repositorio no contiene identificadores de ninguna cuenta.
+plan gratuito de Cloudflare. El repositorio no contiene ids ni secretos de ninguna cuenta. La única
+excepción es el dominio propio del mantenedor, declarado en `routes` de `worker/wrangler.toml`: si
+despliegas desde otra cuenta, cámbialo o quítalo antes del primer despliegue (ver
+[§6](#6-dominio-propio)).
 
 ## Demo local con Docker (sin cuenta de Cloudflare)
 
@@ -55,7 +58,8 @@ conectar servidores de verdad, sigue con el despliegue de abajo.
 ## Requisitos
 
 - Cuenta de Cloudflare y `wrangler` con sesión iniciada (`pnpm exec wrangler login`).
-- Node ≥ 22 y pnpm (`corepack enable`); Go ≥ 1.27 si compilas el connector.
+- Node ≥ 22 y pnpm (`corepack enable`); Go ≥ 1.27 si compilas el connector. `pnpm worker:hash-password`
+  ejecuta un `.ts` directamente con `node` y necesita Node ≥ 22.18 (type stripping).
 
 ## 1. Base de datos
 
@@ -97,6 +101,30 @@ pnpm cf:migrate     # migraciones D1 en remoto
 pnpm cf:deploy      # build con PUBLIC_WORLD_SOURCE=api + wrangler deploy
 ```
 
+**Desde otra cuenta:** antes de `pnpm cf:deploy`, cambia o quita el bloque `routes` de
+`worker/wrangler.toml` ([§6](#6-dominio-propio)). `scripts/deploy.mjs` solo sustituye `database_id`
+y copia el dominio del mantenedor tal cual, así que `wrangler deploy` falla al añadirlo a una cuenta
+que no tiene esa zona.
+
+**`pnpm cf:migrate` carga el mundo demo en producción.** Aplica todas las migraciones, incluida
+`worker/migrations/0002_seed_demo.sql`: el mundo `demo` y tres edificios inventados (`dokploy-01`,
+`hermes-local`, `workers-edge`) con sus pisos, agentes y eventos. Ninguna migración posterior los borra.
+Conserva la fila `worlds('demo')`: el Worker la necesita (`WORLD_ID = "demo"` en `worker/wrangler.toml`).
+Lo más limpio es borrar los edificios justo después de migrar y **antes** de `pnpm cf:deploy`, con copia
+previa (el fichero de configuración lo genera `pnpm cf:migrate`):
+
+```bash
+pnpm exec wrangler d1 export agents-city --remote --config worker/wrangler.deploy.toml --output ~/backups/agents-city-antes-de-limpiar.sql
+pnpm exec wrangler d1 execute agents-city --remote --config worker/wrangler.deploy.toml \
+  --command "DELETE FROM buildings WHERE world_id = 'demo' AND id IN ('dokploy-01', 'hermes-local', 'workers-edge');"
+```
+
+Basta con borrar los edificios: pisos, agentes, eventos, alertas, tokens de connector y el resto de tablas
+que cuelgan de `buildings` tienen `ON DELETE CASCADE`, y D1 aplica las claves foráneas (la interfaz borra
+un edificio con esa misma sentencia). La auditoría no referencia `buildings` y se conserva. Si el Worker ya
+estaba desplegado, borra esos edificios desde la interfaz en vez de con SQL: el Durable Object guarda el
+mundo en memoria y no se entera de un cambio hecho directamente en D1.
+
 **Reinicia los connectors después de desplegar.** Un Durable Object con sockets abiertos sigue
 ejecutando el código anterior (`The RPC receiver does not implement the method …`); al cerrar sus
 sockets se libera y arranca con el código nuevo.
@@ -108,30 +136,42 @@ token de un solo uso (10 min) y muestra una línea → **cópiala y pégala en e
 se enciende en la ciudad. Repite por cada servidor (un token distinto cada vez).
 
 ```bash
-curl -fsSL https://<tu-subdominio>.workers.dev/install.sh | sudo sh -s -- \
-  --url https://<tu-subdominio>.workers.dev --token <token> [--allow-pty] [--allow-actions] [--with-clamav]
+curl -fsSL https://hermes-city.<tu-subdominio>.workers.dev/install.sh | sudo sh -s -- \
+  --url https://hermes-city.<tu-subdominio>.workers.dev --token <token> [--allow-pty] [--allow-actions] [--with-clamav]
 ```
 
-**Revisa el script antes de ejecutarlo** (`https://<tu-subdominio>.workers.dev/install.sh`): corre como root.
+(Con dominio propio, usa ese host en las dos URL.)
+
+**Revisa el script antes de ejecutarlo** (`https://hermes-city.<tu-subdominio>.workers.dev/install.sh`): corre como root.
 Opciones: `--version vX.Y.Z` (por defecto la última Release), `--allow-pty` (terminal completa),
 `--allow-actions` (acciones de administración), `--with-clamav` (instala ClamAV con apt, dnf o pacman),
-`--run-as-current` (sin usuario dedicado), `--no-docker-group` (no añadir el servicio al grupo docker).
+`--run-as-service` (usuario de sistema dedicado `agentscity` en vez del usuario que ejecutó `sudo`),
+`--no-docker-group` (solo con el usuario de sistema: no lo añade al grupo docker y retira una pertenencia
+anterior). `--run-as-current` se acepta como alias del modo por defecto (gana el último de los dos que
+se pase).
 
 **Firma de las Releases.** El instalador exige `SHA256SUMS.sig` (firma `ssh-keygen -Y`, espacio de nombres
 `agents-city-release`) y la verifica con la clave pública embebida en `install.sh`; sin firma válida, o sin
 `ssh-keygen` (OpenSSH 8.0+), no instala nada. La clave privada solo existe como secreto `RELEASE_SIGNING_KEY`
 del repositorio y en una copia de seguridad fuera del repo; el workflow `release.yml` firma al publicar un tag.
 
-**Docker.** Si el servidor tiene Docker (existe el grupo `docker`), el instalador añade al usuario del servicio a
-ese grupo para que `docker ps` y `docker stats` funcionen en la terminal de solo lectura. **Implicación de
-seguridad:** quien está en el grupo `docker` puede obtener root en la máquina, así que el connector queda con
-ese poder. Para evitarlo: `--no-docker-group` (también retira una pertenencia anterior al reinstalar). Con
-`--run-as-current` no se tocan grupos: el servicio usa los de tu usuario.
+**Usuario y grupos.** Por defecto el servicio corre como el usuario que ejecutó `sudo` (`SUDO_USER`) y el
+instalador **no toca grupos**: el servicio tiene los de ese usuario, y si ya está en `docker` el connector
+hereda ese poder. En este modo `--no-docker-group` no tiene efecto. Solo cuando el servicio corre como el
+usuario de sistema `agentscity` (con `--run-as-service`, o si no hay `SUDO_USER` porque se ejecutó como root
+directamente) el instalador gestiona sus grupos:
+
+- **docker**: si existe el grupo, lo añade para que `docker ps` y `docker stats` funcionen en la terminal de
+  solo lectura. **Implicación de seguridad:** quien está en el grupo `docker` puede obtener root en la
+  máquina, así que el connector queda con ese poder. Para evitarlo: `--no-docker-group` (también retira una
+  pertenencia anterior al reinstalar).
+- **clamav**: si existe el grupo, lo añade para que pueda leer la base de firmas que escribe `freshclam`;
+  es lectura de firmas, no privilegio de root.
 
 El token (un solo uso, caduca a los 10 min) sí aparece en la línea de comandos del propio instalador mientras
 corre; el registro interno lo recibe por stdin. Con `--allow-actions`, sudoers solo permite al servicio
-`agents-city-helper updates-apply`, `reboot`, `kill <pid> <señal>`, `self-update [latest|vX.Y.Z]` e
-`install-clamav`; el helper valida además sus argumentos.
+`agents-city-helper updates-apply`, `reboot`, `kill <pid> <señal>`, `self-update [latest|vX.Y.Z]`,
+`install-clamav` y `clean-cache`; el helper valida además sus argumentos.
 
 **ClamAV desde el panel.** Con `--allow-actions`, la pestaña **Seguridad** ofrece **Instalar ClamAV** si el
 servidor no lo tiene (antes solo avisaba de que no se podía escanear). Ejecuta el subcomando cerrado
@@ -139,10 +179,10 @@ servidor no lo tiene (antes solo avisaba de que no se podía escanear). Ejecuta 
 sin fallar si no hay red y, al terminar, el connector reanuncia sus capacidades para que «Escanear» se habilite
 sin reinstalar nada.
 
-Qué hace: detecta la arquitectura (amd64/arm64), descarga el binario, el helper y `SHA256SUMS` de la
-Release de GitHub y **verifica el checksum antes de instalar nada** (si no coincide, aborta sin tocar el
-sistema), registra el connector con el token (solo como argumento de `register`; nunca se imprime ni queda
-en la unidad) y arranca el servicio systemd `agents-city-connector`. Por defecto el servicio corre **como el
+Qué hace: detecta la arquitectura (amd64/arm64), descarga de la Release de GitHub el binario, `SHA256SUMS`,
+`SHA256SUMS.sig` y, solo con `--allow-actions`, el helper; **verifica la firma y los checksums antes de
+instalar nada** (si algo no coincide, aborta sin tocar el sistema), registra el connector con el token
+(`register` lo recibe por stdin con `--token-stdin`; nunca se imprime ni queda en la unidad) y arranca el servicio systemd `agents-city-connector`. Por defecto el servicio corre **como el
 usuario que ejecutó `sudo`**; con `--run-as-service` crea en su lugar el usuario de sistema `agentscity`. La
 configuración queda en `/var/lib/agents-city/connector.json` (0600). Al final
 comprueba que el servicio quedó activo: si no, muestra el `journalctl` del fallo y termina con error en vez de
@@ -178,7 +218,7 @@ del servidor.
 
 **Modelo de privilegios.** Por defecto el servicio corre **como el usuario que ejecutó `sudo`**
 (`SUDO_USER`), porque el panel administra esa máquina y necesita su entorno: la unidad declara su `HOME`,
-su `SHELL` y un `PATH` con sus directorios reales (`~/.local/bin`, shims de mise, `~/.cargo/bin`, `~/go/bin`,
+su `SHELL` y un `PATH` con sus directorios reales (`~/.local/bin`, shims de mise, `~/.cargo/bin`, `~/.bun/bin`, `~/go/bin`,
 `~/bin`, `~/.npm-global/bin` y los de `--path-extra`), y lleva `ProtectHome=no`. Sin eso, `hermes` no existe
 dentro del panel, la terminal abre bash en vez de zsh y Hermes no puede escribir su estado. Con
 `--allow-actions` se instala `/usr/local/libexec/agents-city-helper` (root:root 0755) y
@@ -205,8 +245,14 @@ escribir en `/usr/local/bin`).
 
 > **Primera actualización, una sola vez por servidor:** los connectors instalados antes de que existiera
 > `self-update` tienen un helper que no conoce el subcomando. Hay que reinstalar a mano una vez (la línea de
-> arriba); a partir de ahí, todas las actualizaciones se hacen desde el panel, incluidos los cambios del
-> propio helper.
+> arriba); a partir de ahí, las actualizaciones del binario y del helper se hacen desde el panel.
+>
+> **Excepción: reglas nuevas de sudoers.** `self-update` reemplaza el binario y el helper, pero **no
+> reescribe** `/etc/sudoers.d/agents-city`. Si una versión añade un subcomando privilegiado al helper,
+> el servidor actualizado desde el panel lo tiene pero no puede ejecutarlo, y la acción falla con
+> `sudo: a password is required`. Pasó con `clean-cache` («Liberar caché»). La salida es reinstalar a
+> mano una vez: la misma línea **sin `--token`** y con los mismos flags. Incluye `--allow-actions`,
+> porque reinstalar sin él retira la regla de sudoers.
 
 **Actualizar a mano:** vuelve a ejecutar la misma línea **sin `--token`** (con `--version` si quieres fijar una):
 se sustituye el binario y se conserva el registro existente. Con `--token` se vuelve a registrar y el registro
@@ -221,8 +267,8 @@ el servicio quedó activo: si no, no dice «listo» y muestra el `journalctl` de
 2. En la máquina:
 
 ```bash
-curl -fsSL https://<tu-subdominio>.workers.dev/install.sh | sudo sh -s -- --uninstall          # conserva /var/lib/agents-city
-curl -fsSL https://<tu-subdominio>.workers.dev/install.sh | sudo sh -s -- --uninstall --purge  # borra también config y usuario
+curl -fsSL https://hermes-city.<tu-subdominio>.workers.dev/install.sh | sudo sh -s -- --uninstall          # conserva /var/lib/agents-city
+curl -fsSL https://hermes-city.<tu-subdominio>.workers.dev/install.sh | sudo sh -s -- --uninstall --purge  # borra también config y usuario
 ```
 
 Si lo instalaste a mano como tu usuario (`register` + `run`, sin servicio), no hay nada que
@@ -239,7 +285,7 @@ auditoría se conserva).
 
 ```bash
 cd connector && go build -o ../dist-connector/agents-city-connector .
-./dist-connector/agents-city-connector register --url https://<tu-subdominio>.workers.dev --token <token>
+./dist-connector/agents-city-connector register --url https://hermes-city.<tu-subdominio>.workers.dev --token <token>
 ./dist-connector/agents-city-connector run      # --allow-pty / --allow-actions son opcionales
 ```
 
@@ -249,18 +295,28 @@ ping/pong; si se corta, reconecta solo.
 ## 5. Cloudflare Access (opcional)
 
 Si defines `ACCESS_TEAM_DOMAIN` y `ACCESS_AUD` en `worker/wrangler.toml`, un JWT válido de Access
-también concede acceso de administrador. Crea la aplicación de Access con una política **Bypass**
-solo para `POST /api/connectors/register` y `GET /ws/connector` (rutas de máquina con credenciales
-propias).
+también concede acceso de administrador. Access corta antes del Worker cualquier petición sin su inicio
+de sesión, así que la aplicación necesita una política **Bypass** para todo lo que llega sin navegador y
+trae credenciales propias o ninguna:
+
+- `POST /api/connectors/register` y `GET /ws/connector`: rutas de máquina del connector (token de un solo
+  uso o secreto Bearer).
+- `/install.sh`: lo descarga `curl` para instalar, reinstalar o desinstalar el connector.
+- Si usas claves de agente: `/mcp` (claves de tipo `mcp`) y las rutas REST que admiten claves de tipo
+  `api` (`Authorization: Bearer ack_…`; la lista blanca está en `worker/src/key-scopes.ts`, p. ej.
+  `/api/world` o `/api/buildings/*`). Una política Bypass va por ruta y no distingue la cabecera: esas
+  rutas quedan protegidas solo por la autenticación del Worker (sesión de administrador o clave).
 
 ## 6. Dominio propio
 
-Ya está declarado en `worker/wrangler.toml` como dominio personalizado: al desplegar, Cloudflare
-crea el registro DNS y emite el certificado, sin tocar nada a mano.
+`worker/wrangler.toml` trae declarado como dominio personalizado **el del mantenedor**. Al desplegar,
+Cloudflare crea el registro DNS y emite el certificado, sin tocar nada a mano. Si despliegas desde
+otra cuenta, cambia `pattern` por un host de una zona de tu cuenta, o quita el bloque `routes` y
+quédate solo con `<tu-subdominio>.workers.dev` (deja `workers_dev = true`):
 
 ```toml
 routes = [
-  { pattern = "agents.stevemoya.me", custom_domain = true }
+  { pattern = "agents.example.com", custom_domain = true }   # un host de TU zona
 ]
 workers_dev = true   # sin esto, desplegar con rutas apaga <tu-subdominio>.workers.dev
 ```
