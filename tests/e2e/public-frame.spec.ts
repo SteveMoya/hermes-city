@@ -3,7 +3,8 @@ import { installMockApi, makeBuilding } from "./helpers/mock-api";
 
 // Marco público (comandos onboard + bolder): landmark, descripción del producto y resumen
 // agregado en texto accesible, CTA primaria al repositorio y estado vacío con salida real.
-// El canvas sigue siendo lo único visible: todo lo semántico vive en texto para lectores de pantalla.
+// Sobre el canvas solo se ve una línea que dice qué es el producto; la explicación completa y el
+// resumen agregado viven en texto para lectores de pantalla.
 const REPO = "https://github.com/SteveMoya/hermes-city";
 
 async function ready(page: Page): Promise<void> {
@@ -21,6 +22,12 @@ test("vista pública: landmark, descripción del producto y resumen agregado", a
   // Un landmark real, no un div suelto.
   const main = page.getByRole("main");
   await expect(main).toHaveCount(1);
+
+  // Quien llega desde un enlace ve qué es el producto sin depender de un lector de pantalla.
+  const tagline = page.getByTestId("public-tagline");
+  await expect(tagline).toBeVisible();
+  await expect(tagline).toContainText(/servidor/i);
+  await expect(tagline).toContainText(/agente/i);
 
   // La metáfora del producto se explica en texto accesible.
   await expect(main).toContainText(/cada edificio es un servidor/i);

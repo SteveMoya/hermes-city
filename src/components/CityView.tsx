@@ -402,15 +402,18 @@ export default function CityView({ source, role, auth = null, demo = false, onRe
           <header className="flex items-start justify-between gap-2 p-3 min-[861px]:p-4">
             <div className="border border-line bg-panel/70 px-3 py-1.5">
               <h1 className="text-sm font-bold uppercase tracking-[0.28em] text-ink">Hermes City</h1>
+              <p data-testid="public-tagline" className="mt-0.5 max-w-[15rem] text-[11px] leading-snug text-ink-dim">
+                Tus servidores y agentes de IA, como una ciudad: cada edificio es un servidor; cada sprite, un agente.
+              </p>
               <PublicStatusDot status={status} />
             </div>
             <DayNightSelect value={dayNight} onChange={changeDayNight} className="mt-0" />
           </header>
 
           {/*
-           * Capa semántica: la explicación del producto y el resumen agregado viven aquí, solo
-           * para lectores de pantalla. El visitante vidente entiende el producto por lo que puede
-           * hacer —mirar la ciudad y montar la suya—, así que no se añade nada visible encima.
+           * Capa semántica: la explicación completa y el resumen agregado viven aquí, solo para
+           * lectores de pantalla. Lo visible se limita a la línea de la cabecera: quien llega desde
+           * un enlace tiene que saber qué está mirando sin tapar la ciudad.
            */}
           <section className="sr-only" aria-labelledby="public-explain-title">
             <h2 id="public-explain-title">Qué muestra la ciudad</h2>
