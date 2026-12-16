@@ -19,7 +19,7 @@
 ## Cómo funciona
 
 1. Un connector (binario Go) se instala en cada servidor y abre una conexión saliente hacia el Worker; no hay que abrir puertos ni guardar claves SSH en la nube.
-2. El connector envía métricas medidas cada 15 s y el estado en vivo de los agentes de Hermes (solo metadatos de ~/.hermes).
+2. El connector envía métricas medidas cada 30 s y el estado en vivo de los agentes de Hermes (solo metadatos de ~/.hermes).
 3. El Worker guarda el mundo en D1 y lo difunde por WebSocket desde un Durable Object.
 4. Sin datos medidos no se inventan datos: un edificio sin connector aparece sin conexión.
 

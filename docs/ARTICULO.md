@@ -32,7 +32,7 @@ Tres piezas, ninguna exótica:
    alerta y escribe a **D1** por lotes. Es el único que puede decir «este edificio cambió».
 3. **Un connector en Go** que se instala en cada servidor y abre una conexión **saliente** hacia el
    Worker. No hay que abrir puertos ni guardar claves SSH en Cloudflare: el servidor llama a casa cada
-   15 segundos y cuenta lo que ve (CPU, disco, contenedores, y el estado de los agentes de Hermes que
+   30 segundos y cuenta lo que ve (CPU, disco, contenedores, y el estado de los agentes de Hermes que
    encuentre en `~/.hermes`).
 
 Delante, Astro + React con Three.js. La escena está en islas `client:only`: no hay SSR, no hay

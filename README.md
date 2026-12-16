@@ -196,13 +196,20 @@ tests/e2e/                   Playwright
 
 ## Estado
 
-- [x] Concepto, PRD y plan de implementación
-- [x] **Fase 1 — MVP visual con datos demo** (sin backend, sin SSH)
-- [x] **Fase 2 — Datos reales** (Worker + D1 + Durable Objects)
-- [x] **Fase 3 — Connector y terminal** (estado real de Hermes, terminal auditada, revocación) + ciudad viva (calles, parque, semáforos, coches de vóxeles, peatones, día/noche, recepción, ascensor, interiores por departamento y actividades de los agentes)
-- [x] **Fase 4 — Personalización** (packs de sprites por datos, editor de agente y de aspecto del edificio, presets de ciudad, vista pública con marco propio)
-- [x] Despliegue en Cloudflare con dominio propio: `https://agents.stevemoya.me` (Cloudflare Access descartado: la sesión de administrador ya cierra el panel)
-- [ ] Fase 5 — Lanzamiento (en curso: demo con Docker y dominio hechos; faltan artículo y caso de estudio)
+**v0.7 — en uso real**, con servidores propios conectados en
+[agents.stevemoya.me](https://agents.stevemoya.me). Lo que funciona hoy:
+
+- **Ciudad viva:** edificios por pisos, agentes con estado real de Hermes, calles, tráfico, peatones
+  y ciclo día/noche.
+- **Datos reales:** Worker + Durable Objects + D1, connector en Go con métricas medidas y su hora.
+- **Operación:** terminal auditada (solo lectura por defecto), administración por servidor,
+  notificaciones, revocación de connectors y autoactualización desde el panel.
+- **Agentes como clientes:** API y servidor MCP con claves de alcance limitado ([docs/MCP.md](docs/MCP.md)).
+- **Personalización:** packs de sprites por datos, editor de agente y de edificio, presets de ciudad.
+- **Para probarlo:** demo con Docker en 5 minutos y vista pública sin datos sensibles.
+
+Lo pendiente y lo que queda fuera de alcance está en [docs/PRD.md](docs/PRD.md). Las versiones
+publicadas están en [Releases](https://github.com/SteveMoya/hermes-city/releases).
 
 Las cifras del modo demo y del seed son datos de demostración. Con el seed, los edificios con
 métricas antiguas aparecen `offline` por la regla de heartbeat: es el comportamiento honesto.
