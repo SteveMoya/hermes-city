@@ -1,5 +1,5 @@
 // Lógica pura de las vistas de administración por servidor (sin React ni red).
-import type { ActionRecord, ActionStatus, ProcessInfo, ServerAction, ServerCapabilities } from "../../../lib/admin-protocol";
+import type { ActionRecord, ActionStatus, PackageManager, ProcessInfo, ServerAction, ServerCapabilities } from "../../../lib/admin-protocol";
 import type { ConnectorStatus } from "../../../lib/types";
 
 /** Confirmar escribiendo el nombre exacto del servidor (sin recortar ni ignorar mayúsculas). */
@@ -33,6 +33,28 @@ export const ACTION_LABELS: Record<ServerAction, string> = {
   "clamav.install": "Instalar ClamAV",
   "proc.signal": "Señal a proceso",
   "cache.clean": "Liberar caché",
+};
+
+/**
+ * Qué hace «Liberar caché» con cada gestor. Debe coincidir con la orden fija de `cmd_clean_cache`
+ * en scripts/agents-city-helper.sh: el panel explica exactamente lo que el helper ejecuta.
+ */
+export const CACHE_CLEAN_INFO: Record<PackageManager, { command: string; dir: string; note: string }> = {
+  apt: {
+    command: "apt-get clean",
+    dir: "/var/cache/apt/archives",
+    note: "Borra los paquetes .deb ya descargados. No desinstala nada.",
+  },
+  dnf: {
+    command: "dnf clean all",
+    dir: "/var/cache/dnf",
+    note: "Borra los paquetes y metadatos en caché. No desinstala nada.",
+  },
+  pacman: {
+    command: "paccache -r -k 2",
+    dir: "/var/cache/pacman/pkg",
+    note: "Conserva las dos últimas versiones de cada paquete para poder volver atrás. Necesita pacman-contrib instalado en el servidor.",
+  },
 };
 
 export const STATUS_INFO: Record<ActionStatus, { label: string; color: string }> = {

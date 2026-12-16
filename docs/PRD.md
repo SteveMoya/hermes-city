@@ -209,7 +209,7 @@ cerrada (`SERVER_ACTIONS` en `src/lib/admin-protocol.ts`) y las ejecuta el conne
 | RF-64 | Procesos | S | Tabla con búsqueda y orden, refresco cada 10 s y envío de TERM/KILL confirmado |
 | RF-65 | Almacenamiento: auditoría de espacio, explorador, descarga, subida y editor rápido con copia `.bak` | S | Solo dentro de las raíces de `--allow-files` (o `--allow-files-all`); escribir y borrar exige además `--allow-files-write`; leer contenido y escribir se auditan antes de despachar |
 | RF-66 | Energía: reiniciar el servidor | S | Confirmación por nombre y estado «Reiniciando…» hasta que el connector vuelve |
-| RF-67 | Liberar la caché de paquetes (`cache.clean`) | C | Orden fija del gestor presente ejecutada por el helper root; el espacio liberado se mide, no se estima. Hoy solo por API o MCP (`run_action`), sin botón en el panel |
+| RF-67 | Liberar la caché de paquetes (`cache.clean`) | C | Orden fija del gestor presente ejecutada por el helper root; el espacio liberado se mide, no se estima. Botón «Liberar caché» en la pestaña Actualizaciones (confirmación por nombre), además de API y MCP (`run_action`). En pacman exige `pacman-contrib` (`paccache`) |
 
 ### Notificaciones (fase 5)
 

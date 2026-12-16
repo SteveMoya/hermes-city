@@ -194,6 +194,53 @@ test("aplicar actualizaciones pide escribir el nombre del servidor y manda `conf
   expect(errors).toEqual([]);
 });
 
+test("liberar caché (apt): explica la orden, pide el nombre y el historial muestra lo liberado", async ({ page }) => {
+  const errors = trackErrors(page);
+  const mock = await open(page);
+  await openAdminView(page);
+
+  const section = page.getByTestId("cache-clean");
+  await expect(section).toContainText("apt-get clean");
+  await expect(section).toContainText("/var/cache/apt/archives");
+
+  await page.getByTestId("btn-clean-cache").click();
+  const dialog = page.getByTestId("typed-confirm");
+  await expect(dialog).toBeVisible();
+  const confirm = page.getByTestId("typed-confirm-confirm");
+  await expect(confirm).toBeDisabled();
+  expect(mock.admin.actionRequests).toHaveLength(0);
+
+  await page.getByTestId("typed-confirm-input").fill("server-1");
+  await confirm.click();
+  await expect(dialog).toBeHidden();
+  expect(mock.admin.actionRequests.map((r) => r.body)).toEqual([{ action: "cache.clean", confirm: "server-1" }]);
+
+  await expect(page.getByTestId("action-history")).toContainText("Liberar caché");
+  await expect(page.getByTestId("action-history")).toContainText("Caché de apt liberada: 42 MiB", { timeout: 20_000 });
+  expect(errors).toEqual([]);
+});
+
+test("liberar caché (pacman, Arch/Omarchy): explica paccache y que conserva dos versiones", async ({ page }) => {
+  const errors = trackErrors(page);
+  const mock = await installMockApi(page, { authed: true, buildings: [makeBuilding(1, { connector: ONLINE })] });
+  mock.admin.bundles.set("srv-1", defaultBundle("srv-1", { capabilities: { allowActions: true, packageManager: "pacman", clamav: true } }));
+  await page.goto("/?source=api");
+  await ready(page);
+  await openAdminView(page);
+
+  const section = page.getByTestId("cache-clean");
+  await expect(section).toContainText("paccache -r -k 2");
+  await expect(section).toContainText("pacman-contrib");
+  await expect(section).toContainText("/var/cache/pacman/pkg");
+
+  await page.getByTestId("btn-clean-cache").click();
+  await page.getByTestId("typed-confirm-input").fill("server-1");
+  await page.getByTestId("typed-confirm-confirm").click();
+  expect(mock.admin.actionRequests.map((r) => r.body)).toEqual([{ action: "cache.clean", confirm: "server-1" }]);
+  await expect(page.getByTestId("action-history")).toContainText("Caché de pacman liberada: 42 MiB", { timeout: 20_000 });
+  expect(errors).toEqual([]);
+});
+
 test("buscar actualizaciones y escanear no piden confirmación; errores 429 se muestran", async ({ page }) => {
   const mock = await open(page);
   mock.admin.runningPolls = 3;
@@ -332,7 +379,7 @@ test("sin allowActions: solo lectura con la explicación y botones con aria-disa
   await expect(page.getByTestId("readonly-notice")).toContainText("--allow-actions");
   // Los datos medidos siguen visibles.
   await expect(page.getByTestId("updates-count")).toHaveText("3");
-  for (const id of ["btn-check-updates", "btn-apply-updates", "auto-update-switch"]) {
+  for (const id of ["btn-check-updates", "btn-apply-updates", "btn-clean-cache", "auto-update-switch"]) {
     await expect(page.getByTestId(id)).toHaveAttribute("aria-disabled", "true");
   }
   await page.getByTestId("btn-check-updates").click({ force: true });

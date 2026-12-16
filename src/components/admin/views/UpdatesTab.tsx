@@ -4,7 +4,7 @@ import { saveSettings } from "../../../lib/admin-api";
 import type { ServerAdminBundle, ServerSettings } from "../../../lib/admin-protocol";
 import { labelClass } from "../../ConnectorPanel";
 import { ConfirmNameChip, ErrorLine, inputClass, useAction } from "../parts";
-import { autoUpdateHourLabel, type Availability } from "./model";
+import { CACHE_CLEAN_INFO, autoUpdateHourLabel, type Availability } from "./model";
 import { ActionButton, MeasuredAt, TypedConfirm, tableWrap } from "./parts";
 import type { TabActions } from "./types";
 
@@ -27,12 +27,15 @@ export default function UpdatesTab({
   const { updates, settings } = bundle;
   const [confirming, setConfirming] = useState(false);
   const [confirmingConnector, setConfirmingConnector] = useState(false);
+  const [confirmingCache, setConfirmingCache] = useState(false);
   const save = useAction();
   const [saved, setSaved] = useState(false);
   const hourId = useId();
   const canRun = availability.enabled && !busy;
   const reason = availability.reason ?? (busy ? "Hay otra acción en curso en este servidor." : null);
   const pending = updates?.count ?? 0;
+  const manager = bundle.capabilities.packageManager;
+  const cacheInfo = manager ? CACHE_CLEAN_INFO[manager] : null;
 
   const update = (next: ServerSettings) => {
     setSaved(false);
@@ -117,6 +120,26 @@ export default function UpdatesTab({
         </ActionButton>
       </div>
 
+      <fieldset className="space-y-2 border border-line p-3" data-testid="cache-clean">
+        <legend className={`px-1 ${labelClass}`}>Caché de paquetes</legend>
+        {cacheInfo ? (
+          <p className="text-xs text-ink-dim">
+            Ejecuta <code className="text-ink">{cacheInfo.command}</code> sobre <code className="text-ink">{cacheInfo.dir}</code>. {cacheInfo.note} El
+            espacio liberado se mide antes y después, y queda en el historial.
+          </p>
+        ) : (
+          <p className="text-xs text-ink-dim">El connector no detectó un gestor de paquetes compatible (apt, dnf o pacman).</p>
+        )}
+        <ActionButton
+          testId="btn-clean-cache"
+          enabled={canRun && cacheInfo !== null}
+          reason={reason ?? (cacheInfo === null ? "No hay un gestor de paquetes compatible en este servidor." : null)}
+          onClick={() => setConfirmingCache(true)}
+        >
+          Liberar caché
+        </ActionButton>
+      </fieldset>
+
       <fieldset className="space-y-2 border border-line p-3" data-testid="connector-update">
         <legend className={`px-1 ${labelClass}`}>Connector</legend>
         <p className="text-xs text-ink-dim">
@@ -199,6 +222,23 @@ export default function UpdatesTab({
           <p>
             Se instalará la última Release firmada en <ConfirmNameChip name={serverName} /> y el servicio se reiniciará en unos
             segundos. Si la Release no tiene firma válida, no se toca nada.
+          </p>
+        </TypedConfirm>
+      )}
+
+      {confirmingCache && cacheInfo && (
+        <TypedConfirm
+          title="Liberar caché de paquetes"
+          serverName={serverName}
+          confirmLabel="Liberar caché"
+          onCancel={() => setConfirmingCache(false)}
+          onConfirm={async (typed) => {
+            await request({ action: "cache.clean", confirm: typed });
+            setConfirmingCache(false);
+          }}
+        >
+          <p>
+            Se ejecutará <code>{cacheInfo.command}</code> en <ConfirmNameChip name={serverName} />. {cacheInfo.note}
           </p>
         </TypedConfirm>
       )}
