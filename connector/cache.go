@@ -51,6 +51,9 @@ func (m *ActionManager) actCacheClean() (string, string) {
 		return "failed", problem
 	}
 	if res.Err != nil || res.Code != 0 {
+		if sudoNeedsPassword(res) {
+			return "failed", "La regla de sudoers de este servidor no permite clean-cache (instalación anterior): reinstala el connector con el instalador actual para habilitar la limpieza de caché"
+		}
 		return "failed", helperFailure("La limpieza de caché falló", res)
 	}
 	report := parseCacheReport(res.Stdout)
@@ -64,4 +67,11 @@ func (m *ActionManager) actCacheClean() (string, string) {
 	default:
 		return "ok", fmt.Sprintf("Caché de %s liberada: %s MiB (%s)", report.manager, report.freed, report.cache)
 	}
+}
+
+// sudoNeedsPassword detecta que `sudo -n` rechazó el helper por falta de regla NOPASSWD (sudo clásico
+// dice «a password is required»; sudo-rs, «interactive authentication is required»).
+func sudoNeedsPassword(res cmdResult) bool {
+	out := string(res.Stderr)
+	return strings.Contains(out, "a password is required") || strings.Contains(out, "interactive authentication is required")
 }

@@ -133,3 +133,32 @@ func TestCacheCleanRejectsArguments(t *testing.T) {
 		t.Fatalf("resultado: %+v llamadas=%+v", res, runner.called())
 	}
 }
+
+// Un sudoers anterior a clean-cache no lista el subcomando: `sudo -n` falla pidiendo contraseña y el
+// panel debe decir qué hacer en vez de mostrar el error crudo de sudo.
+func TestCacheCleanSudoRuleMissingExplainsReinstall(t *testing.T) {
+	for _, stderr := range []string{
+		"sudo: a password is required\n",
+		"sudo: interactive authentication is required\n",
+	} {
+		m := newTestManager(t, true)
+		runner := &fakeRunner{reply: func(string, []string) cmdResult {
+			return cmdResult{Code: 1, Stderr: []byte(stderr)}
+		}}
+		m.run = runner.run
+		withBinaries(m, "sudo")
+		col := newMsgCollector()
+		m.attach(col.send)
+
+		m.handle(action("k-7", "cache.clean", ""))
+		res := col.waitFor(t, isResult("k-7"))
+		m.wait()
+		summary, _ := res["summary"].(string)
+		if res["status"] != "failed" || !strings.Contains(summary, "reinstala el connector") {
+			t.Fatalf("%q: debe indicar reinstalar el connector: %+v", stderr, res)
+		}
+		if strings.Contains(summary, "password") || strings.Contains(summary, "authentication") {
+			t.Fatalf("%q: no debe volcar el error crudo de sudo: %q", stderr, summary)
+		}
+	}
+}
