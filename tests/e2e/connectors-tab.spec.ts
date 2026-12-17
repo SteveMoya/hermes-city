@@ -208,7 +208,7 @@ test("un fallo en un servidor no detiene el lote y deja su mensaje en la fila", 
   const failed = row(page, "srv-2").getByTestId("connector-row-result");
   await expect(failed).toHaveAttribute("data-result", "error", { timeout: 30_000 });
   // El cliente traduce el 409 del Worker a su mensaje de siempre para esa respuesta.
-  await expect(failed).toContainText("no permite acciones");
+  await expect(failed).toContainText("tiene las acciones desactivadas");
   for (const id of ["srv-1", "srv-5"]) {
     await expect(row(page, id).getByTestId("connector-row-result")).toHaveAttribute("data-result", "ok", { timeout: 30_000 });
   }

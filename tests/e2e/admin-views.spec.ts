@@ -111,7 +111,7 @@ test("vistas: pestañas accesibles con flechas y datos de cada una (con capturas
   await openAdminView(page);
 
   const tablist = page.getByRole("tablist");
-  await expect(tablist.getByRole("tab")).toHaveCount(5);
+  await expect(tablist.getByRole("tab")).toHaveCount(6);
   await expect(page.getByTestId("tab-updates")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("tabpanel")).toHaveCount(1);
 

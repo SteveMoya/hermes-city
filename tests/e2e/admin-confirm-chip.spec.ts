@@ -121,7 +121,7 @@ test("seguridad: sin ClamAV se ofrece Instalar ClamAV y exige el nombre antes de
   expect(sent?.body).toMatchObject({ action: "clamav.install", confirm: "server-1" });
 });
 
-test("seguridad: sin --allow-actions el botón de instalar queda deshabilitado con el motivo", async ({ page }) => {
+test("seguridad: con las acciones desactivadas el botón de instalar queda deshabilitado con el motivo", async ({ page }) => {
   await openCity(page, (api) => {
     api.admin.bundles.set(
       "srv-1",
@@ -135,5 +135,5 @@ test("seguridad: sin --allow-actions el botón de instalar queda deshabilitado c
   await page.getByTestId("tab-security").click();
 
   await expect(page.getByTestId("btn-install-clamav")).toHaveAttribute("aria-disabled", "true");
-  await expect(page.getByTestId("clamav-install-reason")).toContainText("--allow-actions");
+  await expect(page.getByTestId("clamav-install-reason")).toContainText("actívalas en la pestaña «Permisos»");
 });
