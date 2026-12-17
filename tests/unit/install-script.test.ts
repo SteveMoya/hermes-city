@@ -110,7 +110,7 @@ while [ $# -gt 0 ]; do case "$1" in --config) cfg="$2"; shift 2;; *) shift;; esa
 [ -n "$cfg" ] && printf '%s\\n' '{"url":"registro-nuevo"}' > "$cfg"
 exit 0`,
   );
-  // systemctl: FAKE_SERVICE_DEAD simula que el servicio no queda activo tras `enable --now`.
+  // systemctl: FAKE_SERVICE_DEAD simula que el servicio no queda activo tras el arranque.
   stub(
     "systemctl",
     `echo "systemctl $*" >> "$STUB_LOG"
@@ -172,6 +172,18 @@ describe("public/install.sh", () => {
     expect(installed("usr/local/bin/agents-city-connector")).toBe(false);
   });
 
+  it.each([["gestionado", []], ["--locked", ["--locked"]]])("reinstalar (%s) reinicia el servicio en marcha, con los permisos y la unidad ya escritos", (_name, extra) => {
+    // `enable --now` no toca un servicio activo: el proceso viejo seguiría con su modo anterior.
+    expect(run(base).status).toBe(0);
+    const r = run(["--url", "https://vps-demo.example", ...extra]);
+    expect(r.status, r.out).toBe(0);
+    const lines = r.calls.trim().split("\n");
+    const restart = lines.lastIndexOf("systemctl restart agents-city-connector.service");
+    expect(restart).toBeGreaterThan(lines.lastIndexOf("systemctl daemon-reload"));
+    expect(restart).toBeGreaterThan(lines.findLastIndex((l) => l.includes(" permissions --")));
+    expect(lines).toContain("systemctl enable agents-city-connector.service");
+  });
+
   it("instala sin imprimir el token ni dejarlo en la unidad systemd", () => {
     const r = run([...base, "--version", "v1.2.3"]);
     expect(r.status, r.out).toBe(0);
@@ -179,7 +191,7 @@ describe("public/install.sh", () => {
     expect(readFileSync(join(root, "etc/systemd/system/agents-city-connector.service"), "utf8")).not.toContain(SECRET);
     expect(r.calls).toContain("https://github.com/SteveMoya/hermes-city/releases/download/v1.2.3/agents-city-connector-linux-amd64");
     expect(r.calls).toContain("useradd");
-    expect(r.calls).toContain("systemctl enable --now agents-city-connector.service");
+    expect(r.calls).toContain("systemctl restart agents-city-connector.service");
     // register: el token entra por stdin (--token-stdin), nunca por argv (visible en `ps`).
     const register = callsTo(r.calls, "register");
     expect(register).toHaveLength(1);
@@ -403,7 +415,7 @@ describe("public/install.sh", () => {
     expect(register).toHaveLength(1);
     expect(register[0]).toContain(`--config ${config}.new`);
     expect(r.out).toContain("registro nuevo guardado");
-    expect(r.calls).toContain("systemctl enable --now agents-city-connector.service");
+    expect(r.calls).toContain("systemctl restart agents-city-connector.service");
   });
 
   it("si el registro falla no arranca nada y conserva el anterior intacto", () => {
@@ -415,11 +427,11 @@ describe("public/install.sh", () => {
     expect(r.out).toMatch(/token/i);
     expect(readFileSync(config, "utf8")).toBe('{"existing":true}');
     expect(existsSync(`${config}.new`)).toBe(false);
-    expect(r.calls).not.toContain("systemctl enable --now");
+    expect(r.calls).not.toContain("systemctl restart");
     expect(r.out).not.toContain("listo");
   });
 
-  // `systemctl enable --now` devuelve 0 aunque el servicio muera al instante: sin comprobarlo el
+  // `systemctl restart` devuelve 0 aunque el servicio muera al instante: sin comprobarlo el
   // instalador decía «listo» con el conector caído.
   it("no dice «listo» si el servicio no queda activo", () => {
     const r = run(base, { FAKE_SERVICE_DEAD: "1" });

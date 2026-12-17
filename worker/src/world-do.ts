@@ -1274,6 +1274,7 @@ export class WorldRoom extends DurableObject<Env> {
       }
       this.capsMemo.set(buildingId, capabilities);
       await this.admin.upsertCapabilities(buildingId, capabilities, at);
+      ws.serializeAttachment({ kind: "connector", connectorId, buildingId, announced: true } satisfies ConnectorAttachment);
       const settings = await this.admin.getSettings(buildingId);
       this.sendToConnector(ws, { type: "settings", autoUpdate: settings.autoUpdate, autoUpdateHour: settings.autoUpdateHour });
     } catch (error) {
@@ -1518,19 +1519,23 @@ export class WorldRoom extends DurableObject<Env> {
    * RPC: cambia los permisos del connector y espera a que los confirme (ya autorizado y auditado por la
    * ruta). Lo que se guarda y se devuelve es lo confirmado. `terminal_enabled` acompaña al permiso de
    * terminal: se cierra ANTES de enviar y se abre solo DESPUÉS de la confirmación.
+   *
+   * `openingVerified` dice si la ruta comprobó nombre y contraseña. Aquí se vuelve a mirar si el cambio
+   * abre algo, contra lo que vale AHORA: la ruta decidió con una lectura de D1 que pudo quedar vieja
+   * (reinstalación u otro cambio en medio), y con esa carrera bastaría una cookie robada.
    */
-  async applyPermissions(buildingId: string, permissions: ConnectorPermissions): Promise<PermissionsResult> {
+  async applyPermissions(buildingId: string, permissions: ConnectorPermissions, openingVerified: boolean): Promise<PermissionsResult> {
     // Un cambio a la vez por servidor: dos cruzados podrían dejar la terminal abierta contra el último.
     if (this.permissionsBusy.has(buildingId)) return { ok: false, status: 429, error: "Ya hay un cambio de permisos en curso en este servidor." };
     this.permissionsBusy.add(buildingId);
     try {
-      return await this.applyPermissionsLocked(buildingId, permissions);
+      return await this.applyPermissionsLocked(buildingId, permissions, openingVerified);
     } finally {
       this.permissionsBusy.delete(buildingId);
     }
   }
 
-  private async applyPermissionsLocked(buildingId: string, permissions: ConnectorPermissions): Promise<PermissionsResult> {
+  private async applyPermissionsLocked(buildingId: string, permissions: ConnectorPermissions, openingVerified: boolean): Promise<PermissionsResult> {
     const world = await this.ensureLoaded();
     const building = world?.buildings.find((b) => b.id === buildingId);
     if (!building) return { ok: false, status: 404, error: `No existe el servidor ${buildingId}` };
@@ -1539,8 +1544,20 @@ export class WorldRoom extends DurableObject<Env> {
     if (!socket || connectorId === undefined || building.connector?.status !== "online") {
       return { ok: false, status: 409, error: "El connector de este servidor no está en línea." };
     }
+    const attached = attachmentOf(socket);
+    if (attached.kind !== "connector" || attached.announced !== true) {
+      return { ok: false, status: 409, error: "El connector acaba de conectarse y aún no ha declarado sus permisos. Inténtalo en unos segundos." };
+    }
     const before = this.capsMemo.get(buildingId) ?? (await this.admin.getCapabilities(buildingId));
     if (!before.managed) return { ok: false, status: 409, error: "Los permisos de este servidor los fija el host." };
+    // La terminal exige dos llaves, igual que en `effectivePermissions`.
+    const current: ConnectorPermissions = { allowActions: before.allowActions, allowPty: before.allowPty && building.connector.terminalEnabled, fileRoots: before.fileRoots, filesWrite: before.filesWrite };
+    if (!openingVerified && permissionsExpand(current, permissions)) {
+      return { ok: false, status: 409, error: "Los permisos cambiaron mientras tanto. Recarga la página y vuelve a intentarlo." };
+    }
+    // Repetir lo que ya hay no ocupa el turno; apagarlo todo se envía siempre, por si el dato fuese viejo.
+    const same = before.allowPty === permissions.allowPty && !permissionsExpand(current, permissions) && !permissionsExpand(permissions, current);
+    if (same && (permissions.allowActions || permissions.allowPty)) return { ok: true, capabilities: before };
 
     if (!permissions.allowPty) await this.setTerminal(buildingId, false);
     const actionId = crypto.randomUUID();

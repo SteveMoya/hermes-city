@@ -19,7 +19,7 @@ const ACTIONS: ConnectorPermissions = { ...OFF, allowActions: true };
 interface Rig {
   h: Harness;
   headers: Record<string, string>;
-  applied: Array<{ buildingId: string; permissions: ConnectorPermissions; auditedBefore: number }>;
+  applied: Array<{ buildingId: string; permissions: ConnectorPermissions; passwordVerified: boolean; auditedBefore: number }>;
 }
 
 const rows = (h: Harness, text: string) => h.d1.sql.prepare(text).all() as Array<Record<string, unknown>>;
@@ -33,8 +33,8 @@ async function rig(state: { managed?: boolean; online?: boolean; permissions?: C
   const base = (h.env.WORLD_ROOM as unknown as { get(): Record<string, unknown> }).get();
   const stub = {
     ...base,
-    applyPermissions: async (buildingId: string, permissions: ConnectorPermissions) => {
-      applied.push({ buildingId, permissions, auditedBefore: count(h, "permission.update") });
+    applyPermissions: async (buildingId: string, permissions: ConnectorPermissions, passwordVerified: boolean) => {
+      applied.push({ buildingId, permissions, passwordVerified, auditedBefore: count(h, "permission.update") });
       return { ok: true, capabilities: { ...permissions, managed: true, packageManager: null, clamav: false } };
     },
   };
@@ -58,7 +58,7 @@ describe("PUT /api/buildings/:id/permissions", () => {
     const res = await put(r, { permissions: ACTIONS, confirm: BUILDING, password: PASSWORD });
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ capabilities: { ...ACTIONS, managed: true } });
-    expect(r.applied).toEqual([{ buildingId: BUILDING, permissions: ACTIONS, auditedBefore: 1 }]);
+    expect(r.applied).toEqual([{ buildingId: BUILDING, permissions: ACTIONS, passwordVerified: true, auditedBefore: 1 }]);
     // La contraseña no se guarda en ningún sitio.
     expect(JSON.stringify(rows(r.h, "SELECT * FROM audit_log"))).not.toContain(PASSWORD);
   });
@@ -67,7 +67,7 @@ describe("PUT /api/buildings/:id/permissions", () => {
     const r = await rig({ permissions: { allowActions: true, allowPty: true, fileRoots: ["/"], filesWrite: true }, terminal: true });
     expect((await put(r, { permissions: { ...ACTIONS, fileRoots: ["/srv/app"] } })).status).toBe(200);
     expect((await put(r, { permissions: OFF })).status).toBe(200);
-    expect(r.applied).toHaveLength(2);
+    expect(r.applied.map((a) => a.passwordVerified)).toEqual([false, false]);
   });
 
   it("ataque: con la cookie robada pero sin la contraseña no se activa nada, y se bloquea al sexto intento", async () => {

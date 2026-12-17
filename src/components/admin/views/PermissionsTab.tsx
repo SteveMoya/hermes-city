@@ -46,7 +46,8 @@ function LockedNotice() {
       <p>
         Este servidor se instaló con <code>--locked</code> o con una versión anterior del connector, así que sus permisos solo se cambian desde
         el propio servidor. Para gestionarlos aquí, ejecuta allí esta línea una vez. Conserva el registro, y deja todos los permisos apagados
-        hasta que los actives en esta pestaña.
+        hasta que los actives en esta pestaña. Si usaste <code>--run-as-service</code>, añádelo también: sin él, el connector pasa a correr con tu
+        usuario.
       </p>
       <pre className="overflow-x-auto whitespace-pre-wrap break-all border border-line bg-night p-2 text-[11px] text-ink">
         <code ref={codeRef} data-testid="permissions-reinstall">

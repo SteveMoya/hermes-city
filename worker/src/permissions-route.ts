@@ -99,7 +99,9 @@ permissionsRoutes.put("/api/buildings/:id/permissions", async (c) => {
   if (!online) return c.json({ error: "El connector de este servidor no está en línea: los permisos se cambian con el servidor conectado." }, 409);
   if (!current.managed) return c.json({ error: "Los permisos de este servidor los fija el host: reinstala el connector para gestionarlos desde aquí." }, 409);
 
-  if (permissionsExpand(current.permissions, permissions)) {
+  // El objeto lo vuelve a comprobar con el estado vigente: `current` puede quedarse viejo entre medias.
+  const opens = permissionsExpand(current.permissions, permissions);
+  if (opens) {
     if (confirm !== name) return c.json({ error: "Escribe el nombre exacto del servidor para confirmar" }, 422);
     if (c.get("authKind") === "session") {
       const wrong = await denyWrongPassword(c, password);
@@ -117,7 +119,7 @@ permissionsRoutes.put("/api/buildings/:id/permissions", async (c) => {
     detail: `antes=${JSON.stringify(current.permissions)} pedido=${JSON.stringify(permissions)}`,
   });
   const room = c.env.WORLD_ROOM.get(c.env.WORLD_ROOM.idFromName(c.env.WORLD_ID));
-  const result = await room.applyPermissions(buildingId, permissions);
+  const result = await room.applyPermissions(buildingId, permissions, opens);
   if (!result.ok) return c.json({ error: result.error }, result.status);
   return c.json({ capabilities: result.capabilities });
 });

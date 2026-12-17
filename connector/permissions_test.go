@@ -233,3 +233,21 @@ func TestRunManagedRejectsAllowFlags(t *testing.T) {
 		}
 	}
 }
+
+// Una carpeta que es un enlace a / no se abre, así que tampoco puede darse por confirmada.
+func TestPermissionsSetRejectsLinkToWholeSystem(t *testing.T) {
+	path := permissionsConfig(t, func(c *Config) { c.Managed = true })
+	link := filepath.Join(t.TempDir(), "enlace")
+	if err := os.Symlink("/", link); err != nil {
+		t.Fatal(err)
+	}
+	runSession(t, runOptions{managed: true, configPath: path}, nil, func(t *testing.T, in <-chan map[string]any, out func(any)) {
+		out(map[string]any{"type": "permissions.set", "actionId": "p-1", "permissions": permissionsPayload(true, false, []string{link}, false)})
+		if res := nextMatching(t, in, isType("action.result")); res["status"] != "rejected" {
+			t.Fatalf("%+v", res)
+		}
+	})
+	if cfg := mustLoad(t, path); cfg.AllowActions || len(cfg.AllowFiles) != 0 {
+		t.Fatalf("%+v", cfg)
+	}
+}

@@ -70,7 +70,7 @@ interface Room {
   webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void>;
   alarm(): Promise<void>;
   dispatchAction(buildingId: string, actionId: string, action: ServerAction, args: unknown): Promise<boolean>;
-  applyPermissions(buildingId: string, permissions: ConnectorPermissions): Promise<PermissionsResult>;
+  applyPermissions(buildingId: string, permissions: ConnectorPermissions, passwordVerified: boolean): Promise<PermissionsResult>;
   settingsChanged(buildingId: string, settings: { autoUpdate: boolean; autoUpdateHour: number }): Promise<void>;
   getPublicWorld(): Promise<unknown>;
   getSnapshot(): Promise<{ buildings: Array<{ id: string; metrics?: { cpu: number } | null; connector?: { lastHeartbeatAt?: string | null } | null }> } | null>;
@@ -789,7 +789,7 @@ describe("permisos gestionados desde el panel", () => {
 
   it("activa: envía, espera la confirmación y solo entonces abre la terminal, guarda y avisa", async () => {
     const { r, ws } = await ready();
-    const pending = r.room.applyPermissions(BUILDING, OPEN);
+    const pending = r.room.applyPermissions(BUILDING, OPEN, true);
     expect((await permissionsSet(ws)).permissions).toEqual(OPEN);
     expect(terminalEnabled(r)).toBe(0);
     await confirm(r, ws);
@@ -807,7 +807,7 @@ describe("permisos gestionados desde el panel", () => {
     const { r, ws } = await ready(managedHello({ allowActions: true, allowPty: true }));
     r.sql.prepare("UPDATE connectors SET terminal_enabled = 1").run();
     await r.room.reloadFromStore();
-    const pending = r.room.applyPermissions(BUILDING, OFF);
+    const pending = r.room.applyPermissions(BUILDING, OFF, false);
     await permissionsSet(ws);
     expect(terminalEnabled(r)).toBe(0);
     await vi.advanceTimersByTimeAsync(15_000);
@@ -821,7 +821,7 @@ describe("permisos gestionados desde el panel", () => {
     ["failed", 502],
   ])("si el connector responde %s no se guarda ni se abre nada", async (status, code) => {
     const { r, ws } = await ready();
-    const pending = r.room.applyPermissions(BUILDING, OPEN);
+    const pending = r.room.applyPermissions(BUILDING, OPEN, true);
     await confirm(r, ws, status, "motivo");
     expect(await pending).toEqual({ ok: false, status: code, error: "motivo" });
     expect(terminalEnabled(r)).toBe(0);
@@ -830,18 +830,51 @@ describe("permisos gestionados desde el panel", () => {
 
   it("un servidor no gestionado, sin conexión o con otro cambio en curso no recibe nada", async () => {
     const plain = await ready(hello());
-    expect(await plain.r.room.applyPermissions(BUILDING, OPEN)).toMatchObject({ ok: false, status: 409 });
+    expect(await plain.r.room.applyPermissions(BUILDING, OPEN, true)).toMatchObject({ ok: false, status: 409 });
     expect(plain.ws.sent).toEqual([]);
-    expect(await plain.r.room.applyPermissions(OTHER, OPEN)).toMatchObject({ ok: false, status: 409 });
+    expect(await plain.r.room.applyPermissions(OTHER, OPEN, true)).toMatchObject({ ok: false, status: 409 });
 
     const { r, ws } = await ready();
-    const first = r.room.applyPermissions(BUILDING, OPEN);
-    expect(await r.room.applyPermissions(BUILDING, OFF)).toMatchObject({ ok: false, status: 429 });
+    const first = r.room.applyPermissions(BUILDING, OPEN, true);
+    expect(await r.room.applyPermissions(BUILDING, OFF, false)).toMatchObject({ ok: false, status: 429 });
     await confirm(r, ws);
     expect(await first).toMatchObject({ ok: true });
-    const next = r.room.applyPermissions(BUILDING, OFF);
+    const next = r.room.applyPermissions(BUILDING, OFF, false);
     await confirm(r, ws);
     expect(await next).toMatchObject({ ok: true });
+  });
+
+  it("ataque: sin contraseña verificada no se abre nada aunque la ruta decidiera con un estado viejo", async () => {
+    const { r, ws } = await ready();
+    expect(await r.room.applyPermissions(BUILDING, OPEN, false)).toMatchObject({ ok: false, status: 409 });
+    expect(ws.sent).toEqual([]);
+    // Tampoco la terminal sola: el connector la permite, pero está cerrada en el panel.
+    const pty = await ready(managedHello({ allowPty: true }));
+    expect(await pty.r.room.applyPermissions(BUILDING, { ...OFF, allowPty: true }, false)).toMatchObject({ ok: false, status: 409 });
+    expect(terminalEnabled(pty.r)).toBe(0);
+  });
+
+  it("ataque: al reconectar no acepta cambios hasta que el connector declara sus permisos", async () => {
+    const { r } = await ready(managedHello({ allowActions: true, fileRoots: ["/"], filesWrite: true }));
+    const stale: ConnectorPermissions = { allowActions: true, allowPty: false, fileRoots: ["/"], filesWrite: true };
+    const ws = await connect(r); // reinstalado con todo apagado; su hello aún no ha llegado
+    expect(await r.room.applyPermissions(BUILDING, stale, false)).toMatchObject({ ok: false, status: 409 });
+    await send(r, ws, { type: "heartbeat", metrics: null, hermes: null });
+    expect(await r.room.applyPermissions(BUILDING, stale, false)).toMatchObject({ ok: false, status: 409 });
+    await send(r, ws, managedHello());
+    expect(await r.room.applyPermissions(BUILDING, stale, false)).toMatchObject({ ok: false, status: 409 });
+    expect(sentTypes(ws).filter((m) => m["type"] === "permissions.set")).toEqual([]);
+  });
+
+  it("repetir lo que ya hay no ocupa al connector, pero apagarlo todo se envía siempre", async () => {
+    const actions = { ...OFF, allowActions: true };
+    const { r, ws } = await ready(managedHello({ allowActions: true }));
+    expect(await r.room.applyPermissions(BUILDING, actions, false)).toMatchObject({ ok: true, capabilities: actions });
+    expect(ws.sent).toEqual([]);
+    const off = await ready();
+    const pending = off.r.room.applyPermissions(BUILDING, OFF, false);
+    await confirm(off.r, off.ws);
+    expect(await pending).toMatchObject({ ok: true });
   });
 
   it("un connector anterior sigue funcionando: no gestionado, y `capabilities` sin allowPty no lo cambia", async () => {

@@ -28,6 +28,8 @@ export interface ConnectorAttachment {
   kind: "connector";
   connectorId: string;
   buildingId: string;
+  /** Esta conexión ya declaró sus permisos (hello guardado). Hasta entonces los que constan son de la anterior. */
+  announced?: true;
 }
 
 export interface TerminalAttachment {
@@ -108,7 +110,7 @@ export function attachmentOf(ws: WebSocket): SocketAttachment {
   if (raw["kind"] === "connector") {
     const connectorId = raw["connectorId"];
     const buildingId = raw["buildingId"];
-    if (typeof connectorId === "string" && typeof buildingId === "string") return { kind: "connector", connectorId, buildingId };
+    if (typeof connectorId === "string" && typeof buildingId === "string") return { kind: "connector", connectorId, buildingId, ...(raw["announced"] === true ? { announced: true } : {}) };
   }
   if (raw["kind"] === "terminal") {
     const buildingId = raw["buildingId"];

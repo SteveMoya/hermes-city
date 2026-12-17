@@ -439,7 +439,9 @@ Fase 5 (migración 0007) y ampliaciones posteriores. Contrato en `src/lib/admin-
   (403, o 429 con el mismo contador que el login) → auditoría `permission.update` → `permissions.set`. Una
   carpeta nueva cuenta como apertura aunque esté dentro de otra ya abierta: podría ser un enlace hacia fuera.
   Con Cloudflare Access no hay contraseña que comprobar. `WorldRoom.applyPermissions` admite un cambio a la
-  vez por servidor (429), espera 15 s (504) y responde con lo que el connector anunció. Quitar la terminal
+  vez por servidor (429), vuelve a comprobar si el cambio abre algo con el estado vigente (409 si la ruta
+  decidió con uno viejo), espera 15 s (504) y responde con lo que el connector anunció. No acepta cambios
+  hasta que la conexión actual haya enviado su `hello`. Quitar la terminal
   cierra las PTY antes de enviar la orden; activarla solo surte efecto tras la confirmación.
 - **Ajustes.** `PUT /api/buildings/:id/settings` `{autoUpdate, autoUpdateHour}` (sin fila:
   desactivado, 04:00) se audita como `settings.update` antes de guardar y se envía al connector como
@@ -782,3 +784,5 @@ autenticación es la sesión propia de §12.
 | 2026-12-17 | El modo gestionado lo decide `run --managed` en la unidad de systemd (de root), no `connector.json`. `Managed` en ese fichero solo dice quién fijó los permisos guardados; sin `--managed`, `permissions.set` se rechaza | `connector.json` es escribible por el usuario del servicio: si decidiera el modo, ese usuario podría pasar un servidor de `--locked` a gestionado |
 | 2026-12-17 | En modo gestionado la instalación deja siempre el helper de root y la unidad sin `NoNewPrivileges`, `ProtectSystem` ni `PrivateTmp`, y sudoers autoriza el helper entero en vez de enumerar subcomandos | Sin ellos, activar las acciones exigiría reinstalar, que es lo que se quería evitar. La lista cerrada y la validación viven en el helper, que es de root; enumerarla también en sudoers hizo fallar `clean-cache` con `sudo: a password is required` tras un `self-update` |
 | 2026-12-17 | Una instalación anterior no hereda permisos al pasar a modo gestionado: quedan apagados salvo los flags que se pasen. El instalador comprueba que el binario admite `--managed` antes de cambiar nada | Un permiso heredado en silencio sería uno que nadie confirmó en el panel. Consecuencia para el despliegue: primero la Release del connector, después la migración `0013_connector_permissions.sql` y por último el Worker, que es quien sirve `install.sh` |
+| 2026-12-17 | Si un cambio abre permisos lo decide la ruta Y lo repite `WorldRoom.applyPermissions` dentro de su turno, con el estado vigente y solo si la conexión actual ya envió su `hello` | La ruta lee D1, que tras una reinstalación conserva unos milisegundos los permisos anteriores: repitiendo en ese hueco el estado viejo, una cookie robada reabría todo sin contraseña (reproducido en la verificación) |
+| 2026-12-17 | `install.sh` hace `systemctl enable` y `restart` en vez de `enable --now` | `enable --now` no toca un servicio activo: al reinstalar seguía el proceso viejo, así que `--locked` decía «bloqueado» con el modo gestionado aún en marcha |

@@ -392,6 +392,15 @@ else
   rm -f "$SUDOERS" "$HELPER"
 fi
 
+# --- ClamAV opcional -------------------------------------------------------------------------------
+# Antes del registro: puede tardar minutos, y entre guardar los permisos y reiniciar no debe pasar tiempo.
+if [ "$WITH_CLAMAV" -eq 1 ]; then
+  if command -v apt-get >/dev/null 2>&1; then apt-get install -y clamav >/dev/null
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y clamav clamav-update >/dev/null
+  elif command -v pacman >/dev/null 2>&1; then pacman -S --noconfirm clamav >/dev/null
+  else log "aviso: gestor de paquetes desconocido, ClamAV no se instaló"; fi
+fi
+
 # --- Registro --------------------------------------------------------------------------------------
 # Un `--token` significa «regístrame ahora»: sustituye el registro guardado. Conservarlo era el fallo
 # que dejaba un servidor muerto tras desinstalar sin --purge (o tras revocar): el servicio arrancaba con
@@ -490,17 +499,14 @@ fi
 } > "$UNIT"
 chmod 0644 "$UNIT"
 
-# --- ClamAV opcional -------------------------------------------------------------------------------
-if [ "$WITH_CLAMAV" -eq 1 ]; then
-  if command -v apt-get >/dev/null 2>&1; then apt-get install -y clamav >/dev/null
-  elif command -v dnf >/dev/null 2>&1; then dnf install -y clamav clamav-update >/dev/null
-  elif command -v pacman >/dev/null 2>&1; then pacman -S --noconfirm clamav >/dev/null
-  else log "aviso: gestor de paquetes desconocido, ClamAV no se instaló"; fi
-fi
-
 systemctl daemon-reload
-systemctl enable --now "$UNIT_NAME"
-# `enable --now` devuelve 0 aunque el servicio muera al instante (registro rechazado, configuración
+systemctl enable "$UNIT_NAME"
+# `restart` y no `enable --now`: en una reinstalación el servicio ya está activo y seguiría corriendo el
+# proceso viejo con su modo y sus permisos anteriores. Va al final: si esto se lanzó desde la terminal del
+# panel, el reinicio la corta, pero systemd ya tiene la orden y el servicio vuelve.
+log "reiniciando el connector (si usas la terminal del panel, se cortará ahora)"
+systemctl restart "$UNIT_NAME" || true
+# `restart` devuelve 0 aunque el servicio muera al instante (registro rechazado, configuración
 # inválida). Sin comprobarlo, el instalador decía «listo» con el conector caído.
 if command -v systemctl >/dev/null 2>&1; then
   tries=0

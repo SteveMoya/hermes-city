@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -164,6 +165,14 @@ func (s *wsSession) setPermissions(msg inboundMessage) {
 	if err != nil {
 		s.actions.emitResult(msg.ActionID, "rejected", err.Error())
 		return
+	}
+	// Una carpeta que en realidad es un enlace a / no se abre (setFileAccess la descarta): se dice, en
+	// vez de confirmar algo que no va a funcionar.
+	for _, root := range p.FileRoots {
+		if resolved, err := filepath.EvalSymlinks(root); err == nil && root != "/" && resolved == "/" {
+			s.actions.emitResult(msg.ActionID, "rejected", "La carpeta "+root+" es un enlace a todo el sistema: elige «todo el sistema» si es lo que quieres")
+			return
+		}
 	}
 	if err := s.perms.save(p); err != nil {
 		s.log.Error("no se pudieron guardar los permisos", "error", err)
