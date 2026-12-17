@@ -46,7 +46,7 @@ test("actualizar el connector exige escribir el nombre y queda en el historial",
 test("sin allowActions el botón queda deshabilitado con el motivo", async ({ page }) => {
   const mock = await installMockApi(page, { authed: true, buildings: [makeBuilding(1, { connector: ONLINE })] });
   // Sin --allow-actions el connector no tiene helper: la acción no se puede pedir.
-  mock.admin.bundles.set("srv-1", defaultBundle("srv-1", { capabilities: { allowActions: false, packageManager: "apt", clamav: true } }));
+  mock.admin.bundles.set("srv-1", defaultBundle("srv-1", { capabilities: { managed: false, allowPty: false, fileRoots: [], filesWrite: false, allowActions: false, packageManager: "apt", clamav: true } }));
   await page.goto("/?source=api");
   await expect(page.locator("[data-ready='true']")).toHaveCount(1, { timeout: 30_000 });
   await page.getByTestId("admin-servers").click();

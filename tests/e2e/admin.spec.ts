@@ -185,25 +185,13 @@ test("asistente: crea el servidor y los pisos y muestra el comando de instalaci�
   // Paso final: comandos exactos y estado en vivo.
   await expect(page.getByTestId("install-register")).toContainText("agents-city-connector register --url '");
   await expect(page.getByTestId("install-register")).toContainText("--token 'tok_E2E_123'");
-  await expect(page.getByTestId("install-run")).toHaveText("agents-city-connector run");
+  await expect(page.getByTestId("install-run")).toHaveText("agents-city-connector run --managed");
   await expect(page.getByTestId("install-countdown")).toContainText(/Caduca en 9:5\d|Caduca en 10:00/);
   await expect(page.getByTestId("install-status")).toHaveAttribute("data-connected", "false");
 
-  // Ficheros: la elección se traduce en flags del comando que se pega en el servidor.
-  await expect(page.getByTestId("install-oneliner")).not.toContainText("--allow-files");
-  await page.getByTestId("install-files-mode").selectOption("all");
-  await expect(page.getByTestId("install-oneliner")).toContainText("--allow-files-all");
-  // El almacenamiento es una acción: el comando lo dice en vez de que lo active el instalador por detrás.
-  await expect(page.getByTestId("install-oneliner")).toContainText("--allow-actions");
-  await page.getByTestId("install-files-write").check();
-  await expect(page.getByTestId("install-oneliner")).toContainText("--allow-files-all --allow-files-write");
-  await page.getByTestId("install-files-mode").selectOption("list");
-  await page.getByTestId("install-files-dirs").fill("/var/www, /srv/app");
-  await expect(page.getByTestId("install-oneliner")).toContainText("--allow-files /var/www,/srv/app");
-  await expect(page.getByTestId("install-oneliner")).not.toContainText("--allow-files-all");
-  // Lo que no puede ir en un comando con sudo se descarta solo (aquí, la ruta relativa).
-  await page.getByTestId("install-files-dirs").fill("/var/www, srv/relativa");
-  await expect(page.getByTestId("install-oneliner")).toContainText("--allow-files /var/www --allow-files-write");
+  // Los permisos no van en el comando: empiezan apagados y se activan en la pestaña «Permisos».
+  await expect(page.getByTestId("install-oneliner")).not.toContainText("--allow-");
+  await expect(page.getByTestId("install-permissions-note")).toContainText("«Permisos»");
   await page.screenshot({ path: `${CAPTURES}/16-asistente-instalar.png` });
 
   const created = mock.requests.find((r) => r.method === "POST" && r.path === "/api/buildings");

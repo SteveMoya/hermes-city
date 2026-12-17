@@ -154,11 +154,16 @@ test("vistas: pestañas accesibles con flechas y datos de cada una (con capturas
   await expect(page.getByTestId("reboot-needed")).toBeVisible();
   await page.screenshot({ path: `${CAPTURES}/24-vista-energia.png` });
 
-  // Circular: de Energía vuelve a Actualizaciones; Home/End.
+  // Permisos
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByTestId("tab-permissions")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("permissions-tab")).toBeVisible();
+
+  // Circular: de Permisos vuelve a Actualizaciones; Home/End.
   await page.keyboard.press("ArrowRight");
   await expect(page.getByTestId("tab-updates")).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("End");
-  await expect(page.getByTestId("tab-power")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("tab-permissions")).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("Home");
   await expect(page.getByTestId("tab-updates")).toHaveAttribute("aria-selected", "true");
   expect(errors).toEqual([]);
@@ -223,7 +228,7 @@ test("liberar caché (apt): explica la orden, pide el nombre y el historial mues
 test("liberar caché (pacman, Arch/Omarchy): explica paccache y que conserva dos versiones", async ({ page }) => {
   const errors = trackErrors(page);
   const mock = await installMockApi(page, { authed: true, buildings: [makeBuilding(1, { connector: ONLINE })] });
-  mock.admin.bundles.set("srv-1", defaultBundle("srv-1", { capabilities: { allowActions: true, packageManager: "pacman", clamav: true } }));
+  mock.admin.bundles.set("srv-1", defaultBundle("srv-1", { capabilities: { managed: false, allowPty: false, fileRoots: [], filesWrite: false, allowActions: true, packageManager: "pacman", clamav: true } }));
   await page.goto("/?source=api");
   await ready(page);
   await openAdminView(page);
@@ -275,7 +280,7 @@ test("seguridad: sin ClamAV se dice y no se simula resultado", async ({ page }) 
   mock.admin.bundles.set(
     "srv-1",
     defaultBundle("srv-1", {
-      capabilities: { allowActions: true, packageManager: "apt", clamav: false },
+      capabilities: { managed: false, allowPty: false, fileRoots: [], filesWrite: false, allowActions: true, packageManager: "apt", clamav: false },
       security: { engine: "clamav", available: false, lastScan: null, measuredAt: new Date().toISOString() },
     }),
   );
@@ -371,12 +376,12 @@ test("energía: reiniciar pide el nombre, muestra «Reiniciando…» y vuelve al
 test("sin allowActions: solo lectura con la explicación y botones con aria-disabled", async ({ page }) => {
   const errors = trackErrors(page);
   const mock = await installMockApi(page, { authed: true, buildings: [makeBuilding(1, { connector: ONLINE })] });
-  mock.admin.bundles.set("srv-1", defaultBundle("srv-1", { capabilities: { allowActions: false, packageManager: "apt", clamav: true } }));
+  mock.admin.bundles.set("srv-1", defaultBundle("srv-1", { capabilities: { managed: false, allowPty: false, fileRoots: [], filesWrite: false, allowActions: false, packageManager: "apt", clamav: true } }));
   await page.goto("/?source=api");
   await ready(page);
   await openAdminView(page);
 
-  await expect(page.getByTestId("readonly-notice")).toContainText("--allow-actions");
+  await expect(page.getByTestId("readonly-notice")).toContainText("«Permisos»");
   // Los datos medidos siguen visibles.
   await expect(page.getByTestId("updates-count")).toHaveText("3");
   for (const id of ["btn-check-updates", "btn-apply-updates", "btn-clean-cache", "auto-update-switch"]) {

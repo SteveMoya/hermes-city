@@ -11,8 +11,8 @@ import {
   matchSkinPalette,
   floorPayloads,
   installCommands,
+  reinstallCommand,
   moveFloor,
-  sanitizeFileDirs,
   nextFloorPosition,
   sessionExpiry,
   validateServerStep,
@@ -64,7 +64,7 @@ describe("instalación", () => {
   it("dos comandos: register con origen y token, y run (sin --allow-pty por defecto)", () => {
     const cmd = installCommands("https://agents.city", "tok_123");
     expect(cmd.register).toBe("agents-city-connector register --url 'https://agents.city' --token 'tok_123'");
-    expect(cmd.run).toBe("agents-city-connector run");
+    expect(cmd.run).toBe("agents-city-connector run --managed");
     expect(cmd.run).not.toContain("--allow-pty");
   });
 
@@ -74,18 +74,17 @@ describe("instalación", () => {
     expect(cmd.scriptUrl).toBe("https://agents.city/install.sh");
   });
 
-  it("las casillas añaden --allow-pty y --allow-actions al comando principal y a la vía manual", () => {
-    const cmd = installCommands("https://agents.city", "tok_123", { allowPty: true, allowActions: true });
-    expect(cmd.oneLiner.endsWith("--token 'tok_123' --allow-pty --allow-actions")).toBe(true);
-    expect(cmd.register).toBe("agents-city-connector register --url 'https://agents.city' --token 'tok_123' --allow-actions");
-    expect(cmd.run).toBe("agents-city-connector run --allow-pty --allow-actions");
-    const pty = installCommands("https://agents.city", "tok_123", { allowPty: true });
-    expect(pty.oneLiner).toContain("--allow-pty");
-    expect(pty.oneLiner).not.toContain("--allow-actions");
+  it("ningún comando lleva permisos: se activan en el panel", () => {
+    const cmd = installCommands("https://agents.city", "tok_123");
+    for (const line of [cmd.oneLiner, cmd.register, cmd.run]) expect(line).not.toContain("--allow-");
+  });
+
+  it("reinstalar conserva el registro: sin --token", () => {
+    expect(reinstallCommand("https://agents.city")).toBe("curl -fsSL 'https://agents.city/install.sh' | sudo sh -s -- --url 'https://agents.city'");
   });
 
   it("el token aparece una sola vez y solo detrás de --token", () => {
-    const cmd = installCommands("https://agents.city", "tok_UNIQUE", { allowPty: true, allowActions: true });
+    const cmd = installCommands("https://agents.city", "tok_UNIQUE");
     for (const line of [cmd.oneLiner, cmd.register]) {
       expect(line.split("tok_UNIQUE")).toHaveLength(2);
       expect(line).toContain("--token 'tok_UNIQUE'");
@@ -167,40 +166,5 @@ describe("paletas de aspecto del edificio", () => {
 
   it("la paleta por defecto del asistente es una de las predefinidas", () => {
     expect(matchSkinPalette(DEFAULT_DRAFT.facadeColor, DEFAULT_DRAFT.accentColor)).not.toBeNull();
-  });
-});
-
-describe("comando de instalación con ficheros (Fase 8)", () => {
-  it("sin ficheros no aparece ningún flag de almacenamiento", () => {
-    const cmd = installCommands("https://agents.city", "tok_1");
-    expect(cmd.oneLiner).not.toContain("--allow-files");
-  });
-
-  it("carpetas concretas: --allow-files con la lista y --allow-actions implícito", () => {
-    const cmd = installCommands("https://agents.city", "tok_1", { allowFiles: ["/var/www", "/srv/app"] });
-    expect(cmd.oneLiner.endsWith("--allow-actions --allow-files /var/www,/srv/app")).toBe(true);
-    expect(cmd.register).toContain("--allow-files /var/www,/srv/app");
-    // La unidad no necesita los flags: se guardan al registrar.
-    expect(cmd.run).not.toContain("--allow-files");
-  });
-
-  it("todo el sistema usa --allow-files-all y nunca una lista", () => {
-    const cmd = installCommands("https://agents.city", "tok_1", { allowFilesAll: true, allowFiles: ["/srv"] });
-    expect(cmd.oneLiner).toContain("--allow-files-all");
-    expect(cmd.oneLiner).not.toContain("--allow-files ");
-    expect(cmd.oneLiner).toContain("--allow-actions");
-  });
-
-  it("--allow-files-write solo aparece si hay raíces declaradas", () => {
-    const sinRaiz = installCommands("https://agents.city", "tok_1", { allowFilesWrite: true });
-    expect(sinRaiz.oneLiner).not.toContain("--allow-files-write");
-    const conRaiz = installCommands("https://agents.city", "tok_1", { allowFiles: ["/srv"], allowFilesWrite: true });
-    expect(conRaiz.oneLiner.endsWith("--allow-files /srv --allow-files-write")).toBe(true);
-    const conTodo = installCommands("https://agents.city", "tok_1", { allowFilesAll: true, allowFilesWrite: true });
-    expect(conTodo.oneLiner.endsWith("--allow-files-all --allow-files-write")).toBe(true);
-  });
-
-  it("descarta carpetas que no pueden ir en un comando con sudo", () => {
-    expect(sanitizeFileDirs([" /srv/app ", "srv/relativa", "/", "/srv/../etc", "/srv/ap p", "/srv/a;b", "/srv/app"])).toEqual(["/srv/app"]);
   });
 });

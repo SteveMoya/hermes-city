@@ -23,11 +23,6 @@ export default function InstallStep({ buildingId, connector, buildingVisible, au
   const action = useAction();
   const [token, setToken] = useState<ConnectorTokenResponse | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
-  const [allowPty, setAllowPty] = useState(false);
-  const [allowActions, setAllowActions] = useState(false);
-  const [filesMode, setFilesMode] = useState<"none" | "list" | "all">("none");
-  const [filesDirs, setFilesDirs] = useState("");
-  const [filesWrite, setFilesWrite] = useState(false);
   const now = useTicker(token !== null, 1000);
   const remaining = token ? Date.parse(token.expiresAt) - now : 0;
   const expired = token !== null && remaining <= 0;
@@ -49,15 +44,7 @@ export default function InstallStep({ buildingId, connector, buildingVisible, au
     // eslint-disable-next-line react-hooks/exhaustive-deps -- solo al montar
   }, []);
 
-  const commands = token
-    ? installCommands(window.location.origin, token.token, {
-        allowPty,
-        allowActions,
-        allowFilesAll: filesMode === "all",
-        allowFiles: filesMode === "list" ? filesDirs.split(",") : [],
-        allowFilesWrite: filesWrite,
-      })
-    : null;
+  const commands = token ? installCommands(window.location.origin, token.token) : null;
   const copy = async (label: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -76,59 +63,16 @@ export default function InstallStep({ buildingId, connector, buildingVisible, au
   return (
     <div className="space-y-3" data-testid="install-step">
       <p className="text-xs leading-relaxed text-ink">
-        Pega esta línea en el servidor que quieres vigilar: instala el connector como servicio, con su propio usuario sin privilegios. El
-        token es de un solo uso y caduca en 10 minutos; si caduca, genera otro.
+        Pega esta línea en el servidor que quieres vigilar: instala el connector como servicio. El token es de un solo uso y caduca en 10
+        minutos; si caduca, genera otro.
+      </p>
+      <p className="text-[11px] leading-relaxed text-ink-dim" data-testid="install-permissions-note">
+        Solo podrá enviar métricas y agentes: las acciones, la terminal completa y los ficheros empiezan apagados y se activan después, en la
+        pestaña «Permisos» del servidor. Para que el servidor no acepte esos cambios desde el panel, añade <code>--locked</code>.
       </p>
 
       {commands && token && (
         <div className="space-y-2">
-          <div className="space-y-1">
-            <label className="flex items-center gap-2 text-[11px] text-ink">
-              <input type="checkbox" data-testid="install-allow-pty" checked={allowPty} onChange={(e) => setAllowPty(e.target.checked)} />
-              Terminal completa (<code>--allow-pty</code>)
-            </label>
-            <label className="flex items-center gap-2 text-[11px] text-ink">
-              <input type="checkbox" data-testid="install-allow-actions" checked={allowActions} onChange={(e) => setAllowActions(e.target.checked)} />
-              Acciones de administración (<code>--allow-actions</code>: actualizar, antivirus, reiniciar, procesos)
-            </label>
-          </div>
-          <div className="space-y-1 border-t border-line pt-2">
-            <label className="flex flex-wrap items-center gap-2 text-[11px] text-ink">
-              Ficheros del servidor
-              <select
-                data-testid="install-files-mode"
-                value={filesMode}
-                onChange={(e) => setFilesMode(e.target.value === "all" ? "all" : e.target.value === "list" ? "list" : "none")}
-                className="border border-line bg-night px-2 py-1 text-[11px] text-ink"
-              >
-                <option value="none">sin ficheros</option>
-                <option value="list">carpetas concretas</option>
-                <option value="all">todo el sistema</option>
-              </select>
-            </label>
-            {filesMode === "list" && (
-              <input
-                type="text"
-                data-testid="install-files-dirs"
-                value={filesDirs}
-                onChange={(e) => setFilesDirs(e.target.value)}
-                placeholder="/var/www,/srv/app"
-                className="w-full border border-line bg-night px-2 py-1 text-[11px] text-ink"
-              />
-            )}
-            {filesMode !== "none" && (
-              <label className="flex items-center gap-2 text-[11px] text-ink">
-                <input type="checkbox" data-testid="install-files-write" checked={filesWrite} onChange={(e) => setFilesWrite(e.target.checked)} />
-                Permitir escribir (<code>--allow-files-write</code>)
-              </label>
-            )}
-            {filesMode !== "none" && (
-              <p className="text-[10px] leading-relaxed text-ink-dim">
-                Ver y descargar funciona en todo lo declarado; escribir sigue limitado por el usuario del servicio, así que sin root no se
-                escribe en <code>/etc</code> ni en <code>/usr</code>. Con ficheros activos, el instalador añade <code>--allow-actions</code>.
-              </p>
-            )}
-          </div>
           <div>
             <p className="text-[11px] uppercase tracking-[0.14em] text-ink-dim">Instalar con una línea</p>
             <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-all border border-line bg-night p-2 text-[11px] leading-relaxed text-ink">

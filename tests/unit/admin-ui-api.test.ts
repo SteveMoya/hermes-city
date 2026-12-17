@@ -114,7 +114,7 @@ describe("errores HTTP", () => {
     const error = await requestAction("b1", { action: "reboot", confirm: "x" }, { fetchImpl }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).status).toBe(409);
-    expect((error as ApiError).message).toMatch(/--allow-actions/);
+    expect((error as ApiError).message).toMatch(/«Permisos»/);
   });
   it("422: usa el texto del Worker si lo hay y, si no, uno genérico", async () => {
     const a = fakeFetch({ status: 422, body: { error: "El nombre no coincide" } });

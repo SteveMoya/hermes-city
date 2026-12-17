@@ -195,7 +195,7 @@ test("actualización masiva: una sola confirmación que lista los servidores y u
 test("un fallo en un servidor no detiene el lote y deja su mensaje en la fila", async ({ page }) => {
   const mock = await installMockApi(page, { authed: true, buildings: fleet() });
   // server-2 no tiene las acciones activadas: el Worker rechaza la suya con 409.
-  mock.admin.bundles.set("srv-2", defaultBundle("srv-2", { capabilities: { allowActions: false, packageManager: "apt", clamav: true } }));
+  mock.admin.bundles.set("srv-2", defaultBundle("srv-2", { capabilities: { managed: false, allowPty: false, fileRoots: [], filesWrite: false, allowActions: false, packageManager: "apt", clamav: true } }));
   await page.goto("/?source=api");
   await expect(page.locator("[data-ready='true']")).toHaveCount(1, { timeout: 30_000 });
   await page.getByTestId("admin-connectors").click();

@@ -1,7 +1,7 @@
 // API y WebSockets simulados para las pruebas E2E de la Fase 4: no hace falta Worker.
 // Guarda todo lo que el navegador pide (rutas y cuerpos) para comprobar qué toca cada rol.
 import type { Page, Route, WebSocketRoute } from "@playwright/test";
-import type { ActionRecord, AppNotification, ServerAdminBundle, ServerSettings, StorageAudit, StorageEntry, StorageListing, StorageRequest } from "../../../src/lib/admin-protocol";
+import type { PermissionsUpdateRequest, ActionRecord, AppNotification, ServerAdminBundle, ServerSettings, StorageAudit, StorageEntry, StorageListing, StorageRequest } from "../../../src/lib/admin-protocol";
 
 const AT = "2026-11-26T12:00:00.000Z";
 
@@ -64,6 +64,9 @@ export interface MockStorage {
   filesDisabled: boolean;
 }
 
+/** Contraseña que el simulador acepta al activar permisos. */
+export const MOCK_PASSWORD = "clave-de-prueba";
+
 export interface MockAdmin {
   /** Por id de edificio; los no sembrados usan `defaultBundle`. */
   bundles: Map<string, ServerAdminBundle>;
@@ -71,6 +74,8 @@ export interface MockAdmin {
   /** Acciones aceptadas (para comprobar qué se pidió y con qué `confirm`). */
   actionRequests: Array<{ buildingId: string; body: unknown }>;
   settingsSaved: Array<{ buildingId: string; settings: ServerSettings }>;
+  /** Peticiones de cambio de permisos (cuerpo tal cual). */
+  permissionRequests: Array<{ buildingId: string; body: PermissionsUpdateRequest }>;
   /** Cuántas consultas devuelven «running» antes de pasar a «ok». */
   runningPolls: number;
 }
@@ -80,7 +85,7 @@ const ago = (ms: number): string => new Date(Date.now() - ms).toISOString();
 export function defaultBundle(buildingId: string, over: Partial<ServerAdminBundle> = {}): ServerAdminBundle {
   return {
     buildingId,
-    capabilities: { allowActions: true, packageManager: "apt", clamav: true },
+    capabilities: { managed: true, allowPty: false, fileRoots: [], filesWrite: false, allowActions: true, packageManager: "apt", clamav: true },
     settings: { autoUpdate: false, autoUpdateHour: 4 },
     updates: {
       manager: "apt",
@@ -317,13 +322,13 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
     credentials: { username: "steve", password: "pw-ok" },
     loginOverrides: [],
     storageLimited: false,
-    admin: { bundles: new Map(), notifications: [], actionRequests: [], settingsSaved: [], runningPolls: 1 },
+    admin: { bundles: new Map(), notifications: [], actionRequests: [], settingsSaved: [], permissionRequests: [], runningPolls: 1 },
     storage: defaultStorage(),
     pushToAdminSockets: (message) => {
       for (const s of api.sockets) if (s.path === "/ws/world") s.ws.send(JSON.stringify(message));
     },
   };
-  const admin: MockAdmin = { bundles: new Map(), notifications: [], actionRequests: [], settingsSaved: [], runningPolls: 1 };
+  const admin: MockAdmin = { bundles: new Map(), notifications: [], actionRequests: [], settingsSaved: [], permissionRequests: [], runningPolls: 1 };
   api.admin = admin;
   let counter = 100;
   const pollsLeft = new Map<string, number>();
@@ -484,6 +489,17 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
       }
       return json(route, 200, record);
     }
+    const permissionsPut = /^\/api\/buildings\/([^/]+)\/permissions$/.exec(path);
+    if (permissionsPut && method === "PUT") {
+      const id = decodeURIComponent(permissionsPut[1] ?? "");
+      const request = body as PermissionsUpdateRequest;
+      admin.permissionRequests.push({ buildingId: id, body: request });
+      // Como el Worker: la contraseña incorrecta es 403 (un 401 cerraría la sesión del panel).
+      if (request.password !== undefined && request.password !== MOCK_PASSWORD) return json(route, 403, { error: "Contraseña incorrecta" });
+      const bundle = bundleOf(id);
+      bundle.capabilities = { ...bundle.capabilities, ...request.permissions };
+      return json(route, 200, { capabilities: bundle.capabilities });
+    }
     const settingsPut = /^\/api\/buildings\/([^/]+)\/settings$/.exec(path);
     if (settingsPut && method === "PUT") {
       const id = decodeURIComponent(settingsPut[1] ?? "");
@@ -501,7 +517,7 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
       const confirm = (body as { confirm?: unknown } | null)?.confirm;
       if (!building || !input || typeof input.op !== "string") return json(route, 422, { error: "Solicitud de almacenamiento no válida" });
       const store = api.storage;
-      if (store.filesDisabled) return json(route, 409, { error: "El connector no se inició con --allow-files: no puede leer ni escribir archivos" });
+      if (store.filesDisabled) return json(route, 409, { error: "No hay carpetas abiertas en este servidor: ábrelas en la pestaña «Permisos» (o con --allow-files)" });
       if (building.connector?.status !== "online") return json(route, 409, { error: "El connector no está conectado" });
 
       switch (input.op) {

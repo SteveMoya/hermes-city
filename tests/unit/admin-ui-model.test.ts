@@ -5,6 +5,9 @@ import {
   ACTION_LABELS,
   STATUS_INFO,
   VIEW_TABS,
+  draftToPermissions,
+  effectivePermissions,
+  permissionsToDraft,
   actionAvailability,
   advanceReboot,
   autoUpdateHourLabel,
@@ -16,7 +19,7 @@ import {
   tabAfterKey,
 } from "../../src/components/admin/views/model";
 
-const caps = (over: Partial<ServerCapabilities> = {}): ServerCapabilities => ({ allowActions: true, packageManager: "apt", clamav: true, ...over });
+const caps = (over: Partial<ServerCapabilities> = {}): ServerCapabilities => ({ managed: false, allowPty: false, fileRoots: [], filesWrite: false, allowActions: true, packageManager: "apt", clamav: true, ...over });
 
 describe("confirmTypedMatches", () => {
   it("exige el nombre exacto (sin espacios sobrantes ni mayúsculas distintas)", () => {
@@ -34,7 +37,7 @@ describe("actionAvailability", () => {
   it("sin allowActions explica cómo activarlo", () => {
     const r = actionAvailability(caps({ allowActions: false }), "online");
     expect(r.enabled).toBe(false);
-    expect(r.reason).toContain("--allow-actions");
+    expect(r.reason).toContain("«Permisos»");
   });
   it("sin conexión del connector lo dice", () => {
     for (const status of ["offline", "pending", "revoked", null] as const) {
@@ -121,14 +124,40 @@ describe("advanceReboot", () => {
 
 describe("pestañas con teclado", () => {
   it("flechas, Home y End con vuelta circular", () => {
-    expect(VIEW_TABS.map((t) => t.id)).toEqual(["updates", "security", "processes", "storage", "power"]);
+    expect(VIEW_TABS.map((t) => t.id)).toEqual(["updates", "security", "processes", "storage", "power", "permissions"]);
     expect(tabAfterKey("updates", "ArrowRight")).toBe("security");
-    expect(tabAfterKey("power", "ArrowRight")).toBe("updates");
+    expect(tabAfterKey("permissions", "ArrowRight")).toBe("updates");
     expect(tabAfterKey("processes", "ArrowRight")).toBe("storage");
     expect(tabAfterKey("storage", "ArrowRight")).toBe("power");
-    expect(tabAfterKey("updates", "ArrowLeft")).toBe("power");
+    expect(tabAfterKey("updates", "ArrowLeft")).toBe("permissions");
     expect(tabAfterKey("security", "Home")).toBe("updates");
-    expect(tabAfterKey("security", "End")).toBe("power");
+    expect(tabAfterKey("security", "End")).toBe("permissions");
     expect(tabAfterKey("security", "a")).toBeNull();
+  });
+});
+
+describe("formulario de permisos", () => {
+  const draft = { allowActions: true, allowPty: false, filesMode: "list", roots: " /srv/app \n\n/var/www/\n", filesWrite: true } as const;
+
+  it("una carpeta por línea; ida y vuelta sin cambios", () => {
+    const parsed = draftToPermissions(draft);
+    expect(parsed).toEqual({ ok: true, value: { allowActions: true, allowPty: false, fileRoots: ["/srv/app", "/var/www"], filesWrite: true } });
+    if (parsed.ok) expect(draftToPermissions(permissionsToDraft(parsed.value))).toEqual(parsed);
+    const all = { allowActions: true, allowPty: true, fileRoots: ["/"], filesWrite: false };
+    expect(draftToPermissions(permissionsToDraft(all))).toEqual({ ok: true, value: all });
+  });
+
+  it("apagar las acciones apaga ficheros y escritura; sin ficheros no hay escritura", () => {
+    expect(draftToPermissions({ ...draft, allowActions: false })).toEqual({ ok: true, value: { allowActions: false, allowPty: false, fileRoots: [], filesWrite: false } });
+    expect(draftToPermissions({ ...draft, filesMode: "none" })).toMatchObject({ ok: true, value: { fileRoots: [], filesWrite: false } });
+  });
+
+  it("no deja abrir todo el sistema con una barra en la lista, ni una lista vacía o no válida", () => {
+    for (const roots of ["/", "", "srv/app", "/srv/../etc"]) expect(draftToPermissions({ ...draft, roots }).ok, roots).toBe(false);
+  });
+
+  it("la terminal solo cuenta como activa con las dos llaves", () => {
+    expect(effectivePermissions(caps({ allowPty: true }), false).allowPty).toBe(false);
+    expect(effectivePermissions(caps({ allowPty: true }), true).allowPty).toBe(true);
   });
 });

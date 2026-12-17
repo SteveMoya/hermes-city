@@ -65,7 +65,7 @@ export default function SecurityTab({
       {unavailable && (
         <p className="text-[11px] text-ink-dim">
           Instalar ClamAV ejecuta la instalación del paquete con {manager}, sin comandos a mano; la acción queda registrada en
-          la auditoría del servidor. Si el connector no está en línea o se instaló sin <code>--allow-actions</code>, el botón
+          la auditoría del servidor. Si el connector no está en línea o las acciones están desactivadas en «Permisos», el botón
           queda deshabilitado y se explica el motivo.
         </p>
       )}

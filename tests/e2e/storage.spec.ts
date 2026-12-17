@@ -155,7 +155,7 @@ test("subida: lee el fichero, avisa del límite y pide confirmación antes de es
   expect(errors).toEqual([]);
 });
 
-test("sin --allow-files: muestra el mensaje del backend y el comando que lo habilita", async ({ page }) => {
+test("sin carpetas abiertas: muestra el mensaje del backend y dónde se abren", async ({ page }) => {
   const errors = trackErrors(page);
   const mock = await openStorage(page);
   mock.storage.filesDisabled = true;
@@ -163,12 +163,8 @@ test("sin --allow-files: muestra el mensaje del backend y el comando que lo habi
   await page.getByTestId("btn-storage-audit").click();
   const hint = page.getByTestId("storage-needs-files");
   await expect(hint).toBeVisible();
-  await expect(hint).toContainText("--allow-files");
-  await expect(page.getByTestId("storage-files-command")).toContainText("--allow-files=");
-  // La vía real es el instalador con un token nuevo: los flags se guardan al registrar, y un
-  // `run --allow-files=…` en primer plano no llega al servicio.
-  await expect(page.getByTestId("storage-files-command")).toContainText("/install.sh");
-  await expect(page.getByTestId("storage-files-command")).toContainText("--token");
+  await expect(hint).toContainText("No hay carpetas abiertas");
+  await expect(hint).toContainText("pestaña «Permisos»");
 
   // No se inventa medición ni listado.
   await expect(page.getByTestId("storage-audit")).toHaveCount(0);

@@ -1,5 +1,6 @@
 // Lógica pura de las vistas de administración por servidor (sin React ni red).
-import type { ActionRecord, ActionStatus, PackageManager, ProcessInfo, ServerAction, ServerCapabilities } from "../../../lib/admin-protocol";
+import type { ActionRecord, ActionStatus, ConnectorPermissions, PackageManager, ProcessInfo, ServerAction, ServerCapabilities } from "../../../lib/admin-protocol";
+import { WHOLE_SYSTEM, checkPermissions, type PermissionsCheck } from "../../../lib/permissions";
 import type { ConnectorStatus } from "../../../lib/types";
 
 /** Confirmar escribiendo el nombre exacto del servidor (sin recortar ni ignorar mayúsculas). */
@@ -12,7 +13,7 @@ export interface Availability {
   reason: string | null;
 }
 
-export const ALLOW_ACTIONS_HINT = "Las acciones están desactivadas en este servidor: reinstala el connector con --allow-actions para activarlas.";
+export const ALLOW_ACTIONS_HINT = "Las acciones están desactivadas en este servidor: actívalas en la pestaña «Permisos».";
 
 /** ¿Se pueden pedir acciones? Si no, el motivo se muestra junto a los botones deshabilitados. */
 export function actionAvailability(capabilities: ServerCapabilities | null, connectorStatus: ConnectorStatus | null): Availability {
@@ -165,6 +166,48 @@ export function advanceReboot(state: RebootState, event: RebootEvent): RebootSta
 }
 
 /* ------------------------------------------------------------------ */
+/* Permisos                                                             */
+/* ------------------------------------------------------------------ */
+
+export type FilesMode = "none" | "list" | "all";
+
+/** Formulario de la pestaña «Permisos»: las carpetas se escriben una por línea. */
+export interface PermissionsDraft {
+  allowActions: boolean;
+  allowPty: boolean;
+  filesMode: FilesMode;
+  roots: string;
+  filesWrite: boolean;
+}
+
+/** Permisos que valen ahora: la terminal exige además la llave del servidor (`terminalEnabled`). */
+export function effectivePermissions(capabilities: ServerCapabilities, terminalEnabled: boolean): ConnectorPermissions {
+  const { allowActions, allowPty, fileRoots, filesWrite } = capabilities;
+  return { allowActions, allowPty: allowPty && terminalEnabled, fileRoots, filesWrite };
+}
+
+export function permissionsToDraft(p: ConnectorPermissions): PermissionsDraft {
+  const all = p.fileRoots.includes(WHOLE_SYSTEM);
+  return {
+    allowActions: p.allowActions,
+    allowPty: p.allowPty,
+    filesMode: all ? "all" : p.fileRoots.length > 0 ? "list" : "none",
+    roots: all ? "" : p.fileRoots.join("\n"),
+    filesWrite: p.filesWrite,
+  };
+}
+
+/** Sin acciones no hay ficheros, y sin ficheros no hay escritura: lo que queda oculto se envía apagado. */
+export function draftToPermissions(draft: PermissionsDraft): PermissionsCheck {
+  const mode = draft.allowActions ? draft.filesMode : "none";
+  const roots = mode === "all" ? [WHOLE_SYSTEM] : mode === "list" ? draft.roots.split("\n").map((line) => line.trim()).filter((line) => line !== "") : [];
+  if (mode === "list" && roots.length === 0) return { ok: false, error: "Escribe al menos una carpeta, o elige «sin ficheros»" };
+  // «Todo el sistema» se elige en la lista, para que nadie lo abra con una barra escrita por descuido.
+  if (mode === "list" && roots.includes(WHOLE_SYSTEM)) return { ok: false, error: "Para abrir «/» elige «todo el sistema»" };
+  return checkPermissions({ allowActions: draft.allowActions, allowPty: draft.allowPty, fileRoots: roots, filesWrite: mode !== "none" && draft.filesWrite });
+}
+
+/* ------------------------------------------------------------------ */
 /* Pestañas                                                             */
 /* ------------------------------------------------------------------ */
 
@@ -174,6 +217,7 @@ export const VIEW_TABS = [
   { id: "processes", label: "Procesos" },
   { id: "storage", label: "Almacenamiento" },
   { id: "power", label: "Energía" },
+  { id: "permissions", label: "Permisos" },
 ] as const;
 export type ViewTabId = (typeof VIEW_TABS)[number]["id"];
 

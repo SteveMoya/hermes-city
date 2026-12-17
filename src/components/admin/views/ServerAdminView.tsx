@@ -1,5 +1,5 @@
 // Vista de administración de un servidor: pestañas accesibles (Actualizaciones, Seguridad, Procesos,
-// Almacenamiento, Energía), acciones con sondeo hasta estado final e historial. Sin allowActions es
+// Almacenamiento, Energía, Permisos), acciones con sondeo hasta estado final e historial. Sin allowActions es
 // solo lectura. La pestaña de almacenamiento vive aquí: su canal síncrono no pasa por D1.
 import { useCallback, useEffect, useId, useReducer, useRef, useState, type KeyboardEvent } from "react";
 import { getServerAdmin, pollAction, requestAction, type ActionRequest } from "../../../lib/admin-api";
@@ -8,6 +8,7 @@ import { ApiError } from "../../../lib/api-client";
 import type { Building } from "../../../lib/types";
 import { errorText } from "../../ConnectorPanel";
 import { ErrorLine } from "../parts";
+import PermissionsTab from "./PermissionsTab";
 import PowerTab from "./PowerTab";
 import ProcessesTab from "./ProcessesTab";
 import SecurityTab from "./SecurityTab";
@@ -241,6 +242,13 @@ export default function ServerAdminView({ building, initialTab = "updates" }: { 
             {tab === t.id && t.id === "processes" && <ProcessesTab {...common} bundle={bundle} availability={availability} refresh={refreshProcesses} />}
             {tab === t.id && t.id === "storage" && <StorageTab {...common} buildingId={building.id} availability={availability} />}
             {tab === t.id && t.id === "power" && <PowerTab {...common} bundle={bundle} availability={availability} rebootPhase={reboot.phase} />}
+            {tab === t.id && t.id === "permissions" && (
+              <PermissionsTab
+                building={building}
+                capabilities={bundle.capabilities}
+                onSaved={(capabilities) => setBundle((prev) => (prev ? { ...prev, capabilities } : prev))}
+              />
+            )}
           </div>
         ))}
 

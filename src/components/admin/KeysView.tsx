@@ -124,8 +124,8 @@ function PtyGrants({ keyInfo, rows, onChanged }: { keyInfo: AgentKeyInfo; rows: 
       {open && (
         <div id={panelId} className="mt-2 space-y-2">
           <p className="text-[11px] leading-relaxed text-ink-dim">
-            El alcance no basta: la clave solo abre un shell en los servidores que permitas aquí, y solo si su connector arrancó con
-            <code className="mx-1 text-ink">--allow-pty</code>.
+            El alcance no basta: la clave solo abre un shell en los servidores que permitas aquí, y solo si tienen activada la
+            terminal completa (pestaña «Permisos» del servidor).
           </p>
           <ErrorLine message={confirming ? null : action.error} />
           {rows.length === 0 ? (

@@ -1,0 +1,73 @@
+import { expect, test, type Page } from "@playwright/test";
+import { defaultBundle, installMockApi, makeBuilding, MOCK_PASSWORD, type MockApi } from "./helpers/mock-api";
+
+// Pestaña «Permisos»: abrir algo exige nombre y contraseña; cerrarlo es inmediato; con los permisos
+// fijados por el host no hay nada que guardar y se da el comando para pasar a gestionarlos desde aquí.
+
+const CAPTURES = "tests/e2e/captures";
+const OFF = { allowActions: false, allowPty: false, fileRoots: [], filesWrite: false, packageManager: "apt" as const, clamav: true };
+
+async function openPermissions(page: Page, managed: boolean, status: "online" | "offline" = "online"): Promise<MockApi> {
+  const mock = await installMockApi(page, { authed: true, buildings: [makeBuilding(1, { connector: { id: "c-1", status } })] });
+  mock.admin.bundles.set("srv-1", defaultBundle("srv-1", { capabilities: { ...OFF, managed } }));
+  await page.goto("/?source=api");
+  await expect(page.locator("[data-ready='true']")).toHaveCount(1, { timeout: 30_000 });
+  await page.getByTestId("admin-servers").click();
+  await page.getByTestId("server-admin").first().click();
+  await page.getByTestId("tab-permissions").click();
+  await expect(page.getByTestId("permissions-tab")).toBeVisible();
+  return mock;
+}
+
+test("activar pide nombre y contraseña; una contraseña incorrecta no cierra la sesión; desactivar es directo", async ({ page }) => {
+  const mock = await openPermissions(page, true);
+  await expect(page.getByTestId("readonly-notice")).toBeVisible();
+  await expect(page.getByTestId("perm-save")).toHaveAttribute("aria-disabled", "true");
+
+  await page.getByTestId("perm-actions").check();
+  await page.getByTestId("perm-files-mode").selectOption("list");
+  await page.getByTestId("perm-roots").fill("srv/app");
+  await expect(page.getByTestId("perm-save")).toHaveAttribute("aria-disabled", "true");
+  await page.getByTestId("perm-roots").fill("/srv/app\n/var/www");
+  await page.getByTestId("perm-save").click();
+
+  const confirm = page.getByTestId("typed-confirm-confirm");
+  await expect(confirm).toBeDisabled();
+  await page.getByTestId("typed-confirm-input").fill("server-1");
+  await page.getByTestId("perm-password").fill("otra");
+  await page.screenshot({ path: `${CAPTURES}/27-permisos-confirmar.png` });
+  await confirm.click();
+  await expect(page.getByTestId("typed-confirm")).toContainText("Contraseña incorrecta");
+
+  await page.getByTestId("perm-password").fill(MOCK_PASSWORD);
+  await confirm.click();
+  await expect(page.getByTestId("typed-confirm")).toHaveCount(0);
+  await expect(page.getByTestId("perm-status")).toHaveText("Permisos aplicados en el servidor");
+  await expect(page.getByTestId("readonly-notice")).toHaveCount(0);
+  expect(mock.admin.permissionRequests.at(-1)?.body).toEqual({
+    permissions: { allowActions: true, allowPty: false, fileRoots: ["/srv/app", "/var/www"], filesWrite: false },
+    confirm: "server-1",
+    password: MOCK_PASSWORD,
+  });
+
+  await page.getByTestId("perm-actions").uncheck();
+  await page.getByTestId("perm-save").click();
+  await expect(page.getByTestId("readonly-notice")).toBeVisible();
+  await expect(page.getByTestId("typed-confirm")).toHaveCount(0);
+  expect(mock.admin.permissionRequests.at(-1)?.body).toEqual({ permissions: { allowActions: false, allowPty: false, fileRoots: [], filesWrite: false } });
+});
+
+test("bloqueado por el host: controles deshabilitados y comando de reinstalación sin token", async ({ page }) => {
+  await openPermissions(page, false);
+  await expect(page.getByTestId("permissions-locked")).toContainText("Bloqueado por el host");
+  await expect(page.getByTestId("permissions-reinstall")).toContainText("/install.sh");
+  await expect(page.getByTestId("permissions-reinstall")).not.toContainText("--token");
+  await expect(page.getByTestId("perm-actions")).toBeDisabled();
+  await expect(page.getByTestId("perm-save")).toHaveCount(0);
+});
+
+test("sin conexión se ven los últimos permisos confirmados, sin poder cambiarlos", async ({ page }) => {
+  await openPermissions(page, true, "offline");
+  await expect(page.getByTestId("permissions-offline")).toBeVisible();
+  await expect(page.getByTestId("perm-pty")).toBeDisabled();
+});

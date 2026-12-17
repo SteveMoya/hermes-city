@@ -1,6 +1,6 @@
 // Pestaña «Almacenamiento»: auditoría de espacio (S4a), explorador con descarga y subida (S4b) y
 // editor rápido con copia .bak (S4c). Todo por el canal síncrono del connector: cada cifra lleva su
-// hora de medición y, si el connector no se inició con --allow-files, se dice con el comando exacto.
+// hora de medición y, si no hay carpetas abiertas, se dice dónde se abren.
 import { useId, useMemo, useState } from "react";
 import { arrayBufferToBase64, base64ToBytes, requestStorage } from "../../../lib/admin-api";
 import {
@@ -46,28 +46,12 @@ function FileIcon() {
   );
 }
 
-/**
- * Comando que habilita el almacenamiento. Los flags se guardan al REGISTRAR, así que la vía buena es
- * volver a pasar el instalador con un token nuevo; `run --allow-files=…` solo sirve para una prueba
- * manual en primer plano (el servicio no la hereda).
- */
-function filesCommand(): string {
-  const origin = typeof window === "undefined" ? "https://<tu-servidor>" : window.location.origin;
-  return `curl -fsSL '${origin}/install.sh' | sudo sh -s -- --url '${origin}' --token '<token nuevo>' --allow-files=/var/www,/srv/app`;
-}
-
-/** El connector sin `--allow-files`: el mensaje del Worker tal cual y el comando que lo habilita. */
+/** El servidor no tiene carpetas abiertas: el mensaje del connector tal cual y dónde se abren. */
 function FilesHint({ message }: { message: string }) {
   return (
     <div role="note" data-testid="storage-needs-files" className="space-y-1.5 border border-alert px-2.5 py-2 text-xs text-alert">
       <p className="break-words">{message}</p>
-      <p className="text-ink-dim">Reinstala el connector declarando las carpetas que quieras exponer (con un token nuevo):</p>
-      <pre className="overflow-x-auto border border-line bg-night p-2 text-[11px] leading-relaxed text-ink">
-        <code data-testid="storage-files-command">{filesCommand()}</code>
-      </pre>
-      <p className="text-ink-dim">
-        Añade <code className="text-ink">--allow-files-write</code> para permitir subir ficheros y guardar cambios. El connector solo opera dentro de esas carpetas.
-      </p>
+      <p className="text-ink-dim">Las carpetas que el panel puede ver, y si puede escribir en ellas, se eligen en la pestaña «Permisos» de este servidor.</p>
     </div>
   );
 }
