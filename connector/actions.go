@@ -142,6 +142,8 @@ type helloActionsFields struct {
 	AllowActions   bool    `json:"allowActions"`
 	PackageManager *string `json:"packageManager"`
 	Clamav         bool    `json:"clamav"`
+	AllowPty       bool    `json:"allowPty"`
+	permissionFields
 }
 
 // capabilitiesMessage es el mensaje `capabilities`: el connector reanuncia lo que puede hacer sin
@@ -169,8 +171,11 @@ type actionRequest struct {
 // ActionManager ejecuta las acciones. Vive tanto como el connector (sobrevive a reconexiones);
 // cada sesión del WebSocket le entrega su función de envío con attach.
 type ActionManager struct {
-	log   *slog.Logger
+	log *slog.Logger
+	// allow (bajo mu): cambia en caliente en modo gestionado.
 	allow bool
+	// permissions completa lo que anuncia `capabilities`; nil en las pruebas que no lo necesitan.
+	permissions *permissionStore
 
 	helperPath     string
 	rebootFlagPath string
@@ -340,11 +345,37 @@ func nilablePayload(v any) any {
 
 // emitCapabilities reanuncia las capacidades sin reconectar (mensaje `capabilities` del contrato).
 func (m *ActionManager) emitCapabilities() {
-	m.emit(capabilitiesMessage{Type: "capabilities", Data: helloActionsFields{
-		AllowActions:   m.allow,
-		PackageManager: m.packageManager(),
-		Clamav:         m.hasClamAV(),
-	}})
+	data := helloActionsFields{AllowActions: m.allowed(), PackageManager: m.packageManager(), Clamav: m.hasClamAV()}
+	if m.permissions != nil {
+		data.AllowPty, data.permissionFields = m.permissions.announce()
+	}
+	m.emit(capabilitiesMessage{Type: "capabilities", Data: data})
+}
+
+// fileRoots y filesWritable leen el alcance del almacenamiento bajo mu: en modo gestionado cambia con
+// operaciones en marcha. setFileAccess sustituye la lista entera, así que quien la recibe no la ve variar.
+func (m *ActionManager) fileRoots() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.fsRoots
+}
+
+func (m *ActionManager) filesWritable() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.fsWrite
+}
+
+func (m *ActionManager) allowed() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.allow
+}
+
+func (m *ActionManager) setAllowed(allow bool) {
+	m.mu.Lock()
+	m.allow = allow
+	m.mu.Unlock()
 }
 
 func (m *ActionManager) measuredAt() string {
@@ -578,7 +609,7 @@ func (m *ActionManager) handle(msg inboundMessage) {
 		m.log.Warn("acción sin actionId válido; se ignora")
 		return
 	}
-	if !m.allow {
+	if !m.allowed() {
 		m.emitResult(msg.ActionID, "rejected", "Acciones deshabilitadas en este servidor")
 		return
 	}
@@ -842,7 +873,7 @@ func (m *ActionManager) applySettings(autoUpdate bool, hour int) {
 // tick lo llama el planificador cada minuto: actualización automática a la hora indicada (como
 // mucho una vez al día) y updates.check cada 6 h. Todo exige --allow-actions.
 func (m *ActionManager) tick(now time.Time) {
-	if !m.allow {
+	if !m.allowed() {
 		return
 	}
 	m.mu.Lock()
@@ -874,9 +905,7 @@ func (m *ActionManager) tick(now time.Time) {
 
 // schedulerLoop corre mientras dure la sesión.
 func (m *ActionManager) schedulerLoop(ctx context.Context) {
-	if !m.allow {
-		return
-	}
+	// El bucle corre siempre: el permiso puede activarse en caliente y tick lo comprueba cada vez.
 	ticker := time.NewTicker(m.tickEvery)
 	defer ticker.Stop()
 	for {

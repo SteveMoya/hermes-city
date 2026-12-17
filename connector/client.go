@@ -46,6 +46,7 @@ type connector struct {
 	metrics *MetricsSampler
 	hermes  *HermesReader
 	actions *ActionManager
+	perms   *permissionStore
 
 	// intervalos configurables solo para pruebas
 	heartbeatEvery time.Duration
@@ -56,6 +57,8 @@ type connector struct {
 
 func newConnector(cfg Config, opts runOptions, logger *slog.Logger) *connector {
 	actions := newActionManager(opts.allowActions, logger)
+	perms := newPermissionStore(cfg, opts)
+	actions.permissions = perms
 	actions.setFileAccess(opts.allowFiles, opts.allowFilesWrite)
 	return &connector{
 		cfg:            cfg,
@@ -64,6 +67,7 @@ func newConnector(cfg Config, opts runOptions, logger *slog.Logger) *connector {
 		metrics:        NewMetricsSampler(),
 		hermes:         NewHermesReader(opts.hermesHome),
 		actions:        actions,
+		perms:          perms,
 		heartbeatEvery: heartbeatInterval,
 		hermesEvery:    hermesInterval,
 		pingEvery:      pingInterval,
@@ -144,17 +148,19 @@ func (c *connector) session(parent context.Context) error {
 
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	s := &wsSession{ctx: ctx, conn: conn, log: c.log, actions: c.actions}
+	s := &wsSession{ctx: ctx, conn: conn, log: c.log, actions: c.actions, perms: c.perms}
 	s.execs = NewExecManager(s.send)
-	s.ptys = NewPTYManager(c.opts.allowPty, s.send)
+	// Los permisos vigentes, no los del arranque: pueden haber cambiado en una conexión anterior.
+	allowPty, announced := c.perms.announce()
+	s.ptys = NewPTYManager(allowPty, s.send)
 	defer s.ptys.CloseAll("connector desconectado")
 	defer s.execs.CancelAll()
 	c.actions.attach(s.send)
 	defer c.actions.detach()
 
 	host, _ := os.Hostname()
-	if err := s.send(helloMessage{Type: "hello", Version: version, Hostname: host, OS: osName(), Arch: runtime.GOARCH, AllowPty: c.opts.allowPty,
-		AllowActions: c.opts.allowActions, PackageManager: c.actions.packageManager(), Clamav: c.actions.hasClamAV()}); err != nil {
+	if err := s.send(helloMessage{Type: "hello", Version: version, Hostname: host, OS: osName(), Arch: runtime.GOARCH, AllowPty: allowPty, permissionFields: announced,
+		AllowActions: c.actions.allowed(), PackageManager: c.actions.packageManager(), Clamav: c.actions.hasClamAV()}); err != nil {
 		return err
 	}
 	// Primer heartbeat inmediato: la ciudad pasa a "online" con datos reales sin esperar 15 s.
@@ -271,6 +277,7 @@ type wsSession struct {
 	ptys  *PTYManager
 
 	actions *ActionManager
+	perms   *permissionStore
 
 	mu         sync.Mutex
 	hermesLast HermesSnapshot
@@ -344,6 +351,9 @@ func (s *wsSession) dispatch(msg inboundMessage) {
 	switch msg.Type {
 	case "action":
 		s.actions.handle(msg)
+		return
+	case "permissions.set":
+		s.setPermissions(msg)
 		return
 	case "settings":
 		if msg.AutoUpdate == nil || msg.AutoUpdateHour == nil {

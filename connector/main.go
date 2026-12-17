@@ -4,6 +4,8 @@ package main
 //
 //	agents-city-connector register --url https://… --token <un solo uso> [--config ruta]
 //	agents-city-connector run [--config ruta] [--hermes-home ruta] [--allow-pty] [--allow-actions]   (por defecto)
+//	agents-city-connector run --managed [--config ruta]      los permisos los fija el panel
+//	agents-city-connector permissions (--managed | --locked) [--allow-…]   estado inicial (instalador)
 //	agents-city-connector version
 //
 // Nunca corre como root salvo --allow-root (mínimo privilegio, IMPLEMENTATION §7).
@@ -61,6 +63,8 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return cmdRegister(args, stdout, stderr)
 	case "run":
 		return cmdRun(args, stderr)
+	case "permissions":
+		return cmdPermissions(args, stdout, stderr)
 	case "version":
 		fmt.Fprintln(stdout, version)
 		return exitOK
@@ -83,6 +87,10 @@ func usage(w io.Writer) {
   run [--config ruta] [--hermes-home ruta] [--allow-pty] [--allow-actions]
       [--allow-files=<dir1,dir2> | --allow-files-all] [--allow-files-write]
                                                              conecta y envía métricas y agentes
+  run --managed [--config ruta] [--hermes-home ruta]         igual, con los permisos que fije el panel
+  permissions (--managed | --locked) [--config ruta] [--allow-actions] [--allow-pty]
+      [--allow-files=<dir1,dir2> | --allow-files-all] [--allow-files-write]
+                                                             fija los permisos guardados (instalador)
   version                                                    muestra la versión
 
 Opciones comunes: --allow-root (desaconsejado). La terminal completa exige --allow-pty.
@@ -93,6 +101,8 @@ escaneo ClamAV e instalarlo, reinicio). Lo que exige root pasa por el helper age
 --allow-files-all abre el sistema de ficheros COMPLETO. Es un flag aparte para que se lea en el
 comando: leer todo funciona, escribir sigue limitado por el usuario del connector (sin root no se
 escribe en /etc ni en /usr, y el panel lo dice con el error real del sistema).
+--managed deja esos permisos en manos del panel de administración: todo empieza apagado, se activa
+desde agents.city y no se combina con los --allow-* de run. Sin --managed mandan los flags.
 `)
 }
 
@@ -291,6 +301,9 @@ type runOptions struct {
 	allowActions    bool
 	allowFiles      []string
 	allowFilesWrite bool
+	// managed: los permisos los fija el panel (permissions.go) y se guardan en configPath.
+	managed    bool
+	configPath string
 }
 
 func resolveHermesHome(flagValue string) string {
@@ -317,11 +330,16 @@ func cmdRun(args []string, stderr io.Writer) int {
 	allowFilesFlag := fs.String("allow-files", "", "directorios absolutos del almacenamiento, separados por comas (por defecto, los registrados)")
 	allowFilesWrite := fs.Bool("allow-files-write", false, "permite escribir dentro de --allow-files (por defecto, lo registrado)")
 	allowFilesAll := fs.Bool("allow-files-all", false, "abre el almacenamiento en TODO el sistema de ficheros (por defecto, lo registrado)")
+	managed := fs.Bool("managed", false, "los permisos los fija el panel de administración (no se combina con --allow-*)")
 	allowRoot := fs.Bool("allow-root", false, "permite ejecutar como root (desaconsejado)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
 	if refuseRoot(*allowRoot, stderr) {
+		return exitUsage
+	}
+	if *managed && permissionFlagsSet(fs) {
+		fmt.Fprintln(stderr, "--managed no se combina con --allow-*: los permisos se fijan desde el panel (o con el comando permissions)")
 		return exitUsage
 	}
 	path, err := resolveConfigPath(*configFlag)
@@ -338,15 +356,21 @@ func cmdRun(args []string, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	allowActionsResolved := resolveAllowActions(flagWasSet(fs, "allow-actions"), *allowActions, cfg.AllowActions)
-	files, filesWrite, err := resolveFileAccess(fs, *allowFilesFlag, *allowFilesWrite, *allowFilesAll, allowActionsResolved, cfg)
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return exitUsage
+	opts := runOptions{hermesHome: resolveHermesHome(*hermesHome)}
+	if *managed {
+		opts = managedOptions(cfg, opts, path, logger)
+	} else {
+		opts.allowPty = *allowPty
+		opts.allowActions = resolveAllowActions(flagWasSet(fs, "allow-actions"), *allowActions, cfg.AllowActions)
+		opts.allowFiles, opts.allowFilesWrite, err = resolveFileAccess(fs, *allowFilesFlag, *allowFilesWrite, *allowFilesAll, opts.allowActions, cfg)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return exitUsage
+		}
 	}
-	c := newConnector(cfg, runOptions{hermesHome: resolveHermesHome(*hermesHome), allowPty: *allowPty, allowActions: allowActionsResolved, allowFiles: files, allowFilesWrite: filesWrite}, logger)
+	c := newConnector(cfg, opts, logger)
 	defer c.Close()
-	logger.Info("connector arrancando", "version", version, "connector", cfg.ConnectorID, "hermesHome", c.opts.hermesHome, "allowPty", *allowPty, "allowActions", c.opts.allowActions, "allowFiles", len(c.opts.allowFiles), "allowFilesWrite", c.opts.allowFilesWrite)
+	logger.Info("connector arrancando", "version", version, "connector", cfg.ConnectorID, "hermesHome", c.opts.hermesHome, "managed", opts.managed, "allowPty", opts.allowPty, "allowActions", c.opts.allowActions, "allowFiles", len(c.opts.allowFiles), "allowFilesWrite", c.opts.allowFilesWrite)
 	err = c.Run(ctx)
 	switch {
 	case errors.Is(err, errRevoked):

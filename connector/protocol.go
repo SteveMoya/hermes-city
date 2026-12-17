@@ -35,6 +35,8 @@
 //	{"type":"pty.data","sessionId","b64"}
 //	{"type":"pty.resize","sessionId","cols","rows"}
 //	{"type":"session.close","sessionId"}          corta exec y PTY de esa sesión
+//	{"type":"permissions.set","actionId","permissions":{"allowActions","allowPty","fileRoots","filesWrite"}}
+//	  solo con --managed; responde `capabilities` y después `action.result` con el mismo actionId
 //
 // Metrics: {"cpu","ram","disk" (%),"load" (1 min),"uptimeSec","measuredAt" (ISO 8601 UTC)}.
 // HermesSnapshot: {"available","gatewayRunning","codeVersion"|null,"agents":[HermesAgent]} con
@@ -61,6 +63,7 @@ type helloMessage struct {
 	AllowActions   bool    `json:"allowActions"`
 	PackageManager *string `json:"packageManager"`
 	Clamav         bool    `json:"clamav"`
+	permissionFields
 }
 
 type heartbeatMessage struct {
@@ -112,6 +115,8 @@ type inboundMessage struct {
 	Args           json.RawMessage `json:"args"`
 	AutoUpdate     *bool           `json:"autoUpdate"`
 	AutoUpdateHour *int            `json:"autoUpdateHour"`
+	// `permissions.set` ({actionId, permissions}): solo en modo gestionado (permissions.go).
+	Permissions json.RawMessage `json:"permissions"`
 }
 
 var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)

@@ -29,6 +29,11 @@ type Config struct {
 	// propósito: un `--allow-files=/` pegado por descuido no debe abrir el servidor entero, y así el
 	// comando dice lo que hace al leerlo.
 	AllowFilesAll bool `json:"allowFilesAll,omitempty"`
+	// AllowPty solo se lee y se escribe en modo gestionado: con --locked manda el flag de la unidad.
+	AllowPty bool `json:"allowPty,omitempty"`
+	// Managed recuerda que estos permisos los fijó el modo gestionado. NO concede nada: quien decide el
+	// modo es el flag --managed de la unidad de systemd, que es de root.
+	Managed bool `json:"managed,omitempty"`
 }
 
 // parseAllowFiles valida la lista de --allow-files (rutas absolutas separadas por comas): nada de

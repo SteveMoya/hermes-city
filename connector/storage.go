@@ -140,7 +140,7 @@ type rawStorageArgs struct {
 
 // validateStorage comprueba una acción `storage.*` y sus argumentos (el Worker no es de fiar).
 func (m *ActionManager) validateStorage(action string, raw json.RawMessage) (actionRequest, string) {
-	if len(m.fsRoots) == 0 {
+	if len(m.fileRoots()) == 0 {
 		return actionRequest{}, "El connector no se inició con --allow-files"
 	}
 	var args rawStorageArgs
@@ -164,7 +164,7 @@ func (m *ActionManager) validateStorage(action string, raw json.RawMessage) (act
 		if args.Path == nil || args.Base64 != nil || args.Backup != nil {
 			return actionRequest{}, "Argumentos no válidos: se requiere path"
 		}
-		clean, reason := cleanPath(m.fsRoots, *args.Path)
+		clean, reason := cleanPath(m.fileRoots(), *args.Path)
 		if reason != "" {
 			return actionRequest{}, reason
 		}
@@ -173,14 +173,14 @@ func (m *ActionManager) validateStorage(action string, raw json.RawMessage) (act
 		if args.Path == nil || args.Base64 == nil {
 			return actionRequest{}, "Argumentos no válidos: se requieren path y base64"
 		}
-		if !m.fsWrite {
+		if !m.filesWritable() {
 			return actionRequest{}, "La escritura no está habilitada en este servidor (falta --allow-files-write)"
 		}
 		// Se acota antes de decodificar: un base64 enorme no debe llegar a memoria.
 		if len(*args.Base64) > (storageMaxWriteBytes*4/3)+8 {
 			return actionRequest{}, "El contenido supera el límite de 4 MiB"
 		}
-		clean, reason := cleanPath(m.fsRoots, *args.Path)
+		clean, reason := cleanPath(m.fileRoots(), *args.Path)
 		if reason != "" {
 			return actionRequest{}, reason
 		}
@@ -191,7 +191,7 @@ func (m *ActionManager) validateStorage(action string, raw json.RawMessage) (act
 		if args.Paths == nil || args.Path != nil || args.Base64 != nil {
 			return actionRequest{}, "Argumentos no válidos: se requiere paths"
 		}
-		if !m.fsWrite {
+		if !m.filesWritable() {
 			return actionRequest{}, "El borrado no está habilitado en este servidor (falta --allow-files-write)"
 		}
 		if len(*args.Paths) == 0 || len(*args.Paths) > storageMaxRemove {
@@ -199,7 +199,7 @@ func (m *ActionManager) validateStorage(action string, raw json.RawMessage) (act
 		}
 		clean := make([]string, 0, len(*args.Paths))
 		for _, raw := range *args.Paths {
-			c, reason := cleanPath(m.fsRoots, raw)
+			c, reason := cleanPath(m.fileRoots(), raw)
 			if reason != "" {
 				return actionRequest{}, reason
 			}
@@ -207,7 +207,7 @@ func (m *ActionManager) validateStorage(action string, raw json.RawMessage) (act
 			if c == "/" {
 				return actionRequest{}, "No se puede borrar la raíz del sistema"
 			}
-			for _, root := range m.fsRoots {
+			for _, root := range m.fileRoots() {
 				if c == root {
 					return actionRequest{}, "No se puede borrar la raíz declarada del almacenamiento"
 				}
@@ -255,7 +255,7 @@ func (m *ActionManager) storageAudit() (string, string, *StorageResponse) {
 		Usage:        usage,
 		TopDirs:      m.storageTopDirs(ctx),
 		BiggestFiles: m.storageBiggestFiles(),
-		Roots:        append([]string{}, m.fsRoots...),
+		Roots:        append([]string{}, m.fileRoots()...),
 		MeasuredAt:   m.measuredAt(),
 	}
 	percent := uint64(0)
@@ -340,7 +340,7 @@ func parseDu(out string, roots []string) []StorageDirSize {
 func (m *ActionManager) storageBiggestFiles() []StorageEntry {
 	files := []StorageEntry{}
 	visited := 0
-	for _, root := range m.fsRoots {
+	for _, root := range m.fileRoots() {
 		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				if d != nil && d.IsDir() {
@@ -421,7 +421,7 @@ func (m *ActionManager) storageEntry(dir string, de fs.DirEntry) (StorageEntry, 
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
 		resolved, err := filepath.EvalSymlinks(full)
-		if err != nil || !insideRootsResolved(m.fsRoots, resolved) {
+		if err != nil || !insideRootsResolved(m.fileRoots(), resolved) {
 			return StorageEntry{}, false
 		}
 		if info, err = os.Stat(full); err != nil {
@@ -517,7 +517,7 @@ func readAtMost(path string, limit int64) ([]byte, error) {
 // --- escritura ---
 
 func (m *ActionManager) storageWrite(req storageRequest) (string, string, *StorageResponse) {
-	if !m.fsWrite {
+	if !m.filesWritable() {
 		return "rejected", "La escritura no está habilitada en este servidor (falta --allow-files-write)", nil
 	}
 	data, err := base64.StdEncoding.DecodeString(req.Base64)
@@ -650,7 +650,7 @@ func storageFailure(prefix, path string, err error) string {
 }
 
 func (m *ActionManager) isFileRoot(path string) bool {
-	for _, root := range m.fsRoots {
+	for _, root := range m.fileRoots() {
 		if path == root {
 			return true
 		}
@@ -664,7 +664,7 @@ func ptr(s string) *string { return &s }
 // Primero se comprueba TODO y solo después se borra: un path inválido no debe dejar media lista borrada
 // sin devolver nada. `Lstat` no sigue enlaces, así que borrar un enlace borra el enlace, nunca su destino.
 func (m *ActionManager) storageRemove(req storageRequest) (string, string, *StorageResponse) {
-	if !m.fsWrite {
+	if !m.filesWritable() {
 		return "rejected", "El borrado no está habilitado en este servidor (falta --allow-files-write)", nil
 	}
 	if len(req.Paths) == 0 {

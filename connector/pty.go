@@ -95,11 +95,11 @@ func defaultShell() string {
 
 // Open arranca un shell interactivo con el tamaño pedido.
 func (m *PTYManager) Open(id string, cols, rows int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if !m.allowed {
 		return errPTYDisabled
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if _, exists := m.sessions[id]; exists {
 		return errors.New("la sesión ya tiene una terminal abierta")
 	}
@@ -237,6 +237,24 @@ func (m *PTYManager) finish(s *ptySession) {
 		delete(m.sessions, s.id)
 	}
 	_ = s.file.Close()
+}
+
+// setAllowed cambia el permiso en caliente. Primero se cierra la puerta (bajo mu, el mismo cerrojo de
+// Open) y después se cortan las sesiones abiertas: ninguna puede colarse entre medias. No espera a que
+// mueran: lo llama el bucle de lectura, que no debe pararse.
+func (m *PTYManager) setAllowed(allowed bool) {
+	m.mu.Lock()
+	m.allowed = allowed
+	var open []string
+	if !allowed {
+		for id := range m.sessions {
+			open = append(open, id)
+		}
+	}
+	m.mu.Unlock()
+	for _, id := range open {
+		m.Close(id, "terminal completa deshabilitada")
+	}
 }
 
 // CloseAll se usa al perder la conexión con el Worker. Espera (como mucho closeAllWait) a que
