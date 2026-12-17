@@ -22,6 +22,7 @@
 //   exec {sessionId, command ∈ READONLY_COMMANDS} · pty.open {sessionId, cols, rows}
 //   pty.data {sessionId, b64} · pty.resize {sessionId, cols, rows} · session.close {sessionId}
 //   permissions.set {actionId, permissions}   (solo connectors con `managed`; responde capabilities y action.result)
+//   connector.reinstall {actionId}            (solo connectors SIN `managed`; responde action.result y se reinicia)
 //   action {actionId, action, args} · settings {autoUpdate, autoUpdateHour}      (Fase 5)
 //
 // HermesSnapshot: {available, gatewayRunning, codeVersion, agents: HermesAgentReport[]}.

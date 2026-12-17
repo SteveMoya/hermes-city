@@ -341,7 +341,9 @@ export type WorkerActionMessage =
   | { type: "action"; actionId: string; action: WireAction; args: ActionArgs | StorageRequest | null }
   | { type: "settings"; autoUpdate: boolean; autoUpdateHour: number }
   /** Solo en modo gestionado. El connector responde `capabilities` y `action.result` con el mismo id. */
-  | { type: "permissions.set"; actionId: string; permissions: ConnectorPermissions };
+  | { type: "permissions.set"; actionId: string; permissions: ConnectorPermissions }
+  /** Solo SIN modo gestionado (connector >= REINSTALL_MIN_VERSION). Responde `action.result` y se reinicia. */
+  | { type: "connector.reinstall"; actionId: string };
 
 /* ------------------------------------------------------------------ */
 /* REST de administración (solo administrador, con X-AC-Client y Origin) */
@@ -355,6 +357,9 @@ export type WorkerActionMessage =
 //   PUT  /api/buildings/:id/permissions        PermissionsUpdateRequest → { capabilities: ServerCapabilities }
 //        Solo una persona (nunca una clave de agente). Si abre algo exige `confirm` (422) y `password`
 //        (403, o 429 tras demasiados intentos); 409 sin conexión o con los permisos fijados por el host.
+//   POST /api/buildings/:id/reinstall          ReinstallRequest → ReinstallResponse
+//        Pasa a gestionado un servidor instalado con una versión anterior. Solo una persona, siempre con
+//        `confirm` (422) y `password` (403/429); 409 sin conexión, ya gestionado o con las acciones apagadas.
 //   POST /api/buildings/:id/storage            StorageRequest → StorageResponse
 //        (auditoría de espacio, explorador, descarga, editor y subida; el connector acota las rutas)
 //   PUT  /api/buildings/:id/settings           ServerSettings → ServerSettings
@@ -375,6 +380,20 @@ export const ACTION_TIMEOUT_MS: Record<ServerAction, number> = {
   "clamav.install": 900_000,
   "cache.clean": 120_000,
 };
+
+/** Primera versión del connector (y de su helper) que sabe reinstalarse desde el panel. */
+export const REINSTALL_MIN_VERSION = "v0.9.0";
+
+/** Cuerpo de POST /api/buildings/:id/reinstall. */
+export interface ReinstallRequest {
+  confirm: string;
+  password?: string;
+}
+
+/** `update-required`: antes hay que pedir `connector.update` y esperar a que vuelva con la versión nueva. */
+export interface ReinstallResponse {
+  status: "restarting" | "update-required";
+}
 
 /** Cuerpo de PUT /api/buildings/:id/permissions. `confirm` y `password` solo cuentan si se abre algo. */
 export interface PermissionsUpdateRequest {

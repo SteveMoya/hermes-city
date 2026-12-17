@@ -9,6 +9,22 @@ export const WHOLE_SYSTEM = "/";
 
 export type PermissionsCheck = { ok: true; value: ConnectorPermissions } | { ok: false; error: string };
 
+/**
+ * ¿`version` (vX.Y.Z) es igual o posterior a `min`? Una versión que no tiene esa forma (compilación local)
+ * o que no se declara cuenta como posterior: el connector es quien acepta o rechaza.
+ */
+export function versionAtLeast(version: string | null, min: string): boolean {
+  const parse = (text: string): number[] | null => /^v?(\d+)\.(\d+)\.(\d+)$/.exec(text)?.slice(1).map(Number) ?? null;
+  const have = parse(version ?? "");
+  const want = parse(min);
+  if (!have || !want) return true;
+  for (let i = 0; i < 3; i++) {
+    const diff = (have[i] ?? 0) - (want[i] ?? 0);
+    if (diff !== 0) return diff > 0;
+  }
+  return true;
+}
+
 const fail = (error: string): PermissionsCheck => ({ ok: false, error });
 
 /** Ruta absoluta sin barra final, o null si no es una carpeta admisible. */

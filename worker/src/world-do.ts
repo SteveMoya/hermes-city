@@ -150,6 +150,8 @@ export const CONNECTOR_FLOOD_CLOSE = 90;
 export const PROCESS_LIST_TIMEOUT_MS = 5_000;
 /** Plazo para que el connector guarde, aplique y confirme un cambio de permisos. */
 export const PERMISSIONS_TIMEOUT_MS = 15_000;
+/** Reinstalar: el helper valida y reescribe la configuración (25 s como mucho en el connector). */
+export const REINSTALL_TIMEOUT_MS = 30_000;
 /**
  * Fase 7: espera máxima por operación del canal de almacenamiento (síncrono, sin D1). Las consultas
  * de un directorio o de un fichero son rápidas; el recorrido de la auditoría y la escritura (con su
@@ -268,6 +270,7 @@ function isKeyPtySession(value: unknown): value is KeyPtySession {
 
 /** Resultado de un cambio de permisos (permissions-route.ts): lo que confirmó el connector. */
 export type PermissionsResult = { ok: true; capabilities: ServerCapabilities } | { ok: false; status: 404 | 409 | 429 | 502 | 504; error: string };
+export type ReinstallResult = { ok: true } | { ok: false; status: 404 | 409 | 429 | 502 | 504; error: string };
 export type StorageRequestResult = { ok: true; response: StorageResponse } | { ok: false; status: 404 | 409 | 502 | 504; error: string };
 
 type PendingEntry = { kind: "agent"; data: AgentStateWrite } | { kind: "building_state"; data: BuildingStateWrite };
@@ -1535,6 +1538,56 @@ export class WorldRoom extends DurableObject<Env> {
     }
   }
 
+  /** Envía un mensaje con un id nuevo y espera su `action.result`; null si no llega a tiempo. */
+  private async askConnector(socket: WebSocket, build: (actionId: string) => ConnectorOutbound, timeoutMs: number): Promise<Extract<ConnectorInbound, { type: "action.result" }> | null> {
+    const actionId = crypto.randomUUID();
+    const answer = new Promise<Extract<ConnectorInbound, { type: "action.result" }>>((resolve) => {
+      this.storageWaiters.set(actionId, resolve);
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      this.sendToConnector(socket, build(actionId));
+      return await Promise.race([
+        answer,
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      this.storageWaiters.delete(actionId);
+    }
+  }
+
+  /**
+   * RPC: pasa el servidor a permisos gestionados (ya autorizado y auditado por la ruta, que exige siempre la
+   * contraseña). El connector responde y se reinicia: el modo nuevo lo declara su próximo `hello`.
+   */
+  async reinstallConnector(buildingId: string): Promise<ReinstallResult> {
+    if (this.permissionsBusy.has(buildingId)) return { ok: false, status: 429, error: "Ya hay un cambio de permisos en curso en este servidor." };
+    this.permissionsBusy.add(buildingId);
+    try {
+      const world = await this.ensureLoaded();
+      const building = world?.buildings.find((b) => b.id === buildingId);
+      if (!building) return { ok: false, status: 404, error: `No existe el servidor ${buildingId}` };
+      const socket = this.connectorSocket(buildingId);
+      if (!socket || building.connector?.status !== "online") return { ok: false, status: 409, error: "El connector de este servidor no está en línea." };
+      const message = await this.askConnector(socket, (actionId) => ({ type: "connector.reinstall", actionId }), REINSTALL_TIMEOUT_MS);
+      if (message === null) return { ok: false, status: 504, error: "El connector no respondió a tiempo. Recarga en un minuto para ver si el cambio llegó a hacerse." };
+      if (message.status !== "ok") {
+        return { ok: false, status: message.status === "rejected" ? 409 : 502, error: message.summary || "El servidor no se pudo reinstalar." };
+      }
+      await this.notify(
+        buildingId,
+        [{ kind: "permission.changed", severity: "warn", title: "Servidor reinstalado desde el panel", body: "Sus permisos pasan a cambiarse en la pestaña «Permisos». Conserva los que tenía." }],
+        new Date().toISOString(),
+      );
+      return { ok: true };
+    } finally {
+      this.permissionsBusy.delete(buildingId);
+    }
+  }
+
   private async applyPermissionsLocked(buildingId: string, permissions: ConnectorPermissions, openingVerified: boolean): Promise<PermissionsResult> {
     const world = await this.ensureLoaded();
     const building = world?.buildings.find((b) => b.id === buildingId);
@@ -1560,24 +1613,7 @@ export class WorldRoom extends DurableObject<Env> {
     if (same && (permissions.allowActions || permissions.allowPty)) return { ok: true, capabilities: before };
 
     if (!permissions.allowPty) await this.setTerminal(buildingId, false);
-    const actionId = crypto.randomUUID();
-    const answer = new Promise<Extract<ConnectorInbound, { type: "action.result" }>>((resolve) => {
-      this.storageWaiters.set(actionId, resolve);
-    });
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let message: Extract<ConnectorInbound, { type: "action.result" }> | null;
-    try {
-      this.sendToConnector(socket, { type: "permissions.set", actionId, permissions });
-      message = await Promise.race([
-        answer,
-        new Promise<null>((resolve) => {
-          timer = setTimeout(() => resolve(null), PERMISSIONS_TIMEOUT_MS);
-        }),
-      ]);
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-      this.storageWaiters.delete(actionId);
-    }
+    const message = await this.askConnector(socket, (actionId) => ({ type: "permissions.set", actionId, permissions }), PERMISSIONS_TIMEOUT_MS);
     if (message === null) return { ok: false, status: 504, error: "El connector no confirmó el cambio a tiempo. Recarga para ver los permisos que declara." };
     if (message.status !== "ok") {
       return { ok: false, status: message.status === "rejected" ? 409 : 502, error: message.summary || "El connector no aplicó los permisos." };

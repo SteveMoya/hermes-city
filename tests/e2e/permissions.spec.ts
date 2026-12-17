@@ -7,9 +7,9 @@ import { defaultBundle, installMockApi, makeBuilding, MOCK_PASSWORD, type MockAp
 const CAPTURES = "tests/e2e/captures";
 const OFF = { allowActions: false, allowPty: false, fileRoots: [], filesWrite: false, packageManager: "apt" as const, clamav: true };
 
-async function openPermissions(page: Page, managed: boolean, status: "online" | "offline" = "online"): Promise<MockApi> {
+async function openPermissions(page: Page, managed: boolean, status: "online" | "offline" = "online", allowActions = false): Promise<MockApi> {
   const mock = await installMockApi(page, { authed: true, buildings: [makeBuilding(1, { connector: { id: "c-1", status } })] });
-  mock.admin.bundles.set("srv-1", defaultBundle("srv-1", { capabilities: { ...OFF, managed } }));
+  mock.admin.bundles.set("srv-1", defaultBundle("srv-1", { capabilities: { ...OFF, allowActions, managed } }));
   await page.goto("/?source=api");
   await expect(page.locator("[data-ready='true']")).toHaveCount(1, { timeout: 30_000 });
   await page.getByTestId("admin-servers").click();
@@ -64,6 +64,28 @@ test("bloqueado por el host: controles deshabilitados y comando de reinstalació
   await expect(page.getByTestId("permissions-reinstall")).not.toContainText("--token");
   await expect(page.getByTestId("perm-actions")).toBeDisabled();
   await expect(page.getByTestId("perm-save")).toHaveCount(0);
+  // Con las acciones apagadas no hay helper: solo queda el comando.
+  await expect(page.getByTestId("permissions-reinstall-button")).toHaveAttribute("aria-disabled", "true");
+});
+
+test("reinstalar desde el panel: actualiza el connector, conserva los permisos y deja cambiarlos", async ({ page }) => {
+  test.setTimeout(90_000);
+  const mock = await openPermissions(page, false, "online", true);
+  await page.getByTestId("permissions-reinstall-button").click();
+  await page.getByTestId("typed-confirm-input").fill("server-1");
+  await page.getByTestId("reinstall-password").fill("otra");
+  await page.getByTestId("typed-confirm-confirm").click();
+  await expect(page.getByTestId("typed-confirm")).toContainText("Contraseña incorrecta");
+  expect(mock.requests.filter((r) => r.path.endsWith("/actions") && r.method === "POST")).toEqual([]);
+
+  await page.getByTestId("reinstall-password").fill(MOCK_PASSWORD);
+  await page.getByTestId("typed-confirm-confirm").click();
+  await expect(page.getByTestId("reinstall-step")).not.toBeEmpty();
+  await page.screenshot({ path: `${CAPTURES}/28-reinstalar.png` });
+  await expect(page.getByTestId("typed-confirm")).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.getByTestId("permissions-locked")).toHaveCount(0);
+  await expect(page.getByTestId("perm-actions")).toBeEnabled();
+  await expect(page.getByTestId("perm-actions")).toBeChecked();
 });
 
 test("sin conexión se ven los últimos permisos confirmados, sin poder cambiarlos", async ({ page }) => {

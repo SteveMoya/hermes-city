@@ -71,6 +71,7 @@ interface Room {
   alarm(): Promise<void>;
   dispatchAction(buildingId: string, actionId: string, action: ServerAction, args: unknown): Promise<boolean>;
   applyPermissions(buildingId: string, permissions: ConnectorPermissions, passwordVerified: boolean): Promise<PermissionsResult>;
+  reinstallConnector(buildingId: string): Promise<{ ok: true } | { ok: false; status: number; error: string }>;
   settingsChanged(buildingId: string, settings: { autoUpdate: boolean; autoUpdateHour: number }): Promise<void>;
   getPublicWorld(): Promise<unknown>;
   getSnapshot(): Promise<{ buildings: Array<{ id: string; metrics?: { cpu: number } | null; connector?: { lastHeartbeatAt?: string | null } | null }> } | null>;
@@ -752,6 +753,45 @@ describe("presupuesto del plan gratuito", () => {
     vi.setSystemTime(new Date(Date.now() + CONNECTOR_RATE_WINDOW_MS + 1));
     await send(r, ws, heartbeat(Date.now(), 88));
     expect((await r.room.getSnapshot())?.buildings.find((b) => b.id === BUILDING)?.metrics?.cpu).toBe(88);
+  });
+});
+
+describe("reinstalar desde el panel", () => {
+  async function asked(ws: FakeSocket): Promise<string> {
+    for (let i = 0; i < 200; i++) {
+      const found = sentTypes(ws).find((m) => m["type"] === "connector.reinstall");
+      if (found) return found["actionId"] as string;
+      await Promise.resolve();
+    }
+    throw new Error("no se envió connector.reinstall");
+  }
+  const notices = (r: Rig): unknown[] => all(r, "SELECT severity FROM notifications WHERE kind = 'permission.changed'");
+  const old = async (): Promise<{ r: Rig; ws: FakeSocket }> => {
+    const r = await rig();
+    addConnector(r);
+    const ws = await connect(r);
+    await send(r, ws, hello());
+    ws.sent.length = 0;
+    return { r, ws };
+  };
+
+  it("avisa solo cuando el servidor lo acepta, y no cruza dos peticiones", async () => {
+    const { r, ws } = await old();
+    const pending = r.room.reinstallConnector(BUILDING);
+    const actionId = await asked(ws);
+    expect(await r.room.reinstallConnector(BUILDING)).toMatchObject({ ok: false, status: 429 });
+    expect(notices(r)).toEqual([]);
+    await send(r, ws, { type: "action.result", actionId, status: "ok", summary: "listo", data: null });
+    expect(await pending).toEqual({ ok: true });
+    expect(notices(r)).toEqual([{ severity: "warn" }]);
+  });
+
+  it("un servidor bloqueado con --locked lo rechaza: llega su motivo y no hay aviso", async () => {
+    const { r, ws } = await old();
+    const pending = r.room.reinstallConnector(BUILDING);
+    await send(r, ws, { type: "action.result", actionId: await asked(ws), status: "failed", summary: "se instaló con --locked", data: null });
+    expect(await pending).toEqual({ ok: false, status: 502, error: "se instaló con --locked" });
+    expect(notices(r)).toEqual([]);
   });
 });
 

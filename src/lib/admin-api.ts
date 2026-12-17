@@ -16,6 +16,8 @@ import {
   type SecurityState,
   type ServerAction,
   type PermissionsUpdateRequest,
+  type ReinstallRequest,
+  type ReinstallResponse,
   type ServerAdminBundle,
   type ServerCapabilities,
   type ServerSettings,
@@ -339,6 +341,14 @@ export async function savePermissions(buildingId: string, request: PermissionsUp
   const parsed = isRecord(data) ? parseCapabilities(data["capabilities"]) : null;
   if (!parsed) throw new ApiError(UNEXPECTED, 200);
   return parsed;
+}
+
+/** POST /api/buildings/:id/reinstall. Los errores llegan con el mensaje del Worker, como en los permisos. */
+export async function requestReinstall(buildingId: string, request: ReinstallRequest, options: ApiOptions = {}): Promise<ReinstallResponse["status"]> {
+  const data = await requestJson("POST", `/api/buildings/${enc(buildingId)}/reinstall`, request, options);
+  const status = isRecord(data) ? data["status"] : null;
+  if (status !== "restarting" && status !== "update-required") throw new ApiError(UNEXPECTED, 200);
+  return status;
 }
 
 /* ------------------------------------------------------------------ */

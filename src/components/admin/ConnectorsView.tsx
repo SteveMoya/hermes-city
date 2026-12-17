@@ -1,8 +1,9 @@
 // Vista «Conectores»: el connector instalado de cada servidor (estado, versión y último latido
 // medidos) y su actualización en lote. El lote es un bucle en cliente sobre la acción
 // `connector.update` de siempre: la misma petición, autorizada y auditada por servidor en el Worker.
+// «Reinstalar» funciona igual, de uno en uno y con la contraseña (ver reinstall.ts).
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { pollAction, requestAction } from "../../lib/admin-api";
+import { getServerAdmin, pollAction, requestAction } from "../../lib/admin-api";
 import type { World } from "../../lib/types";
 import { relativeTime } from "../../lib/notifications-model";
 import { CONNECTOR_STATUS_INFO, ConfirmDialog, StatusChip, errorText, labelClass, useTicker } from "../ConnectorPanel";
@@ -19,9 +20,12 @@ import {
   toggleSelection,
   updatableIds,
   type BatchItem,
+  type BatchKind,
   type BatchItemStatus,
   type ConnectorRow,
 } from "./connectors-model";
+import { inputClass } from "./parts";
+import { REINSTALL_STEP_TEXT, reinstallServer, stopsBatch } from "./reinstall";
 
 export interface ConnectorsViewProps {
   world: World;
@@ -36,7 +40,7 @@ const DEMO_REASON = "Modo demo: la actualización de connectors solo funciona co
 const RESULT_INFO: Record<BatchItemStatus, { label: string; color: string }> = {
   pending: { label: "Pendiente", color: "#94A3B8" },
   running: { label: "En curso", color: "#60A5FA" },
-  ok: { label: "Actualizado", color: "#34D399" },
+  ok: { label: "Hecho", color: "#34D399" },
   error: { label: "Error", color: "#F87171" },
 };
 
@@ -150,7 +154,10 @@ export default function ConnectorsView({ world, isApi, onInstall }: ConnectorsVi
   const [selected, setSelected] = useState<string[]>([]);
   const [batch, setBatch] = useState<BatchItem[] | null>(null);
   const [running, setRunning] = useState(false);
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<BatchKind | null>(null);
+  const [kind, setKind] = useState<BatchKind>("update");
+  const [password, setPassword] = useState("");
+  const passwordId = useId();
   const now = useTicker(true, 15_000);
   const selectAllId = useId();
   const alive = useRef(true);
@@ -176,32 +183,61 @@ export default function ConnectorsView({ world, isApi, onInstall }: ConnectorsVi
   const reason = !isApi
     ? DEMO_REASON
     : running
-      ? "Hay una actualización en lote en curso."
+      ? "Hay un lote en curso."
       : updatableCount === 0
         ? "No hay ningún connector en línea que actualizar."
         : targets.length === 0
           ? "Selecciona al menos un connector en línea."
           : null;
-  const summary = batch ? batchSummary(batch) : null;
+  const summary = batch ? batchSummary(batch, kind) : null;
 
-  const launch = (): void => {
+  const closeDialog = (): void => {
+    setConfirming(null);
+    setPassword("");
+  };
+
+  const launch = (next: BatchKind): void => {
     const items = startBatch(rows, effective);
-    setConfirming(false);
+    const secret = password;
+    closeDialog();
     if (items.length === 0) return;
     setRunning(true);
+    setKind(next);
     setBatch(items);
     const signal = controller.current.signal;
+    // Contraseña incorrecta: los demás no se intentan, o el lote agotaría los intentos de la cuenta.
+    let stopped: unknown = null;
+    const update = async (item: BatchItem) => {
+      // Misma petición que la acción individual: el Worker exige el nombre del servidor en `confirm`.
+      const record = await requestAction(item.buildingId, { action: "connector.update", confirm: item.name }, { signal });
+      return outcomeOfRecord(await pollAction(item.buildingId, record.id, { signal }));
+    };
+    const reinstall = async (item: BatchItem) => {
+      if (stopped !== null) throw stopped;
+      try {
+        const { capabilities } = await getServerAdmin(item.buildingId, { signal });
+        if (capabilities.managed) return { status: "ok" as const, message: "Ya se gestionaba desde el panel" };
+        await reinstallServer({ id: item.buildingId, name: item.name }, secret, {
+          signal,
+          onStep: (step) => {
+            if (alive.current) setBatch((prev) => prev?.map((row) => (row.buildingId === item.buildingId ? { ...row, message: REINSTALL_STEP_TEXT[step] } : row)) ?? null);
+          },
+        });
+        return { status: "ok" as const, message: "Sus permisos se cambian ahora en la pestaña «Permisos»" };
+      } catch (error) {
+        if (stopsBatch(error)) stopped = error;
+        throw error;
+      }
+    };
     void runBatch(
       items,
-      async (item) => {
-        // Misma petición que la acción individual: el Worker exige el nombre del servidor en `confirm`.
-        const record = await requestAction(item.buildingId, { action: "connector.update", confirm: item.name }, { signal });
-        return outcomeOfRecord(await pollAction(item.buildingId, record.id, { signal }));
-      },
-      (next) => {
-        if (alive.current) setBatch(next);
+      next === "update" ? update : reinstall,
+      (state) => {
+        if (alive.current) setBatch(state);
       },
       (error) => (isAbort(error) ? "Seguimiento cancelado: revisa el historial del servidor." : errorText(error)),
+      // De uno en uno: si algo va mal en el primero, se ve antes de que le toque al siguiente.
+      next === "update" ? undefined : 1,
     ).then(() => {
       if (!alive.current) return;
       setRunning(false);
@@ -236,9 +272,14 @@ export default function ConnectorsView({ world, isApi, onInstall }: ConnectorsVi
           />
           Seleccionar todos los actualizables ({updatableCount})
         </label>
-        <ActionButton testId="connectors-update-selected" variant="primary" enabled={canUpdate} reason={reason} onClick={() => setConfirming(true)}>
-          Actualizar seleccionados ({targets.length})
-        </ActionButton>
+        <div className="flex flex-wrap gap-2">
+          <ActionButton testId="connectors-reinstall-selected" enabled={canUpdate} reason={reason} onClick={() => setConfirming("reinstall")}>
+            Reinstalar seleccionados ({targets.length})
+          </ActionButton>
+          <ActionButton testId="connectors-update-selected" variant="primary" enabled={canUpdate} reason={reason} onClick={() => setConfirming("update")}>
+            Actualizar seleccionados ({targets.length})
+          </ActionButton>
+        </div>
       </div>
       {!isApi && (
         <p className="text-[11px] text-ink-dim" data-testid="connectors-demo-note">{DEMO_REASON}</p>
@@ -272,18 +313,25 @@ export default function ConnectorsView({ world, isApi, onInstall }: ConnectorsVi
 
       {confirming && (
         <ConfirmDialog
-          title="Actualizar connectors"
+          title={confirming === "update" ? "Actualizar connectors" : "Reinstalar connectors"}
           testId="connectors-batch-dialog"
-          confirmLabel={`Actualizar ${targets.length} ${targets.length === 1 ? "connector" : "connectors"}`}
+          confirmLabel={`${confirming === "update" ? "Actualizar" : "Reinstalar"} ${targets.length} ${targets.length === 1 ? "connector" : "connectors"}`}
           busy={false}
           error={null}
           confirmDisabled={targets.length === 0}
-          onCancel={() => setConfirming(false)}
-          onConfirm={launch}
+          onCancel={closeDialog}
+          onConfirm={() => launch(confirming)}
         >
-          <p>
-            Se instalará la última Release firmada y se reiniciará el servicio del connector en {targets.length === 1 ? "este servidor" : `estos ${targets.length} servidores`}:
-          </p>
+          {confirming === "update" ? (
+            <p>
+              Se instalará la última Release firmada y se reiniciará el servicio del connector en {targets.length === 1 ? "este servidor" : `estos ${targets.length} servidores`}:
+            </p>
+          ) : (
+            <p>
+              Los permisos de {targets.length === 1 ? "este servidor" : `estos ${targets.length} servidores`} pasarán a cambiarse desde el panel, conservando los que tienen. Después,
+              quien tenga tu contraseña podrá activar también la terminal o los ficheros:
+            </p>
+          )}
           <ul className="max-h-40 list-inside list-disc overflow-y-auto border border-line p-2" data-testid="connectors-batch-targets">
             {targets.map((item) => (
               <li key={item.buildingId} className="break-words">
@@ -291,10 +339,32 @@ export default function ConnectorsView({ world, isApi, onInstall }: ConnectorsVi
               </li>
             ))}
           </ul>
-          <p>
-            Cada servidor pierde la conexión con el panel unos segundos. Si una Release no tiene firma válida, en ese servidor no se toca
-            nada; un fallo no detiene al resto.
-          </p>
+          {confirming === "update" ? (
+            <p>
+              Cada servidor pierde la conexión con el panel unos segundos. Si una Release no tiene firma válida, en ese servidor no se toca
+              nada; un fallo no detiene al resto.
+            </p>
+          ) : (
+            <>
+              <p>
+                Se hace de uno en uno y cada servidor pierde la conexión unos segundos. Los que ya se gestionan desde el panel no se tocan, y el
+                que no arranque vuelve solo a su configuración anterior.
+              </p>
+              <label htmlFor={passwordId} className={labelClass}>
+                Tu contraseña del panel
+              </label>
+              <input
+                id={passwordId}
+                type="password"
+                autoComplete="current-password"
+                data-testid="connectors-reinstall-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                className={inputClass}
+              />
+              <p className="text-[11px] text-ink-dim">Si entras con Cloudflare Access, déjala vacía.</p>
+            </>
+          )}
         </ConfirmDialog>
       )}
     </div>

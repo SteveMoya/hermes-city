@@ -10,9 +10,13 @@
 //      emergencia tiene que ser inmediato. Con Cloudflare Access la contraseña la custodia Access;
 //   5. auditoría.
 // La contraseña incorrecta es 403 y no 401: el panel interpreta 401 como sesión caducada.
+//
+// `POST /api/buildings/:id/reinstall` pasa a gestionado un servidor instalado con una versión anterior. Es
+// más sensible todavía (después se podrá abrir lo demás), así que nombre y contraseña se piden SIEMPRE. El
+// host sigue mandando: con --locked lo rechaza el helper de root, no esta ruta.
 import { Hono, type Context } from "hono";
-import type { PermissionsUpdateRequest } from "../../src/lib/admin-protocol";
-import { checkPermissions, permissionsExpand } from "../../src/lib/permissions";
+import { REINSTALL_MIN_VERSION, type PermissionsUpdateRequest, type ReinstallRequest, type ReinstallResponse } from "../../src/lib/admin-protocol";
+import { checkPermissions, permissionsExpand, versionAtLeast } from "../../src/lib/permissions";
 import { D1AdminRepository } from "./admin-db";
 import { AUTH_AUDIT_BUILDING } from "./audit";
 import { writeAuditEntry } from "./audit-log";
@@ -64,7 +68,7 @@ function parseBody(body: unknown): { ok: true; value: PermissionsUpdateRequest }
 
 /** Segunda comprobación de la contraseña; null si es correcta. Comparte contador con el login. */
 async function denyWrongPassword(c: Ctx, password: string | undefined): Promise<Response | null> {
-  if (password === undefined || password === "") return c.json({ error: "Escribe tu contraseña para activar permisos" }, 403);
+  if (password === undefined || password === "") return c.json({ error: "Escribe tu contraseña para confirmar" }, 403);
   const config = await loadAdminConfig(c.env);
   if (!config) return c.json({ error: "Administración no configurada" }, 503);
   const ipTag = await ipHash(c.env.SESSION_SECRET, c.req.header("CF-Connecting-IP") ?? "unknown");
@@ -122,4 +126,52 @@ permissionsRoutes.put("/api/buildings/:id/permissions", async (c) => {
   const result = await room.applyPermissions(buildingId, permissions, opens);
   if (!result.ok) return c.json({ error: result.error }, result.status);
   return c.json({ capabilities: result.capabilities });
+});
+
+function parseReinstall(body: unknown): { ok: true; value: ReinstallRequest } | { ok: false; error: string } {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return { ok: false, error: "El cuerpo debe ser un objeto JSON" };
+  const { confirm, password, ...extra } = body as Record<string, unknown>;
+  const unknown = Object.keys(extra)[0];
+  if (unknown !== undefined) return { ok: false, error: `Campo no admitido: ${unknown}` };
+  if (typeof confirm !== "string" || confirm.length > MAX_FIELD) return { ok: false, error: "confirm es obligatorio y debe ser texto" };
+  if (password !== undefined && (typeof password !== "string" || password.length > MAX_FIELD)) return { ok: false, error: "password debe ser texto" };
+  return { ok: true, value: { confirm, ...(typeof password === "string" ? { password } : {}) } };
+}
+
+permissionsRoutes.post("/api/buildings/:id/reinstall", async (c) => {
+  const denied = denyAgentKey(c);
+  if (denied) return denied;
+  const buildingId = c.req.param("id");
+  if (!isValidId(buildingId)) return c.json({ error: "id de servidor no válido" }, 400);
+  const parsed = parseReinstall(await readJson(c));
+  if (!parsed.ok) return c.json({ error: parsed.error }, 400);
+  const store = new D1AdminRepository(c.env.DB);
+  const name = await store.buildingName(c.env.WORLD_ID, buildingId);
+  if (name === null) return c.json({ error: `No existe el servidor ${buildingId}` }, 404);
+  const key = await importAuditKey(c.env.AES_KEY);
+  if (!key.ok) return c.json({ error: auditKeyErrorMessage(key.reason) }, 503);
+  if (parsed.value.confirm !== name) return c.json({ error: "Escribe el nombre exacto del servidor para confirmar" }, 422);
+  if (c.get("authKind") === "session") {
+    const wrong = await denyWrongPassword(c, parsed.value.password);
+    if (wrong) return wrong;
+  }
+
+  const [capabilities, online, version] = await Promise.all([store.getCapabilities(buildingId), store.connectorOnline(buildingId), store.connectorVersion(buildingId)]);
+  if (!online) return c.json({ error: "El connector de este servidor no está en línea." }, 409);
+  if (capabilities.managed) return c.json({ error: "Este servidor ya se gestiona desde el panel." }, 409);
+  if (!capabilities.allowActions) return c.json({ error: "Este servidor tiene las acciones de administración apagadas: reinstálalo con el comando." }, 409);
+  if (!versionAtLeast(version, REINSTALL_MIN_VERSION)) return c.json({ status: "update-required" } satisfies ReinstallResponse);
+
+  await writeAuditEntry(c.env, {
+    buildingId,
+    sessionId: null,
+    actor: c.get("actor") ?? "desconocido",
+    kind: "permission.update",
+    mode: null,
+    detail: "reinstalación desde el panel: pasa a permisos gestionados",
+  });
+  const room = c.env.WORLD_ROOM.get(c.env.WORLD_ROOM.idFromName(c.env.WORLD_ID));
+  const result = await room.reinstallConnector(buildingId);
+  if (!result.ok) return c.json({ error: result.error }, result.status);
+  return c.json({ status: "restarting" } satisfies ReinstallResponse);
 });

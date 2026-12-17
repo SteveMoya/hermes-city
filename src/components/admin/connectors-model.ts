@@ -125,14 +125,23 @@ export interface BatchSummary {
   text: string;
 }
 
-export function batchSummary(items: readonly BatchItem[]): BatchSummary {
+/** Lo que hace el lote: actualizar el connector o reinstalarlo (pasar a permisos gestionados). */
+export type BatchKind = "update" | "reinstall";
+
+const BATCH_WORDS: Record<BatchKind, { one: string; many: string; doing: string }> = {
+  update: { one: "actualizado", many: "actualizados", doing: "Actualizando connectors" },
+  reinstall: { one: "reinstalado", many: "reinstalados", doing: "Reinstalando connectors" },
+};
+
+export function batchSummary(items: readonly BatchItem[], kind: BatchKind = "update"): BatchSummary {
+  const words = BATCH_WORDS[kind];
   const ok = items.filter((item) => item.status === "ok").length;
   const failed = items.filter((item) => item.status === "error").length;
   const finished = ok + failed;
   const done = finished === items.length;
   const text = done
-    ? `Lote terminado: ${ok} ${ok === 1 ? "actualizado" : "actualizados"}, ${failed} con error.`
-    : `Actualizando connectors: ${finished} de ${items.length} terminados…`;
+    ? `Lote terminado: ${ok} ${ok === 1 ? words.one : words.many}, ${failed} con error.`
+    : `${words.doing}: ${finished} de ${items.length} terminados…`;
   return { total: items.length, ok, failed, finished, done, text };
 }
 

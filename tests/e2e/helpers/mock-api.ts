@@ -1,7 +1,7 @@
 // API y WebSockets simulados para las pruebas E2E de la Fase 4: no hace falta Worker.
 // Guarda todo lo que el navegador pide (rutas y cuerpos) para comprobar qué toca cada rol.
 import type { Page, Route, WebSocketRoute } from "@playwright/test";
-import type { PermissionsUpdateRequest, ActionRecord, AppNotification, ServerAdminBundle, ServerSettings, StorageAudit, StorageEntry, StorageListing, StorageRequest } from "../../../src/lib/admin-protocol";
+import type { PermissionsUpdateRequest, ReinstallRequest, ActionRecord, AppNotification, ServerAdminBundle, ServerSettings, StorageAudit, StorageEntry, StorageListing, StorageRequest } from "../../../src/lib/admin-protocol";
 
 const AT = "2026-11-26T12:00:00.000Z";
 
@@ -499,6 +499,17 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
       const bundle = bundleOf(id);
       bundle.capabilities = { ...bundle.capabilities, ...request.permissions };
       return json(route, 200, { capabilities: bundle.capabilities });
+    }
+    const reinstallPost = /^\/api\/buildings\/([^/]+)\/reinstall$/.exec(path);
+    if (reinstallPost && method === "POST") {
+      const id = decodeURIComponent(reinstallPost[1] ?? "");
+      const request = body as ReinstallRequest;
+      if (request.password !== MOCK_PASSWORD) return json(route, 403, { error: "Contraseña incorrecta" });
+      const bundle = bundleOf(id);
+      // Como un connector anterior: hasta que no se actualiza, no sabe reinstalarse.
+      if (!bundle.actions.some((a) => a.action === "connector.update" && a.status === "ok")) return json(route, 200, { status: "update-required" });
+      bundle.capabilities = { ...bundle.capabilities, managed: true };
+      return json(route, 200, { status: "restarting" });
     }
     const settingsPut = /^\/api\/buildings\/([^/]+)\/settings$/.exec(path);
     if (settingsPut && method === "PUT") {

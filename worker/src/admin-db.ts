@@ -105,6 +105,14 @@ export class D1AdminRepository {
   }
 
   /** ¿Hay un connector activo (no revocado) y en línea? Lo mantiene el WorldRoom en `connectors.status`. */
+  async connectorVersion(buildingId: string): Promise<string | null> {
+    const row = await this.db
+      .prepare("SELECT version FROM connectors WHERE building_id = ? AND revoked_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 1")
+      .bind(buildingId)
+      .first<{ version: string | null }>();
+    return row?.version ?? null;
+  }
+
   async connectorOnline(buildingId: string): Promise<boolean> {
     const row = await this.db
       .prepare("SELECT status FROM connectors WHERE building_id = ? AND revoked_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 1")

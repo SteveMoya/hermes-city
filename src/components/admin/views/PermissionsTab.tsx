@@ -7,6 +7,7 @@ import { permissionsExpand } from "../../../lib/permissions";
 import type { Building } from "../../../lib/types";
 import { labelClass, secondaryButton } from "../../ConnectorPanel";
 import { reinstallCommand } from "../model";
+import { REINSTALL_STEP_TEXT, reinstallServer, type ReinstallStep } from "../reinstall";
 import { ConfirmNameChip, ErrorLine, inputClass, useAction } from "../parts";
 import { draftToPermissions, effectivePermissions, permissionsToDraft, type FilesMode, type PermissionsDraft } from "./model";
 import { ActionButton, TypedConfirm } from "./parts";
@@ -26,8 +27,75 @@ function Toggle({ label, hint, checked, disabled, testId, onChange }: { label: s
   );
 }
 
-/** Los permisos los fija el host: se explica y se da el comando exacto para pasar a gestionarlos desde aquí. */
-function LockedNotice() {
+/** Contraseña del panel, para lo que no basta con tener la sesión abierta. */
+function PasswordField({ value, testId, onChange }: { value: string; testId: string; onChange: (value: string) => void }) {
+  const id = useId();
+  return (
+    <>
+      <label htmlFor={id} className={labelClass}>
+        Tu contraseña del panel
+      </label>
+      <input id={id} type="password" autoComplete="current-password" data-testid={testId} value={value} onChange={(event) => onChange(event.target.value)} className={inputClass} />
+      <p className="text-[11px] text-ink-dim">Si entras con Cloudflare Access, déjala vacía.</p>
+    </>
+  );
+}
+
+/** Botón «Reinstalar»: pasa el servidor a permisos gestionados sin entrar en él. */
+function ReinstallButton({ building, capabilities, onDone }: { building: Building; capabilities: ServerCapabilities; onDone: (capabilities: ServerCapabilities) => void }) {
+  const [open, setOpen] = useState(false);
+  const [password, setPassword] = useState("");
+  const [step, setStep] = useState<ReinstallStep | null>(null);
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => () => controller.current?.abort(), []);
+  const online = building.connector?.status === "online";
+  const reason = !online ? "El connector no está en línea." : !capabilities.allowActions ? "Las acciones de administración están apagadas en este servidor: usa el comando." : null;
+  const close = () => {
+    controller.current?.abort();
+    setOpen(false);
+    setPassword("");
+    setStep(null);
+  };
+  return (
+    <>
+      <ActionButton testId="permissions-reinstall-button" variant="primary" enabled={reason === null} reason={reason} onClick={() => setOpen(true)}>
+        Reinstalar
+      </ActionButton>
+      {open && (
+        <TypedConfirm
+          title="Reinstalar el connector"
+          serverName={building.name}
+          confirmLabel="Reinstalar"
+          onCancel={close}
+          onConfirm={async (typed) => {
+            const ctl = new AbortController();
+            controller.current = ctl;
+            try {
+              const result = await reinstallServer({ id: building.id, name: typed }, password, { signal: ctl.signal, onStep: setStep });
+              close();
+              onDone(result);
+            } finally {
+              if (!ctl.signal.aborted) setStep(null);
+            }
+          }}
+        >
+          <p>
+            Los permisos de <ConfirmNameChip name={building.name} /> pasarán a cambiarse desde el panel. Conserva el registro, el usuario y los
+            permisos que tiene ahora; después, quien tenga tu contraseña podrá activar también la terminal o los ficheros.
+          </p>
+          <p>El servidor pierde la conexión con el panel unos segundos. Si el connector no arranca, vuelve solo a la configuración anterior.</p>
+          <PasswordField testId="reinstall-password" value={password} onChange={setPassword} />
+          <p role="status" aria-live="polite" data-testid="reinstall-step" className="text-[11px] text-accent">
+            {step ? REINSTALL_STEP_TEXT[step] : ""}
+          </p>
+        </TypedConfirm>
+      )}
+    </>
+  );
+}
+
+/** Los permisos los fija el host: se explica y se ofrece pasar a gestionarlos desde aquí, con el botón o a mano. */
+function LockedNotice({ building, capabilities, onDone }: { building: Building; capabilities: ServerCapabilities; onDone: (capabilities: ServerCapabilities) => void }) {
   const command = reinstallCommand(window.location.origin);
   const codeRef = useRef<HTMLElement>(null);
   const [copied, setCopied] = useState<string | null>(null);
@@ -44,9 +112,13 @@ function LockedNotice() {
     <div role="note" data-testid="permissions-locked" className="space-y-2 border border-line px-3 py-2 text-xs text-ink-dim">
       <p className="font-semibold uppercase tracking-[0.12em] text-ink">Bloqueado por el host</p>
       <p>
-        Este servidor se instaló con <code>--locked</code> o con una versión anterior del connector, así que sus permisos solo se cambian desde
-        el propio servidor. Para gestionarlos aquí, ejecuta allí esta línea una vez. Conserva el registro, y deja todos los permisos apagados
-        hasta que los actives en esta pestaña. Si usaste <code>--run-as-service</code>, añádelo también: sin él, el connector pasa a correr con tu
+        Este servidor se instaló con <code>--locked</code> o con una versión anterior del connector, así que sus permisos no se cambian desde
+        aquí. «Reinstalar» lo permite y conserva los que tiene; un servidor bloqueado con <code>--locked</code> lo rechazará.
+      </p>
+      <ReinstallButton building={building} capabilities={capabilities} onDone={onDone} />
+      <p>
+        También puedes hacerlo a mano: ejecuta esta línea en el servidor. Conserva el registro, pero deja todos los permisos apagados hasta que
+        los actives en esta pestaña. Si usaste <code>--run-as-service</code>, añádelo también: sin él, el connector pasa a correr con tu
         usuario.
       </p>
       <pre className="overflow-x-auto whitespace-pre-wrap break-all border border-line bg-night p-2 text-[11px] text-ink">
@@ -74,7 +146,6 @@ export default function PermissionsTab({ building, capabilities, onSaved }: { bu
   const [password, setPassword] = useState("");
   const [saved, setSaved] = useState(false);
   const action = useAction();
-  const passwordId = useId();
   const rootsId = useId();
 
   // Cambió lo confirmado (al guardar aquí, otra persona, una reinstalación): el formulario parte de ahí.
@@ -106,7 +177,7 @@ export default function PermissionsTab({ building, capabilities, onSaved }: { bu
 
   return (
     <div className="space-y-3" data-testid="permissions-tab">
-      {!capabilities.managed && <LockedNotice />}
+      {!capabilities.managed && <LockedNotice building={building} capabilities={capabilities} onDone={onSaved} />}
       {capabilities.managed && !online && (
         <p role="note" data-testid="permissions-offline" className="border border-line px-3 py-2 text-xs text-ink-dim">
           El connector no está en línea: estos son los últimos permisos que confirmó. Se podrán cambiar cuando vuelva a conectarse.
@@ -199,19 +270,7 @@ export default function PermissionsTab({ building, capabilities, onSaved }: { bu
           <p>
             Vas a dar más permisos al panel sobre <ConfirmNameChip name={building.name} />. Quien entre en el panel podrá usarlos en ese servidor.
           </p>
-          <label htmlFor={passwordId} className={labelClass}>
-            Tu contraseña del panel
-          </label>
-          <input
-            id={passwordId}
-            type="password"
-            autoComplete="current-password"
-            data-testid="perm-password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            className={inputClass}
-          />
-          <p className="text-[11px] text-ink-dim">Si entras con Cloudflare Access, déjala vacía.</p>
+          <PasswordField testId="perm-password" value={password} onChange={setPassword} />
         </TypedConfirm>
       )}
     </div>

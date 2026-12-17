@@ -2,7 +2,7 @@
 // D1 sobre SQLite real con las migraciones reales; el WorldRoom es de mentira y registra lo que recibe.
 import { describe, expect, it } from "vitest";
 import type { ConnectorPermissions } from "../../src/lib/admin-protocol";
-import { checkPermissions, permissionsExpand } from "../../src/lib/permissions";
+import { checkPermissions, permissionsExpand, versionAtLeast } from "../../src/lib/permissions";
 import { mintAgentKey } from "../../worker/src/agent-keys";
 import { D1AgentKeyRepository } from "../../worker/src/agent-keys-db";
 import type { Env } from "../../worker/src/env";
@@ -19,20 +19,26 @@ const ACTIONS: ConnectorPermissions = { ...OFF, allowActions: true };
 interface Rig {
   h: Harness;
   headers: Record<string, string>;
+  reinstalled: Array<{ buildingId: string; auditedBefore: number }>;
   applied: Array<{ buildingId: string; permissions: ConnectorPermissions; passwordVerified: boolean; auditedBefore: number }>;
 }
 
 const rows = (h: Harness, text: string) => h.d1.sql.prepare(text).all() as Array<Record<string, unknown>>;
 const count = (h: Harness, kind: string) => rows(h, `SELECT id FROM audit_log WHERE kind = '${kind}'`).length;
 
-async function rig(state: { managed?: boolean; online?: boolean; permissions?: ConnectorPermissions; terminal?: boolean; vars?: Record<string, string | undefined> } = {}): Promise<Rig> {
+async function rig(state: { managed?: boolean; online?: boolean; version?: string; permissions?: ConnectorPermissions; terminal?: boolean; vars?: Record<string, string | undefined> } = {}): Promise<Rig> {
   const h = await createHarness();
   const login = await h.request(`${ORIGIN}/api/auth/login`, { method: "POST", headers: { "Content-Type": "application/json", Origin: ORIGIN }, body: JSON.stringify({ username: "steve", password: PASSWORD }) });
   const cookie = /ac_session=([^;]+)/.exec(login.headers.get("Set-Cookie") ?? "")?.[1] ?? "";
   const applied: Rig["applied"] = [];
+  const reinstalled: Rig["reinstalled"] = [];
   const base = (h.env.WORLD_ROOM as unknown as { get(): Record<string, unknown> }).get();
   const stub = {
     ...base,
+    reinstallConnector: async (buildingId: string) => {
+      reinstalled.push({ buildingId, auditedBefore: count(h, "permission.update") });
+      return { ok: true };
+    },
     applyPermissions: async (buildingId: string, permissions: ConnectorPermissions, passwordVerified: boolean) => {
       applied.push({ buildingId, permissions, passwordVerified, auditedBefore: count(h, "permission.update") });
       return { ok: true, capabilities: { ...permissions, managed: true, packageManager: null, clamav: false } };
@@ -41,12 +47,12 @@ async function rig(state: { managed?: boolean; online?: boolean; permissions?: C
   h.env.WORLD_ROOM = { idFromName: () => "room-id", get: () => stub } as unknown as Env["WORLD_ROOM"];
   const p = state.permissions ?? OFF;
   h.d1.sql
-    .prepare("INSERT INTO connectors (id, building_id, token_hash, status, created_at, terminal_enabled) VALUES ('conn-1', ?, 'h', ?, '2026-12-17T10:00:00.000Z', ?)")
-    .run(BUILDING, state.online === false ? "offline" : "online", state.terminal === true ? 1 : 0);
+    .prepare("INSERT INTO connectors (id, building_id, token_hash, status, created_at, version, terminal_enabled) VALUES ('conn-1', ?, 'h', ?, '2026-12-17T10:00:00.000Z', ?, ?)")
+    .run(BUILDING, state.online === false ? "offline" : "online", state.version ?? "v0.9.0", state.terminal === true ? 1 : 0);
   h.d1.sql
     .prepare("INSERT INTO server_capabilities (building_id, allow_actions, package_manager, clamav, updated_at, managed, allow_pty, file_roots, files_write) VALUES (?, ?, 'apt', 0, '2026-12-17T10:00:00.000Z', ?, ?, ?, ?)")
     .run(BUILDING, p.allowActions ? 1 : 0, state.managed === false ? 0 : 1, p.allowPty ? 1 : 0, JSON.stringify(p.fileRoots), p.filesWrite ? 1 : 0);
-  return { h, headers: { Cookie: `${SESSION_COOKIE}=${cookie}`, "X-AC-Client": "web", Origin: ORIGIN, "Content-Type": "application/json" }, applied };
+  return { h, headers: { Cookie: `${SESSION_COOKIE}=${cookie}`, "X-AC-Client": "web", Origin: ORIGIN, "Content-Type": "application/json" }, applied, reinstalled };
 }
 
 const put = (r: Rig, body: unknown, headers = r.headers, id = BUILDING): Promise<Response> =>
@@ -145,7 +151,76 @@ describe("PUT /api/buildings/:id/permissions", () => {
   });
 });
 
+describe("POST /api/buildings/:id/reinstall", () => {
+  const post = (r: Rig, body: unknown, headers = r.headers, id = BUILDING): Promise<Response> =>
+    r.h.request(`${ORIGIN}/api/buildings/${id}/reinstall`, { method: "POST", headers, body: JSON.stringify(body) });
+  const OLD = { managed: false, permissions: ACTIONS };
+  const GOOD = { confirm: BUILDING, password: PASSWORD };
+
+  it("con nombre y contraseña: audita ANTES de enviar", async () => {
+    const r = await rig(OLD);
+    const res = await post(r, GOOD);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: "restarting" });
+    expect(r.reinstalled).toEqual([{ buildingId: BUILDING, auditedBefore: 1 }]);
+    expect(JSON.stringify(rows(r.h, "SELECT * FROM audit_log"))).not.toContain(PASSWORD);
+  });
+
+  it("un connector anterior pide actualizarse antes, pero solo con la contraseña correcta", async () => {
+    const r = await rig({ ...OLD, version: "v0.7.2" });
+    expect((await post(r, { confirm: BUILDING, password: "mala" })).status).toBe(403);
+    expect(await (await post(r, GOOD)).json()).toEqual({ status: "update-required" });
+    expect(count(r.h, "permission.update")).toBe(0);
+    expect(r.reinstalled).toEqual([]);
+  });
+
+  it("ataque: con la cookie robada pero sin la contraseña no pasa nada, y se bloquea al sexto intento", async () => {
+    const r = await rig(OLD);
+    expect((await post(r, { confirm: BUILDING })).status).toBe(403);
+    for (let i = 0; i < 5; i++) expect((await post(r, { confirm: BUILDING, password: `mala-${i}` })).status).toBe(403);
+    expect((await post(r, GOOD)).status).toBe(429);
+    expect(count(r.h, "auth.lockout")).toBe(1);
+    expect(r.reinstalled).toEqual([]);
+  });
+
+  it("ataque: ni una clave de agente con todos los alcances, ni sin sesión, ni desde otro origen", async () => {
+    const r = await rig(OLD);
+    const minted = await mintAgentKey({ worldId: "demo", name: "k", kind: "api", scopes: [...AGENT_KEY_SCOPES], buildingIds: null, expiresInDays: 30, createdBy: "steve" }, Date.now());
+    await new D1AgentKeyRepository(r.h.env.DB).insertIfBelowLimit(minted.row, new Date().toISOString(), 50);
+    expect((await post(r, GOOD, { Authorization: `Bearer ${minted.secret}`, "Content-Type": "application/json" })).status).toBe(403);
+    expect((await post(r, GOOD, { "Content-Type": "application/json" })).status).toBe(401);
+    expect((await post(r, GOOD, { ...r.headers, Origin: "https://evil.example" })).status).toBe(403);
+    expect(r.reinstalled).toEqual([]);
+  });
+
+  it("409 si ya está gestionado, sin conexión o con las acciones apagadas; 422, 404 y 400", async () => {
+    for (const state of [{ managed: true, permissions: ACTIONS }, { ...OLD, online: false }, { managed: false }]) {
+      const r = await rig(state);
+      expect((await post(r, GOOD)).status, JSON.stringify(state)).toBe(409);
+      expect(r.reinstalled).toEqual([]);
+    }
+    const r = await rig(OLD);
+    expect((await post(r, { ...GOOD, confirm: "otro" })).status).toBe(422);
+    expect(rows(r.h, "SELECT * FROM login_attempts")).toEqual([]);
+    expect((await post(r, GOOD, r.headers, "no-existe")).status).toBe(404);
+    for (const body of [null, {}, { password: PASSWORD }, { ...GOOD, extra: 1 }, { confirm: BUILDING, password: 3 }]) expect((await post(r, body)).status, JSON.stringify(body)).toBe(400);
+    expect(r.reinstalled).toEqual([]);
+  });
+
+  it("si la auditoría falla (500) el connector no recibe nada", async () => {
+    const r = await rig(OLD);
+    r.h.d1.sql.exec("DROP TABLE audit_log");
+    expect((await post(r, GOOD)).status).toBe(500);
+    expect(r.reinstalled).toEqual([]);
+  });
+});
+
 describe("reglas compartidas", () => {
+  it("compara versiones por número; una compilación local decide por sí misma", () => {
+    for (const version of ["v0.9.0", "v0.9.1", "v0.10.0", "v1.0.0", "dev", null]) expect(versionAtLeast(version, "v0.9.0"), String(version)).toBe(true);
+    for (const version of ["v0.7.0", "v0.8.0", "v0.8.12", "0.8.9"]) expect(versionAtLeast(version, "v0.9.0"), version).toBe(false);
+  });
+
   it.each([
     ["relativa", ["srv"]],
     ["con ..", ["/srv/../etc"]],
