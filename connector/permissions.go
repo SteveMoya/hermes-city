@@ -167,7 +167,7 @@ func (s *wsSession) setPermissions(msg inboundMessage) {
 	}
 	if err := s.perms.save(p); err != nil {
 		s.log.Error("no se pudieron guardar los permisos", "error", err)
-		s.actions.emitResult(msg.ActionID, "error", "No se pudo guardar la configuración del connector: no se ha cambiado ningún permiso")
+		s.actions.emitResult(msg.ActionID, "failed", "No se pudo guardar la configuración del connector: no se ha cambiado ningún permiso")
 		return
 	}
 	s.actions.setAllowed(p.AllowActions)

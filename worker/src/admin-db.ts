@@ -17,6 +17,7 @@ import {
   type PackageManager,
   type ServerAction,
   type ServerAdminBundle,
+  type ConnectorPermissions,
   type ServerCapabilities,
   type ServerSettings,
   type StateKind,
@@ -28,6 +29,16 @@ const BUILDING_IN_WORLD = "SELECT id FROM buildings WHERE world_id = ?";
 const LIVE = "('pending','running')";
 /** Las acciones que devuelve el paquete de administración. */
 export const BUNDLE_ACTIONS = 20;
+
+/** Carpetas guardadas como JSON (las escribió este mismo repositorio); ilegible = ninguna. */
+function parseRoots(raw: string): string[] {
+  try {
+    const value: unknown = JSON.parse(raw);
+    return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+  } catch {
+    return [];
+  }
+}
 
 interface ActionRow {
   id: string;
@@ -106,22 +117,50 @@ export class D1AdminRepository {
 
   async getCapabilities(buildingId: string): Promise<ServerCapabilities> {
     const row = await this.db
-      .prepare("SELECT allow_actions, package_manager, clamav FROM server_capabilities WHERE building_id = ?")
+      .prepare("SELECT allow_actions, package_manager, clamav, managed, allow_pty, file_roots, files_write FROM server_capabilities WHERE building_id = ?")
       .bind(buildingId)
-      .first<{ allow_actions: number; package_manager: string | null; clamav: number }>();
-    if (!row) return { allowActions: false, packageManager: null, clamav: false };
+      .first<{ allow_actions: number; package_manager: string | null; clamav: number; managed: number; allow_pty: number; file_roots: string; files_write: number }>();
+    if (!row) return { managed: false, allowActions: false, allowPty: false, fileRoots: [], filesWrite: false, packageManager: null, clamav: false };
     const manager = row.package_manager === "apt" || row.package_manager === "dnf" || row.package_manager === "pacman" ? (row.package_manager as PackageManager) : null;
-    return { allowActions: row.allow_actions === 1, packageManager: manager, clamav: row.clamav === 1 };
+    return {
+      managed: row.managed === 1,
+      allowActions: row.allow_actions === 1,
+      allowPty: row.allow_pty === 1,
+      fileRoots: parseRoots(row.file_roots),
+      filesWrite: row.files_write === 1,
+      packageManager: manager,
+      clamav: row.clamav === 1,
+    };
+  }
+
+  /**
+   * Permisos que valen AHORA. La terminal exige dos llaves (la del connector y `terminal_enabled`): si
+   * falta una está cerrada, y volver a abrirla cuenta como activar.
+   */
+  async effectivePermissions(buildingId: string): Promise<{ managed: boolean; permissions: ConnectorPermissions }> {
+    const [caps, connector] = await Promise.all([
+      this.getCapabilities(buildingId),
+      this.db
+        .prepare("SELECT terminal_enabled FROM connectors WHERE building_id = ? AND revoked_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 1")
+        .bind(buildingId)
+        .first<{ terminal_enabled: number }>(),
+    ]);
+    return {
+      managed: caps.managed,
+      permissions: { allowActions: caps.allowActions, allowPty: caps.allowPty && connector?.terminal_enabled === 1, fileRoots: caps.fileRoots, filesWrite: caps.filesWrite },
+    };
   }
 
   async upsertCapabilities(buildingId: string, caps: ServerCapabilities, at: string): Promise<void> {
     await this.db
       .prepare(
-        `INSERT INTO server_capabilities (building_id, allow_actions, package_manager, clamav, updated_at) VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO server_capabilities (building_id, allow_actions, package_manager, clamav, updated_at, managed, allow_pty, file_roots, files_write)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(building_id) DO UPDATE SET allow_actions = excluded.allow_actions, package_manager = excluded.package_manager,
-           clamav = excluded.clamav, updated_at = excluded.updated_at`,
+           clamav = excluded.clamav, updated_at = excluded.updated_at, managed = excluded.managed, allow_pty = excluded.allow_pty,
+           file_roots = excluded.file_roots, files_write = excluded.files_write`,
       )
-      .bind(buildingId, caps.allowActions ? 1 : 0, caps.packageManager, caps.clamav ? 1 : 0, at)
+      .bind(buildingId, caps.allowActions ? 1 : 0, caps.packageManager, caps.clamav ? 1 : 0, at, caps.managed ? 1 : 0, caps.allowPty ? 1 : 0, JSON.stringify(caps.fileRoots), caps.filesWrite ? 1 : 0)
       .run();
   }
 

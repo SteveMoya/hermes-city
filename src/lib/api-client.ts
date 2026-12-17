@@ -77,6 +77,7 @@ const AUDIT_KINDS: readonly AuditEntry["kind"][] = [
   "action.request",
   "action.result",
   "settings.update",
+  "permission.update",
   "key.create",
   "key.revoke",
   "key.pty.grant",

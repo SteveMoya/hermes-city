@@ -171,6 +171,7 @@ export interface AuditEntry {
     | "action.request"
     | "action.result"
     | "settings.update"
+    | "permission.update"
     // Fase 10: gestión y rechazo de claves de agente.
     | "key.create"
     | "key.revoke"

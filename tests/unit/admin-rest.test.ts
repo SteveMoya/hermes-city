@@ -384,7 +384,7 @@ describe("GET /api/buildings/:id/admin y /actions/:id", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       buildingId: BUILDING,
-      capabilities: { allowActions: false, packageManager: null, clamav: false },
+      capabilities: { managed: false, allowActions: false, allowPty: false, fileRoots: [], filesWrite: false, packageManager: null, clamav: false },
       settings: { autoUpdate: false, autoUpdateHour: 4 },
       updates: null,
       security: null,
@@ -405,7 +405,7 @@ describe("GET /api/buildings/:id/admin y /actions/:id", () => {
         .run(`a${String(i).padStart(2, "0")}`, BUILDING, `2026-11-27T10:${String(i).padStart(2, "0")}:00.000Z`, `2026-11-27T10:${String(i).padStart(2, "0")}:05.000Z`);
     }
     const bundle = (await (await r.h.request(`${ORIGIN}/api/buildings/${BUILDING}/admin`, { headers: r.headers })).json()) as ServerAdminBundle;
-    expect(bundle.capabilities).toEqual({ allowActions: true, packageManager: "pacman", clamav: true });
+    expect(bundle.capabilities).toEqual({ managed: false, allowActions: true, allowPty: false, fileRoots: [], filesWrite: false, packageManager: "pacman", clamav: true });
     expect(bundle.settings).toEqual({ autoUpdate: true, autoUpdateHour: 3 });
     expect(bundle.updates).toEqual(state);
     expect(bundle.actions).toHaveLength(20);

@@ -74,7 +74,7 @@ storageRoutes.post("/api/buildings/:id/storage", async (c) => {
     // Mismo orden que /actions: connector en línea y con --allow-actions (409) → auditoría → despacho.
     const [capabilities, online] = await Promise.all([store.getCapabilities(buildingId), store.connectorOnline(buildingId)]);
     if (!online) return c.json({ error: "El connector de este servidor no está en línea." }, 409);
-    if (!capabilities.allowActions) return c.json({ error: "El connector no se registró con --allow-actions: las acciones están desactivadas." }, 409);
+    if (!capabilities.allowActions) return c.json({ error: "Las acciones de administración están desactivadas en este servidor: actívalas en la pestaña «Permisos»." }, 409);
     // Sin AES_KEY no hay auditoría: falla cerrado (503) y no se escribe nada.
     const key = await importAuditKey(c.env.AES_KEY);
     if (!key.ok) return c.json({ error: auditKeyErrorMessage(key.reason) }, 503);

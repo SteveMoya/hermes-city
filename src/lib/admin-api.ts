@@ -15,7 +15,9 @@ import {
   type ScanResult,
   type SecurityState,
   type ServerAction,
+  type PermissionsUpdateRequest,
   type ServerAdminBundle,
+  type ServerCapabilities,
   type ServerSettings,
   type StorageAudit,
   type StorageDirSize,
@@ -53,7 +55,16 @@ function parseCapabilities(v: unknown): ServerAdminBundle["capabilities"] | null
   const { allowActions, packageManager, clamav } = v;
   const pm = packageManager === null ? null : packageManager === "apt" || packageManager === "dnf" || packageManager === "pacman" ? packageManager : undefined;
   if (typeof allowActions !== "boolean" || pm === undefined || typeof clamav !== "boolean") return null;
-  return { allowActions, packageManager: pm, clamav };
+  // Un Worker anterior no envía los permisos gestionados: se tratan como «los fija el host».
+  return {
+    managed: v["managed"] === true,
+    allowActions,
+    allowPty: v["allowPty"] === true,
+    fileRoots: Array.isArray(v["fileRoots"]) ? v["fileRoots"].filter(isString) : [],
+    filesWrite: v["filesWrite"] === true,
+    packageManager: pm,
+    clamav,
+  };
 }
 
 export function parseSettings(v: unknown): ServerSettings | null {
@@ -260,7 +271,7 @@ export function parseNotificationList(v: unknown): NotificationList | null {
 function actionError(error: unknown): unknown {
   if (!(error instanceof ApiError)) return error;
   if (error.status === 409) {
-    return new ApiError("El servidor no está conectado o no permite acciones: reinstala el connector con --allow-actions", 409);
+    return new ApiError("El servidor no está conectado o tiene las acciones desactivadas: actívalas en la pestaña «Permisos»", 409);
   }
   if (error.status === 422) {
     const generic = error.message.startsWith("Solicitud rechazada") || error.message.startsWith("Conflicto");
@@ -315,6 +326,17 @@ export async function getAction(buildingId: string, actionId: string, options: A
 export async function saveSettings(buildingId: string, settings: ServerSettings, options: ApiOptions = {}): Promise<ServerSettings> {
   const data = await call("PUT", `/api/buildings/${enc(buildingId)}/settings`, settings, options);
   const parsed = parseSettings(data);
+  if (!parsed) throw new ApiError(UNEXPECTED, 200);
+  return parsed;
+}
+
+/**
+ * PUT /api/buildings/:id/permissions → capacidades confirmadas por el connector. Sus errores se muestran
+ * tal cual (contraseña, nombre, sin conexión…): no pasan por los mensajes genéricos de las acciones.
+ */
+export async function savePermissions(buildingId: string, request: PermissionsUpdateRequest, options: ApiOptions = {}): Promise<ServerCapabilities> {
+  const data = await requestJson("PUT", `/api/buildings/${enc(buildingId)}/permissions`, request, options);
+  const parsed = isRecord(data) ? parseCapabilities(data["capabilities"]) : null;
   if (!parsed) throw new ApiError(UNEXPECTED, 200);
   return parsed;
 }

@@ -16,7 +16,7 @@ export type ExtraAuditKind = (typeof AUTH_AUDIT_KINDS)[number];
  * Fase 5 (migración 0007): acciones de administración y ajustes. Solo el Worker los conoce por ahora;
  * `AuditEntry["kind"]` (src/lib/protocol.ts) los añadirá el padre.
  */
-export const ADMIN_AUDIT_KINDS = ["action.request", "action.result", "settings.update"] as const;
+export const ADMIN_AUDIT_KINDS = ["action.request", "action.result", "settings.update", "permission.update"] as const;
 export type AdminAuditKind = (typeof ADMIN_AUDIT_KINDS)[number];
 /**
  * Fase 10 (migración 0011): gestión de claves de agente. Alta, revocación, concesión y retirada de

@@ -21,6 +21,7 @@ import type { Env } from "./env";
 import { resolveAuthMode } from "./jwt";
 import { actionScope } from "./key-scopes";
 import { createMcpRoutes } from "./mcp";
+import { permissionsRoutes } from "./permissions-route";
 import { keyTerminalRoutes } from "./key-terminal-route";
 import { storageRoutes } from "./storage-route";
 import {
@@ -415,6 +416,10 @@ app.patch("/api/buildings/:id/terminal", async (c) => {
   if (!parsed.ok) return badRequest(c, parsed);
   const buildingId = c.req.param("id");
   if (!isValidId(buildingId)) return c.json({ error: "id de servidor no válido" }, 400);
+  // En modo gestionado abrir la terminal es un permiso (nombre + contraseña): esta ruta no lo puede saltar.
+  if (parsed.value.enabled && (await adminRepo(c.env).getCapabilities(buildingId)).managed) {
+    return c.json({ error: "La terminal completa de este servidor se activa en la pestaña «Permisos»." }, 409);
+  }
   const store = connectorRepo(c.env);
   const connectorId = await store.setTerminalEnabled(c.env.WORLD_ID, buildingId, parsed.value.enabled);
   if (!connectorId) return c.json({ error: "El servidor no tiene un connector activo" }, 409);
@@ -490,7 +495,7 @@ app.post("/api/buildings/:id/actions", async (c) => {
 
   const [capabilities, online] = await Promise.all([store.getCapabilities(buildingId), store.connectorOnline(buildingId)]);
   if (!online) return c.json({ error: "El connector de este servidor no está en línea." }, 409);
-  if (!capabilities.allowActions) return c.json({ error: "El connector no se registró con --allow-actions: las acciones están desactivadas." }, 409);
+  if (!capabilities.allowActions) return c.json({ error: "Las acciones de administración están desactivadas en este servidor: actívalas en la pestaña «Permisos»." }, 409);
 
   // Una acción abandonada que ya pasó su plazo no debe bloquear el servidor.
   await store.expireStale(c.env.WORLD_ID, Date.now(), buildingId);
@@ -546,6 +551,9 @@ app.route("/", storageRoutes);
 
 // Fase 10 (entrega 3): terminal de solo lectura para claves de agente (key-terminal-route.ts).
 app.route("/", keyTerminalRoutes);
+
+// Permisos del connector desde el panel (permissions-route.ts): solo una persona, nunca una clave.
+app.route("/", permissionsRoutes);
 
 /** Ajustes del servidor (actualización automática). Se audita ANTES de guardar y se empujan al connector. */
 app.put("/api/buildings/:id/settings", async (c) => {

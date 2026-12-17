@@ -8,8 +8,9 @@
 // El Worker cierra con 4001 al revocar (el connector reintenta, recibe 401 y se detiene).
 //
 // Connector → Worker:
-//   hello       {version, hostname, os, arch, allowPty, allowActions?, packageManager?, clamav?}
-//   capabilities {allowActions, packageManager, clamav}   (Fase 7: el connector vuelve a anunciarse sin reconectar)
+//   hello       {version, hostname, os, arch, allowPty, allowActions?, packageManager?, clamav?,
+//                managed?, fileRoots?, filesWrite?}
+//   capabilities {allowActions, packageManager, clamav, managed?, allowPty?, fileRoots?, filesWrite?}   (Fase 7: el connector vuelve a anunciarse sin reconectar)
 //   state       {kind: "updates"|"security"|"processes", data}  (Fase 5; forma en src/lib/admin-protocol.ts)
 //   action.result {actionId, status: ok|failed|rejected, summary, data?}   (data: canal de almacenamiento)
 //   heartbeat   {metrics: {cpu, ram, disk, load, uptimeSec, measuredAt} | null, hermes?}   cada 15 s
@@ -20,6 +21,7 @@
 // Worker → connector:
 //   exec {sessionId, command ∈ READONLY_COMMANDS} · pty.open {sessionId, cols, rows}
 //   pty.data {sessionId, b64} · pty.resize {sessionId, cols, rows} · session.close {sessionId}
+//   permissions.set {actionId, permissions}   (solo connectors con `managed`; responde capabilities y action.result)
 //   action {actionId, action, args} · settings {autoUpdate, autoUpdateHour}      (Fase 5)
 //
 // HermesSnapshot: {available, gatewayRunning, codeVersion, agents: HermesAgentReport[]}.
@@ -40,6 +42,7 @@ import type {
   UpdatesState,
   WorkerActionMessage,
 } from "../../src/lib/admin-protocol";
+import { checkPermissions } from "../../src/lib/permissions";
 import { redactKnownSecrets, redactSecrets, stripInvisible } from "./text-safety";
 import { validIsoTimestamp } from "./validation";
 
@@ -362,6 +365,16 @@ function parseActionResult(data: Obj): ConnectorActionMessage | null {
   return payload === undefined || payload === null ? base : { ...base, data: payload as unknown as StorageResponse };
 }
 
+/**
+ * Campos del modo gestionado. Un connector anterior no los envía y se omiten. `managed` solo con `true`
+ * estricto; si las carpetas no tienen forma válida se anuncian como ninguna (nunca se muestra lo ilegible).
+ */
+function permissionFields(data: Obj): Pick<HelloActionsFields, "managed" | "fileRoots" | "filesWrite"> {
+  if (data["managed"] === undefined) return {};
+  const checked = checkPermissions({ allowActions: true, allowPty: false, fileRoots: data["fileRoots"], filesWrite: false });
+  return { managed: data["managed"] === true, fileRoots: checked.ok ? checked.value.fileRoots : [], filesWrite: data["filesWrite"] === true };
+}
+
 /** Valida un mensaje del connector; null si no tiene forma conocida. */
 export function parseConnectorMessage(raw: string, now: number): ConnectorInbound | null {
   if (raw.length > MAX_CONNECTOR_RESULT_MESSAGE) return null;
@@ -385,6 +398,7 @@ export function parseConnectorMessage(raw: string, now: number): ConnectorInboun
         arch: cleanText(data["arch"], 32),
         allowPty: data["allowPty"] === true,
         // Fase 5: un connector antiguo no declara nada → todo desactivado. Solo `true` estricto cuenta.
+        ...permissionFields(data),
         allowActions: data["allowActions"] === true,
         packageManager: packageManager(data["packageManager"]),
         clamav: data["clamav"] === true,
@@ -395,7 +409,7 @@ export function parseConnectorMessage(raw: string, now: number): ConnectorInboun
       if (!isObject(body)) return null;
       return {
         type: "capabilities",
-        data: { allowActions: body["allowActions"] === true, packageManager: packageManager(body["packageManager"]), clamav: body["clamav"] === true },
+        data: { ...permissionFields(body), ...(typeof body["allowPty"] === "boolean" ? { allowPty: body["allowPty"] } : {}), allowActions: body["allowActions"] === true, packageManager: packageManager(body["packageManager"]), clamav: body["clamav"] === true },
       };
     }
     case "state":

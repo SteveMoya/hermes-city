@@ -146,7 +146,7 @@ func TestPermissionsSetNotAppliedWhenConfigCannotBeSaved(t *testing.T) {
 	}
 	runSession(t, runOptions{managed: true, configPath: filepath.Join(blocked, "connector.json")}, nil, func(t *testing.T, in <-chan map[string]any, out func(any)) {
 		out(map[string]any{"type": "permissions.set", "actionId": "p-1", "permissions": permissionsPayload(true, true, []string{}, false)})
-		if res := nextMatching(t, in, isType("action.result")); res["status"] != "error" {
+		if res := nextMatching(t, in, isType("action.result")); res["status"] != "failed" {
 			t.Fatalf("%+v", res)
 		}
 		out(map[string]any{"type": "action", "actionId": "a-1", "action": "proc.list", "args": nil})

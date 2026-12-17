@@ -160,6 +160,14 @@ export class D1ConnectorRepository implements ConnectorStore {
       .run();
   }
 
+  /** El connector cambió su permiso de terminal sin reconectar: el hello guardado debe decir lo mismo. */
+  async setHelloAllowPty(connectorId: string, allowPty: boolean): Promise<void> {
+    await this.db
+      .prepare("UPDATE connectors SET fingerprint = json_set(COALESCE(fingerprint, '{}'), '$.allowPty', json(?)) WHERE id = ? AND revoked_at IS NULL")
+      .bind(allowPty ? "true" : "false", connectorId)
+      .run();
+  }
+
   // --- Auditoría ---
 
   async insertAudit(record: AuditRecord): Promise<void> {

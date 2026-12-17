@@ -49,6 +49,7 @@ import type { Agent, Building, BuildingMetrics, ConnectorStatus, ServerState, Wo
 import type {
   ServerAction,
   ActionArgs,
+  ConnectorPermissions,
   HelloActionsFields,
   ProcessesState,
   ServerCapabilities,
@@ -57,6 +58,7 @@ import type {
   StorageRequest,
   StorageResponse,
 } from "../../src/lib/admin-protocol";
+import { describePermissions, permissionsExpand } from "../../src/lib/permissions";
 import { D1AdminRepository } from "./admin-db";
 import {
   APPLIED_DEDUPE_MS,
@@ -146,6 +148,8 @@ export const CONNECTOR_DATA_LIMIT = 1_500;
 export const CONNECTOR_FLOOD_CLOSE = 90;
 /** Espera máxima de una lista de procesos pedida al connector. */
 export const PROCESS_LIST_TIMEOUT_MS = 5_000;
+/** Plazo para que el connector guarde, aplique y confirme un cambio de permisos. */
+export const PERMISSIONS_TIMEOUT_MS = 15_000;
 /**
  * Fase 7: espera máxima por operación del canal de almacenamiento (síncrono, sin D1). Las consultas
  * de un directorio o de un fichero son rápidas; el recorrido de la auditoría y la escritura (con su
@@ -262,6 +266,8 @@ function isKeyPtySession(value: unknown): value is KeyPtySession {
   );
 }
 
+/** Resultado de un cambio de permisos (permissions-route.ts): lo que confirmó el connector. */
+export type PermissionsResult = { ok: true; capabilities: ServerCapabilities } | { ok: false; status: 404 | 409 | 429 | 502 | 504; error: string };
 export type StorageRequestResult = { ok: true; response: StorageResponse } | { ok: false; status: 404 | 409 | 502 | 504; error: string };
 
 type PendingEntry = { kind: "agent"; data: AgentStateWrite } | { kind: "building_state"; data: BuildingStateWrite };
@@ -353,6 +359,8 @@ export class WorldRoom extends DurableObject<Env> {
   private readonly storageWaiters = new Map<string, (message: Extract<ConnectorInbound, { type: "action.result" }>) => void>();
   /** ids de acciones efímeras (proc.list): su resultado no toca D1. */
   private readonly ephemeralActions = new Set<string>();
+  /** Servidores con un cambio de permisos en curso. */
+  private readonly permissionsBusy = new Set<string>();
   private readonly capsMemo = new Map<string, ServerCapabilities>();
   private readonly connectorRate = new Map<string, { start: number; control: number; data: number; dropped: number }>();
   /** D1 no respondió (p. ej. cupo diario agotado): se sirve la copia local del mundo. */
@@ -1150,7 +1158,7 @@ export class WorldRoom extends DurableObject<Env> {
           console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudo guardar el hello", error: String(error) }));
         }
         await this.setConnectorStatus(building, "online", nowIso);
-        await this.onAdminHello(ws, building.id, message, nowIso);
+        await this.onAdminHello(ws, att.connectorId, building.id, message, nowIso);
         return;
       }
       case "state":
@@ -1159,7 +1167,7 @@ export class WorldRoom extends DurableObject<Env> {
       case "capabilities":
         // Fase 7: el connector vuelve a anunciar sus capacidades (tras instalar ClamAV, p. ej.) sin
         // reconectar; mismo camino que el hello para que `av.scan` se habilite al instante.
-        await this.onAdminHello(ws, building.id, message.data, nowIso);
+        await this.onAdminHello(ws, att.connectorId, building.id, message.data, nowIso);
         return;
       case "action.result":
         await this.onActionResult(att, building.id, message, nowIso);
@@ -1246,9 +1254,24 @@ export class WorldRoom extends DurableObject<Env> {
    * los ajustes guardados. Los dos mensajes traen la misma forma (`HelloActionsFields`), así que el
    * connector puede anunciarse otra vez sin reconectar.
    */
-  private async onAdminHello(ws: WebSocket, buildingId: string, hello: HelloActionsFields, at: string): Promise<void> {
+  private async onAdminHello(ws: WebSocket, connectorId: string, buildingId: string, hello: HelloActionsFields, at: string): Promise<void> {
     try {
-      const capabilities: ServerCapabilities = { allowActions: hello.allowActions, packageManager: hello.packageManager, clamav: hello.clamav };
+      const ptyBefore = this.allowPtyMemo.get(connectorId);
+      // Un connector anterior no repite `allowPty` en `capabilities`: vale lo que dijo en su hello.
+      const allowPty = hello.allowPty ?? ptyBefore ?? (await this.connectorAllowsPty(connectorId));
+      const capabilities: ServerCapabilities = {
+        managed: hello.managed === true,
+        allowActions: hello.allowActions,
+        allowPty,
+        fileRoots: hello.fileRoots ?? [],
+        filesWrite: hello.filesWrite === true,
+        packageManager: hello.packageManager,
+        clamav: hello.clamav,
+      };
+      if (allowPty !== ptyBefore) {
+        this.allowPtyMemo.set(connectorId, allowPty);
+        await this.connectors.setHelloAllowPty(connectorId, allowPty);
+      }
       this.capsMemo.set(buildingId, capabilities);
       await this.admin.upsertCapabilities(buildingId, capabilities, at);
       const settings = await this.admin.getSettings(buildingId);
@@ -1413,7 +1436,7 @@ export class WorldRoom extends DurableObject<Env> {
       this.capsMemo.set(buildingId, capabilities);
     }
     if (!capabilities.allowActions) {
-      return { ok: false, status: 409, error: "El connector no se registró con --allow-actions: las acciones están desactivadas." };
+      return { ok: false, status: 409, error: "Las acciones de administración están desactivadas en este servidor: actívalas en la pestaña «Permisos»." };
     }
     const waiters = this.processWaiters.get(buildingId) ?? [];
     const answer = new Promise<ProcessesState>((resolve) => waiters.push(resolve));
@@ -1458,7 +1481,7 @@ export class WorldRoom extends DurableObject<Env> {
       this.capsMemo.set(buildingId, capabilities);
     }
     if (!capabilities.allowActions) {
-      return { ok: false, status: 409, error: "El connector no se registró con --allow-actions: las acciones están desactivadas." };
+      return { ok: false, status: 409, error: "Las acciones de administración están desactivadas en este servidor: actívalas en la pestaña «Permisos»." };
     }
     const actionId = crypto.randomUUID();
     const answer = new Promise<Extract<ConnectorInbound, { type: "action.result" }>>((resolve) => {
@@ -1489,6 +1512,78 @@ export class WorldRoom extends DurableObject<Env> {
     }
     if (message.data.op !== request.op) return { ok: false, status: 502, error: "El connector respondió a otra operación de almacenamiento." };
     return { ok: true, response: message.data };
+  }
+
+  /**
+   * RPC: cambia los permisos del connector y espera a que los confirme (ya autorizado y auditado por la
+   * ruta). Lo que se guarda y se devuelve es lo confirmado. `terminal_enabled` acompaña al permiso de
+   * terminal: se cierra ANTES de enviar y se abre solo DESPUÉS de la confirmación.
+   */
+  async applyPermissions(buildingId: string, permissions: ConnectorPermissions): Promise<PermissionsResult> {
+    // Un cambio a la vez por servidor: dos cruzados podrían dejar la terminal abierta contra el último.
+    if (this.permissionsBusy.has(buildingId)) return { ok: false, status: 429, error: "Ya hay un cambio de permisos en curso en este servidor." };
+    this.permissionsBusy.add(buildingId);
+    try {
+      return await this.applyPermissionsLocked(buildingId, permissions);
+    } finally {
+      this.permissionsBusy.delete(buildingId);
+    }
+  }
+
+  private async applyPermissionsLocked(buildingId: string, permissions: ConnectorPermissions): Promise<PermissionsResult> {
+    const world = await this.ensureLoaded();
+    const building = world?.buildings.find((b) => b.id === buildingId);
+    if (!building) return { ok: false, status: 404, error: `No existe el servidor ${buildingId}` };
+    const socket = this.connectorSocket(buildingId);
+    const connectorId = building.connector?.id;
+    if (!socket || connectorId === undefined || building.connector?.status !== "online") {
+      return { ok: false, status: 409, error: "El connector de este servidor no está en línea." };
+    }
+    const before = this.capsMemo.get(buildingId) ?? (await this.admin.getCapabilities(buildingId));
+    if (!before.managed) return { ok: false, status: 409, error: "Los permisos de este servidor los fija el host." };
+
+    if (!permissions.allowPty) await this.setTerminal(buildingId, false);
+    const actionId = crypto.randomUUID();
+    const answer = new Promise<Extract<ConnectorInbound, { type: "action.result" }>>((resolve) => {
+      this.storageWaiters.set(actionId, resolve);
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let message: Extract<ConnectorInbound, { type: "action.result" }> | null;
+    try {
+      this.sendToConnector(socket, { type: "permissions.set", actionId, permissions });
+      message = await Promise.race([
+        answer,
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), PERMISSIONS_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      this.storageWaiters.delete(actionId);
+    }
+    if (message === null) return { ok: false, status: 504, error: "El connector no confirmó el cambio a tiempo. Recarga para ver los permisos que declara." };
+    if (message.status !== "ok") {
+      return { ok: false, status: message.status === "rejected" ? 409 : 502, error: message.summary || "El connector no aplicó los permisos." };
+    }
+
+    const at = new Date().toISOString();
+    const capabilities: ServerCapabilities = { ...(this.capsMemo.get(buildingId) ?? before), ...permissions, managed: true };
+    this.capsMemo.set(buildingId, capabilities);
+    this.allowPtyMemo.set(connectorId, permissions.allowPty);
+    await this.admin.upsertCapabilities(buildingId, capabilities, at);
+    await this.connectors.setHelloAllowPty(connectorId, permissions.allowPty);
+    if (permissions.allowPty) await this.setTerminal(buildingId, true);
+    await this.notify(
+      buildingId,
+      [{ kind: "permission.changed", severity: permissionsExpand(before, permissions) ? "warn" : "info", title: "Permisos del servidor cambiados", body: describePermissions(permissions) }],
+      at,
+    );
+    return { ok: true, capabilities };
+  }
+
+  private async setTerminal(buildingId: string, enabled: boolean): Promise<void> {
+    await this.connectors.setTerminalEnabled(this.env.WORLD_ID, buildingId, enabled);
+    await this.terminalToggled(buildingId, enabled);
   }
 
   /** RPC: los ajustes cambiaron; si el connector está conectado se le envían ya (si no, al reconectar). */

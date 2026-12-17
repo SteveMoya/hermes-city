@@ -141,7 +141,7 @@ type rawStorageArgs struct {
 // validateStorage comprueba una acción `storage.*` y sus argumentos (el Worker no es de fiar).
 func (m *ActionManager) validateStorage(action string, raw json.RawMessage) (actionRequest, string) {
 	if len(m.fileRoots()) == 0 {
-		return actionRequest{}, "El connector no se inició con --allow-files"
+		return actionRequest{}, "No hay carpetas abiertas en este servidor: ábrelas en la pestaña «Permisos» (o con --allow-files)"
 	}
 	var args rawStorageArgs
 	if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
@@ -174,7 +174,7 @@ func (m *ActionManager) validateStorage(action string, raw json.RawMessage) (act
 			return actionRequest{}, "Argumentos no válidos: se requieren path y base64"
 		}
 		if !m.filesWritable() {
-			return actionRequest{}, "La escritura no está habilitada en este servidor (falta --allow-files-write)"
+			return actionRequest{}, "La escritura no está habilitada en este servidor (permiso de escritura: pestaña «Permisos» o --allow-files-write)"
 		}
 		// Se acota antes de decodificar: un base64 enorme no debe llegar a memoria.
 		if len(*args.Base64) > (storageMaxWriteBytes*4/3)+8 {
@@ -192,7 +192,7 @@ func (m *ActionManager) validateStorage(action string, raw json.RawMessage) (act
 			return actionRequest{}, "Argumentos no válidos: se requiere paths"
 		}
 		if !m.filesWritable() {
-			return actionRequest{}, "El borrado no está habilitado en este servidor (falta --allow-files-write)"
+			return actionRequest{}, "El borrado no está habilitado en este servidor (permiso de escritura: pestaña «Permisos» o --allow-files-write)"
 		}
 		if len(*args.Paths) == 0 || len(*args.Paths) > storageMaxRemove {
 			return actionRequest{}, fmt.Sprintf("Se pueden borrar entre 1 y %d rutas por operación", storageMaxRemove)
@@ -518,7 +518,7 @@ func readAtMost(path string, limit int64) ([]byte, error) {
 
 func (m *ActionManager) storageWrite(req storageRequest) (string, string, *StorageResponse) {
 	if !m.filesWritable() {
-		return "rejected", "La escritura no está habilitada en este servidor (falta --allow-files-write)", nil
+		return "rejected", "La escritura no está habilitada en este servidor (permiso de escritura: pestaña «Permisos» o --allow-files-write)", nil
 	}
 	data, err := base64.StdEncoding.DecodeString(req.Base64)
 	if err != nil {
@@ -665,7 +665,7 @@ func ptr(s string) *string { return &s }
 // sin devolver nada. `Lstat` no sigue enlaces, así que borrar un enlace borra el enlace, nunca su destino.
 func (m *ActionManager) storageRemove(req storageRequest) (string, string, *StorageResponse) {
 	if !m.filesWritable() {
-		return "rejected", "El borrado no está habilitado en este servidor (falta --allow-files-write)", nil
+		return "rejected", "El borrado no está habilitado en este servidor (permiso de escritura: pestaña «Permisos» o --allow-files-write)", nil
 	}
 	if len(req.Paths) == 0 {
 		return "rejected", "No hay rutas que borrar", nil

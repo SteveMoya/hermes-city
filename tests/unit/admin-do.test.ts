@@ -2,7 +2,8 @@
 // (hello ampliado, state, action.result), despacha acciones y ajustes, genera notificaciones y
 // mantiene la privacidad pública. Patrón de worker-public-sockets.test.ts.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ServerAction } from "../../src/lib/admin-protocol";
+import type { ConnectorPermissions, ServerAction } from "../../src/lib/admin-protocol";
+import type { PermissionsResult } from "../../worker/src/world-do";
 import type { Env } from "../../worker/src/env";
 import { projectPublicWorld } from "../../worker/src/public-world";
 import { D1WorldRepository } from "../../worker/src/db";
@@ -69,6 +70,7 @@ interface Room {
   webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void>;
   alarm(): Promise<void>;
   dispatchAction(buildingId: string, actionId: string, action: ServerAction, args: unknown): Promise<boolean>;
+  applyPermissions(buildingId: string, permissions: ConnectorPermissions): Promise<PermissionsResult>;
   settingsChanged(buildingId: string, settings: { autoUpdate: boolean; autoUpdateHour: number }): Promise<void>;
   getPublicWorld(): Promise<unknown>;
   getSnapshot(): Promise<{ buildings: Array<{ id: string; metrics?: { cpu: number } | null; connector?: { lastHeartbeatAt?: string | null } | null }> } | null>;
@@ -750,5 +752,101 @@ describe("presupuesto del plan gratuito", () => {
     vi.setSystemTime(new Date(Date.now() + CONNECTOR_RATE_WINDOW_MS + 1));
     await send(r, ws, heartbeat(Date.now(), 88));
     expect((await r.room.getSnapshot())?.buildings.find((b) => b.id === BUILDING)?.metrics?.cpu).toBe(88);
+  });
+});
+
+describe("permisos gestionados desde el panel", () => {
+  const OFF: ConnectorPermissions = { allowActions: false, allowPty: false, fileRoots: [], filesWrite: false };
+  const OPEN: ConnectorPermissions = { allowActions: true, allowPty: true, fileRoots: ["/srv/app"], filesWrite: true };
+  const managedHello = (extra: Record<string, unknown> = {}) => hello({ managed: true, allowActions: false, fileRoots: [], filesWrite: false, ...extra });
+
+  async function ready(message = managedHello()): Promise<{ r: Rig; ws: FakeSocket }> {
+    const r = await rig();
+    addConnector(r);
+    const ws = await connect(r);
+    await send(r, ws, message);
+    ws.sent.length = 0;
+    return { r, ws };
+  }
+  const terminalEnabled = (r: Rig): unknown => (all(r, "SELECT terminal_enabled FROM connectors")[0] as { terminal_enabled: number }).terminal_enabled;
+  const storedCaps = (r: Rig): unknown => all(r, "SELECT managed, allow_actions, allow_pty, file_roots, files_write FROM server_capabilities")[0];
+  /** Espera a que el objeto envíe `permissions.set` y devuelve el mensaje. */
+  async function permissionsSet(ws: FakeSocket): Promise<{ actionId: string; permissions: ConnectorPermissions }> {
+    for (let i = 0; i < 200; i++) {
+      const found = sentTypes(ws).find((m) => m["type"] === "permissions.set");
+      if (found) return found as unknown as { actionId: string; permissions: ConnectorPermissions };
+      await Promise.resolve();
+    }
+    throw new Error("no se envió permissions.set");
+  }
+  /** Responde como el connector real: capacidades nuevas y después el resultado. */
+  async function confirm(r: Rig, ws: FakeSocket, status = "ok", summary = ""): Promise<void> {
+    const { actionId, permissions } = await permissionsSet(ws);
+    if (status === "ok") await send(r, ws, { type: "capabilities", data: { managed: true, packageManager: "apt", clamav: true, ...permissions } });
+    await send(r, ws, { type: "action.result", actionId, status, summary, data: null });
+    ws.sent.length = 0;
+  }
+
+  it("activa: envía, espera la confirmación y solo entonces abre la terminal, guarda y avisa", async () => {
+    const { r, ws } = await ready();
+    const pending = r.room.applyPermissions(BUILDING, OPEN);
+    expect((await permissionsSet(ws)).permissions).toEqual(OPEN);
+    expect(terminalEnabled(r)).toBe(0);
+    await confirm(r, ws);
+    const result = await pending;
+    expect(result).toMatchObject({ ok: true, capabilities: { ...OPEN, managed: true, packageManager: "apt" } });
+    expect(terminalEnabled(r)).toBe(1);
+    expect(storedCaps(r)).toEqual({ managed: 1, allow_actions: 1, allow_pty: 1, file_roots: '["/srv/app"]', files_write: 1 });
+    // Sobrevive a la hibernación del objeto: la memoria se pierde, el hello guardado no.
+    expect(JSON.parse((all(r, "SELECT fingerprint FROM connectors")[0] as { fingerprint: string }).fingerprint)).toMatchObject({ allowPty: true });
+    expect(notifications(r).map((n) => [n.kind, n.severity])).toEqual([["permission.changed", "warn"]]);
+    expect(notifications(r)[0]?.body).toContain("/srv/app");
+  });
+
+  it("desactivar cierra la terminal ANTES de esperar al connector, y queda cerrada aunque no responda", async () => {
+    const { r, ws } = await ready(managedHello({ allowActions: true, allowPty: true }));
+    r.sql.prepare("UPDATE connectors SET terminal_enabled = 1").run();
+    await r.room.reloadFromStore();
+    const pending = r.room.applyPermissions(BUILDING, OFF);
+    await permissionsSet(ws);
+    expect(terminalEnabled(r)).toBe(0);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(await pending).toMatchObject({ ok: false, status: 504 });
+    expect(terminalEnabled(r)).toBe(0);
+    expect(kinds(r)).not.toContain("permission.changed");
+  });
+
+  it.each([
+    ["rejected", 409],
+    ["failed", 502],
+  ])("si el connector responde %s no se guarda ni se abre nada", async (status, code) => {
+    const { r, ws } = await ready();
+    const pending = r.room.applyPermissions(BUILDING, OPEN);
+    await confirm(r, ws, status, "motivo");
+    expect(await pending).toEqual({ ok: false, status: code, error: "motivo" });
+    expect(terminalEnabled(r)).toBe(0);
+    expect(storedCaps(r)).toMatchObject({ allow_actions: 0, allow_pty: 0 });
+  });
+
+  it("un servidor no gestionado, sin conexión o con otro cambio en curso no recibe nada", async () => {
+    const plain = await ready(hello());
+    expect(await plain.r.room.applyPermissions(BUILDING, OPEN)).toMatchObject({ ok: false, status: 409 });
+    expect(plain.ws.sent).toEqual([]);
+    expect(await plain.r.room.applyPermissions(OTHER, OPEN)).toMatchObject({ ok: false, status: 409 });
+
+    const { r, ws } = await ready();
+    const first = r.room.applyPermissions(BUILDING, OPEN);
+    expect(await r.room.applyPermissions(BUILDING, OFF)).toMatchObject({ ok: false, status: 429 });
+    await confirm(r, ws);
+    expect(await first).toMatchObject({ ok: true });
+    const next = r.room.applyPermissions(BUILDING, OFF);
+    await confirm(r, ws);
+    expect(await next).toMatchObject({ ok: true });
+  });
+
+  it("un connector anterior sigue funcionando: no gestionado, y `capabilities` sin allowPty no lo cambia", async () => {
+    const { r, ws } = await ready(hello({ allowPty: true }));
+    await send(r, ws, { type: "capabilities", data: { allowActions: true, packageManager: "apt", clamav: true } });
+    expect(storedCaps(r)).toEqual({ managed: 0, allow_actions: 1, allow_pty: 1, file_roots: "[]", files_write: 0 });
   });
 });

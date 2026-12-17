@@ -233,9 +233,21 @@ export interface ServerSettings {
 
 export const DEFAULT_SERVER_SETTINGS: ServerSettings = { autoUpdate: false, autoUpdateHour: 4 };
 
-export interface ServerCapabilities {
-  /** El connector se registró con `--allow-actions`. */
+/** Lo que el connector puede hacer en su servidor. En modo gestionado lo fija el panel. */
+export interface ConnectorPermissions {
+  /** Acciones de administración (procesos, actualizaciones, antivirus, reinicio). */
   allowActions: boolean;
+  /** Terminal completa. Para abrirla hace falta además `terminalEnabled` en el servidor. */
+  allowPty: boolean;
+  /** Carpetas abiertas al almacenamiento; `["/"]` es todo el sistema. Exige `allowActions`. */
+  fileRoots: string[];
+  /** Escribir dentro de `fileRoots`. */
+  filesWrite: boolean;
+}
+
+export interface ServerCapabilities extends ConnectorPermissions {
+  /** true: los permisos se cambian desde el panel. false: los fija el host (`--locked` o connector antiguo). */
+  managed: boolean;
   packageManager: PackageManager | null;
   clamav: boolean;
 }
@@ -265,6 +277,7 @@ export const NOTIFICATION_KINDS = [
   "server.online",
   "server.reboot_required",
   "action.failed",
+  "permission.changed",
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
@@ -297,6 +310,11 @@ export interface HelloActionsFields {
   allowActions: boolean;
   packageManager: PackageManager | null;
   clamav: boolean;
+  /** Permisos gestionados. Un connector anterior no los envía: faltan, no valen `false`. */
+  managed?: boolean;
+  allowPty?: boolean;
+  fileRoots?: string[];
+  filesWrite?: boolean;
 }
 
 /** connector → Worker */
@@ -321,7 +339,9 @@ export type ConnectorActionMessage =
 /** Worker → connector */
 export type WorkerActionMessage =
   | { type: "action"; actionId: string; action: WireAction; args: ActionArgs | StorageRequest | null }
-  | { type: "settings"; autoUpdate: boolean; autoUpdateHour: number };
+  | { type: "settings"; autoUpdate: boolean; autoUpdateHour: number }
+  /** Solo en modo gestionado. El connector responde `capabilities` y `action.result` con el mismo id. */
+  | { type: "permissions.set"; actionId: string; permissions: ConnectorPermissions };
 
 /* ------------------------------------------------------------------ */
 /* REST de administración (solo administrador, con X-AC-Client y Origin) */
@@ -332,6 +352,9 @@ export type WorkerActionMessage =
 //        409 connector sin conexión o sin allowActions; 422 argumentos inválidos o `confirm` distinto
 //        del nombre del edificio en las acciones de CONFIRMED_ACTIONS; 429 ya hay una acción en curso.
 //   GET  /api/buildings/:id/actions/:actionId  → ActionRecord
+//   PUT  /api/buildings/:id/permissions        PermissionsUpdateRequest → { capabilities: ServerCapabilities }
+//        Solo una persona (nunca una clave de agente). Si abre algo exige `confirm` (422) y `password`
+//        (403, o 429 tras demasiados intentos); 409 sin conexión o con los permisos fijados por el host.
 //   POST /api/buildings/:id/storage            StorageRequest → StorageResponse
 //        (auditoría de espacio, explorador, descarga, editor y subida; el connector acota las rutas)
 //   PUT  /api/buildings/:id/settings           ServerSettings → ServerSettings
@@ -352,3 +375,10 @@ export const ACTION_TIMEOUT_MS: Record<ServerAction, number> = {
   "clamav.install": 900_000,
   "cache.clean": 120_000,
 };
+
+/** Cuerpo de PUT /api/buildings/:id/permissions. `confirm` y `password` solo cuentan si se abre algo. */
+export interface PermissionsUpdateRequest {
+  permissions: ConnectorPermissions;
+  confirm?: string;
+  password?: string;
+}

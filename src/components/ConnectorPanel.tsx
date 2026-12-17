@@ -218,6 +218,7 @@ const AUDIT_KIND_LABELS: Record<AuditEntry["kind"], string> = {
   "action.request": "Acción solicitada",
   "action.result": "Resultado de acción",
   "settings.update": "Ajustes actualizados",
+  "permission.update": "Permisos cambiados",
   "key.create": "Clave creada",
   "key.revoke": "Clave revocada",
   "key.pty.grant": "Terminal completa permitida a una clave",
