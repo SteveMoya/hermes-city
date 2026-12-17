@@ -174,6 +174,16 @@ debe depender del panel, instálalo con **`--locked`**: el connector rechaza cua
 El modo lo fija `--managed` en la unidad de systemd, que es de root: ni el panel ni el usuario del connector
 pueden pasar un servidor de `--locked` a gestionado.
 
+**Reinstalar desde el panel (connector v0.9.0 o posterior).** Un servidor instalado antes de los permisos
+gestionados, en línea y con las acciones activadas, se pasa a gestionado con **Reinstalar** (pestaña «Permisos», o
+«Conectores» para varios). Pide la contraseña, actualiza antes el connector si hace falta y conserva el registro, el
+usuario y los permisos que tenía. El helper de root cambia solo la línea `ExecStart` de la unidad y la regla de
+sudoers; si alguna no tiene la forma que escribe el instalador, no toca nada. Si el servicio no se mantiene en pie 12
+segundos, vuelve a la configuración anterior. Un servidor instalado con `--locked` **desde v0.9.0** lo rechaza siempre;
+con v0.8.0 o anterior no existe esa marca: reinstálalo con `--locked` para que la tenga.
+
+A mano:
+
 **Servidores instalados antes de este modo:** siguen funcionando con sus flags y el panel los muestra como
 fijados por el host. Para gestionarlos, reinstala una vez con la línea de arriba **sin `--token`**. No heredan
 permisos en silencio: quedan apagados salvo los que pases como flags. Un servidor ya gestionado que se reinstala
@@ -200,7 +210,7 @@ directamente) el instalador gestiona sus grupos:
 El token (un solo uso, caduca a los 10 min) sí aparece en la línea de comandos del propio instalador mientras
 corre; el registro interno lo recibe por stdin. Sudoers solo permite al servicio ejecutar
 `agents-city-helper`, cuya lista de subcomandos es cerrada (`updates-apply`, `reboot`, `kill <pid> <señal>`,
-`self-update [latest|vX.Y.Z]`, `install-clamav` y `clean-cache`) y valida sus argumentos. Con `--locked
+`self-update [latest|vX.Y.Z|managed]`, `install-clamav` y `clean-cache`) y valida sus argumentos. Con `--locked
 --allow-actions` la regla enumera además esos subcomandos.
 
 **ClamAV desde el panel.** Con las acciones activadas, la pestaña **Seguridad** ofrece **Instalar ClamAV** si el
