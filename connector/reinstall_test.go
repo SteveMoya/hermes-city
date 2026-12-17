@@ -19,7 +19,7 @@ const (
 )
 
 func oldUnit(flags string) string {
-	return "[Unit]\nDescription=Agents City connector\n\n[Service]\nUser=ana\nEnvironment=HOME=/home/ana\n" + oldExec + flags + "\nRestart=always\nProtectHome=no\n"
+	return "[Unit]\nDescription=Agents City connector\n\n[Service]\nUser=ana\nEnvironment=HOME=/srv/ana\n" + oldExec + flags + "\nRestart=always\nProtectHome=no\n"
 }
 
 type reinstallEnv struct{ dir, script, unit, sudoers string }
