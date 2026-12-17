@@ -139,6 +139,7 @@ const CASES: Case[] = [
   { route: "POST /api/buildings/:id/terminal/sessions/:sessionId/close", path: `/api/buildings/${B}/terminal/sessions/${ACTION_ID}/close`, scope: "terminal:pty" },
   { route: "PUT /api/buildings/:id/settings", path: `/api/buildings/${B}/settings`, body: { autoUpdate: true, autoUpdateHour: 4 }, scope: null },
   { route: "PUT /api/buildings/:id/permissions", path: `/api/buildings/${B}/permissions`, body: { permissions: { allowActions: true, allowPty: true, fileRoots: ["/"], filesWrite: true }, confirm: B }, scope: null },
+  { route: "POST /api/buildings/:id/reinstall", path: `/api/buildings/${B}/reinstall`, body: { confirm: B }, scope: null },
   { route: "GET /api/notifications", path: "/api/notifications", scope: "read" },
   { route: "POST /api/notifications/read", path: "/api/notifications/read", body: { all: true }, scope: null },
   { route: "GET /api/audit", path: "/api/audit", scope: "audit" },
