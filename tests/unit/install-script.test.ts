@@ -1,7 +1,7 @@
 // public/install.sh: se ejecuta SIEMPRE contra un PATH falso (stubs) y un INSTALL_ROOT temporal.
 // Nunca toca el sistema real: curl, systemctl, useradd, sha256sum, id, uname... son stubs.
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -51,8 +51,8 @@ function setup(): void {
   mkdirSync(join(work, ".cargo", "bin"), { recursive: true });
   writeFileSync(log, "");
   // Artefactos «publicados»: binario + helper + SHA256SUMS (los sumas reales los calcula sha256sum del sistema).
-  writeFileSync(join(fixtures, "agents-city-connector-linux-amd64"), "#!/bin/sh\necho connector-amd64\n");
-  writeFileSync(join(fixtures, "agents-city-connector-linux-arm64"), "#!/bin/sh\necho connector-arm64\n");
+  writeFileSync(join(fixtures, "agents-city-connector-linux-amd64"), "#!/bin/sh\necho 'connector-amd64 --managed'\n");
+  writeFileSync(join(fixtures, "agents-city-connector-linux-arm64"), "#!/bin/sh\necho 'connector-arm64 --managed'\n");
   writeFileSync(join(fixtures, "agents-city-helper.sh"), "#!/bin/sh\necho helper\n");
   const sums = spawnSync("sha256sum", ["agents-city-connector-linux-amd64", "agents-city-connector-linux-arm64", "agents-city-helper.sh"], { cwd: fixtures, encoding: "utf8" });
   writeFileSync(join(fixtures, "SHA256SUMS"), sums.stdout);
@@ -104,6 +104,7 @@ exit 0`,
     "runuser",
     `echo "runuser $*" >> "$STUB_LOG"
 cfg=""
+case " $* " in *" register "*) ;; *) exit "\${FAKE_PERMISSIONS_FAIL:-0}" ;; esac
 while [ $# -gt 0 ]; do case "$1" in --config) cfg="$2"; shift 2;; *) shift;; esac; done
 [ -n "\${FAKE_REGISTER_FAIL:-}" ] && exit 1
 [ -n "$cfg" ] && printf '%s\\n' '{"url":"registro-nuevo"}' > "$cfg"
@@ -127,6 +128,7 @@ function run(args: string[], env: Record<string, string> = {}) {
 }
 
 const base = ["--url", "https://vps-demo.example", "--token", SECRET];
+const callsTo = (calls: string, command: string) => calls.split("\n").filter((l) => l.startsWith("runuser") && l.includes(` ${command} `));
 const installed = (path: string) => existsSync(join(root, path));
 
 beforeEach(setup);
@@ -179,7 +181,7 @@ describe("public/install.sh", () => {
     expect(r.calls).toContain("useradd");
     expect(r.calls).toContain("systemctl enable --now agents-city-connector.service");
     // register: el token entra por stdin (--token-stdin), nunca por argv (visible en `ps`).
-    const register = r.calls.split("\n").filter((l) => l.startsWith("runuser"));
+    const register = callsTo(r.calls, "register");
     expect(register).toHaveLength(1);
     expect(register[0]).toContain("register --url https://vps-demo.example --token-stdin");
     expect(register[0]).not.toContain(SECRET);
@@ -209,8 +211,8 @@ describe("public/install.sh", () => {
     expect(installed("usr/local/bin/agents-city-connector")).toBe(false);
   });
 
-  it("sin --allow-actions: sin helper, sin sudoers y NoNewPrivileges activo", () => {
-    const r = run(base);
+  it("--locked sin --allow-actions: sin helper, sin sudoers y NoNewPrivileges activo", () => {
+    const r = run([...base, "--locked"]);
     expect(r.status, r.out).toBe(0);
     expect(installed("usr/local/libexec/agents-city-helper")).toBe(false);
     expect(installed("etc/sudoers.d/agents-city")).toBe(false);
@@ -225,8 +227,8 @@ describe("public/install.sh", () => {
     expect(unit).not.toContain("--allow-actions=true");
   });
 
-  it("--allow-pty --allow-actions: helper root:root 0755, sudoers 0440 mínimo, sin NoNewPrivileges", () => {
-    const r = run([...base, "--allow-pty", "--allow-actions"]);
+  it("--locked --allow-pty --allow-actions: helper root:root 0755, sudoers 0440 mínimo, sin NoNewPrivileges", () => {
+    const r = run([...base, "--locked", "--allow-pty", "--allow-actions"]);
     expect(r.status, r.out).toBe(0);
     const helper = join(root, "usr/local/libexec/agents-city-helper");
     expect(statSync(helper).mode & 0o777).toBe(0o755);
@@ -249,38 +251,37 @@ describe("public/install.sh", () => {
     expect(unit).toContain("ProtectHome=read-only");
     expect(unit).toContain("--allow-pty");
     expect(unit).toContain("--allow-actions=true");
-    expect(r.calls.split("\n").find((l) => l.startsWith("runuser"))).toContain("--allow-actions");
+    expect(callsTo(r.calls, "permissions")[0]).toContain("permissions --locked");
+    expect(callsTo(r.calls, "permissions")[0]).toContain("--allow-actions");
   });
 
   // --allow-files implica --allow-actions: el almacenamiento es una acción de administración y sin
   // acciones el connector no lo expone. El instalador lo activa solo, para no dejar el flag inútil.
-  it("--allow-files implica --allow-actions y llega al registro", () => {
+  it("--allow-files implica --allow-actions y llega a los permisos", () => {
     const r = run([...base, "--allow-files=/srv/app,/var/www"]);
     expect(r.status, r.out).toBe(0);
     expect(installed("etc/sudoers.d/agents-city")).toBe(true);
     expect(installed("usr/local/libexec/agents-city-helper")).toBe(true);
-    const register = r.calls.split("\n").filter((l) => l.startsWith("runuser"));
-    expect(register).toHaveLength(1);
-    expect(register[0]).toContain("--allow-actions");
-    expect(register[0]).toContain("--allow-files /srv/app,/var/www");
-    const unit = readFileSync(join(root, "etc/systemd/system/agents-city-connector.service"), "utf8");
-    expect(unit).toContain("--allow-actions=true");
+    const permissions = callsTo(r.calls, "permissions");
+    expect(permissions).toHaveLength(1);
+    expect(permissions[0]).toContain("--allow-actions");
+    expect(permissions[0]).toContain("--allow-files /srv/app,/var/www");
   });
 
-  it("--allow-files-write se persiste en el registro", () => {
+  it("--allow-files-write llega a los permisos", () => {
     const r = run([...base, "--allow-files=/srv/app", "--allow-files-write"]);
     expect(r.status, r.out).toBe(0);
-    const register = r.calls.split("\n").find((l) => l.startsWith("runuser")) ?? "";
+    const register = callsTo(r.calls, "permissions")[0] ?? "";
     expect(register).toContain("--allow-files /srv/app");
     expect(register).toContain("--allow-files-write");
   });
 
   // Todo el sistema es un flag aparte: `--allow-files=/` sigue rechazado para que un slash pegado por
   // descuido no abra el servidor entero.
-  it("--allow-files-all abre todo el sistema y llega al registro", () => {
+  it("--allow-files-all abre todo el sistema y llega a los permisos", () => {
     const r = run([...base, "--allow-files-all"]);
     expect(r.status, r.out).toBe(0);
-    const register = r.calls.split("\n").find((l) => l.startsWith("runuser")) ?? "";
+    const register = callsTo(r.calls, "permissions")[0] ?? "";
     expect(register).toContain("--allow-actions");
     expect(register).toContain("--allow-files-all");
     expect(register).not.toContain("--allow-files ");
@@ -290,7 +291,7 @@ describe("public/install.sh", () => {
   it("--allow-files-all con --allow-files-write se persiste", () => {
     const r = run([...base, "--allow-files-all", "--allow-files-write"]);
     expect(r.status, r.out).toBe(0);
-    const register = r.calls.split("\n").find((l) => l.startsWith("runuser")) ?? "";
+    const register = callsTo(r.calls, "permissions")[0] ?? "";
     expect(register).toContain("--allow-files-all");
     expect(register).toContain("--allow-files-write");
   });
@@ -323,7 +324,8 @@ describe("public/install.sh", () => {
     ["--allow-actions con --allow-files=<dir>", ["--allow-actions", "--allow-files=/srv/app,/var/www"]],
     ["--allow-files-all", ["--allow-files-all"]],
     ["panel completo (--allow-pty --allow-actions --allow-files-all --allow-files-write --no-docker-group)", ["--allow-pty", "--allow-actions", "--allow-files-all", "--allow-files-write", "--no-docker-group"]],
-  ])("regla de sudoers con %s", (_name, flags) => {
+  ])("regla de sudoers con --locked y %s", (_name, extra) => {
+    const flags = ["--locked", ...extra];
     it("sudo-rs: sin requiretty, mismos permisos, 0440, termina en salto de línea", () => {
       const r = run([...base, ...flags], { FAKE_VISUDO_SUDO_RS: "1" });
       expect(r.status, r.out).toBe(0);
@@ -349,7 +351,7 @@ describe("public/install.sh", () => {
   });
 
   it("si visudo rechaza la regla, el error muestra la regla y la salida de visudo, sin el token", () => {
-    const r = run([...base, "--allow-actions"], { FAKE_VISUDO_FAIL: "1" });
+    const r = run([...base, "--locked", "--allow-actions"], { FAKE_VISUDO_FAIL: "1" });
     expect(r.status).not.toBe(0);
     expect(r.out).toContain("regla de sudoers generada");
     expect(r.out).toContain("agentscity ALL=(root) NOPASSWD: /usr/local/libexec/agents-city-helper updates-apply");
@@ -359,7 +361,7 @@ describe("public/install.sh", () => {
   });
 
   it("si visudo rechaza el sudoers, lo borra y aborta", () => {
-    const r = run([...base, "--allow-actions"], { FAKE_VISUDO_FAIL: "1" });
+    const r = run([...base, "--locked", "--allow-actions"], { FAKE_VISUDO_FAIL: "1" });
     expect(r.status).not.toBe(0);
     expect(installed("etc/sudoers.d/agents-city")).toBe(false);
     expect(r.calls).not.toContain("systemctl enable");
@@ -371,7 +373,7 @@ describe("public/install.sh", () => {
     mkdirSync(join(root, "var/lib/agents-city"), { recursive: true });
     writeFileSync(config, '{"existing":true}');
     writeFileSync(log, "");
-    writeFileSync(join(fixtures, "agents-city-connector-linux-amd64"), "#!/bin/sh\necho nuevo\n");
+    writeFileSync(join(fixtures, "agents-city-connector-linux-amd64"), "#!/bin/sh\necho 'nuevo --managed'\n");
     const sums = spawnSync("sha256sum", ["agents-city-connector-linux-amd64", "agents-city-connector-linux-arm64", "agents-city-helper.sh"], { cwd: fixtures, encoding: "utf8" });
     writeFileSync(join(fixtures, "SHA256SUMS"), sums.stdout);
     signFile(fixtures, "SHA256SUMS", signingKey);
@@ -379,7 +381,10 @@ describe("public/install.sh", () => {
     expect(second.status, second.out).toBe(0);
     expect(readFileSync(join(root, "usr/local/bin/agents-city-connector"), "utf8")).toContain("nuevo");
     expect(readFileSync(config, "utf8")).toBe('{"existing":true}');
-    expect(second.calls).not.toContain("runuser");
+    expect(callsTo(second.calls, "register")).toHaveLength(0);
+    // Reinstalar sin --allow-*: el connector decide conservar lo que fijó el panel.
+    expect(callsTo(second.calls, "permissions")[0]).toMatch(/permissions --managed --config \S+connector\.json$/);
+    expect(second.calls).toContain(`chown -h agentscity ${config}`);
     expect(second.calls).not.toContain("useradd");
   });
 
@@ -394,7 +399,7 @@ describe("public/install.sh", () => {
     expect(r.status, r.out).toBe(0);
     expect(readFileSync(config, "utf8")).toContain("registro-nuevo");
     expect(existsSync(`${config}.new`)).toBe(false);
-    const register = r.calls.split("\n").filter((l) => l.startsWith("runuser"));
+    const register = callsTo(r.calls, "register");
     expect(register).toHaveLength(1);
     expect(register[0]).toContain(`--config ${config}.new`);
     expect(r.out).toContain("registro nuevo guardado");
@@ -630,5 +635,76 @@ describe("usuario del servicio: heredar la configuración de quien instala", () 
     const r = run(["--uninstall", "--purge"], { SUDO_USER: "steve" });
     expect(r.status, r.out).toBe(0);
     expect(r.calls).not.toContain("userdel steve");
+  });
+});
+
+// Permisos gestionados (modo por defecto): se cambian desde el panel sin volver a tocar el servidor.
+describe("permisos desde el panel", () => {
+  beforeEach(setup);
+  afterEach(() => rmSync(work, { recursive: true, force: true }));
+
+  const unitText = () => readFileSync(join(root, "etc/systemd/system/agents-city-connector.service"), "utf8");
+
+  it("por defecto: --managed en la unidad, helper y sudoers listos y ningún permiso activado", () => {
+    const r = run(base);
+    expect(r.status, r.out).toBe(0);
+    const unit = unitText();
+    expect(unit).toMatch(/^ExecStart=.* run --config \S+ --managed$/m);
+    expect(unit).not.toContain("--allow-");
+    for (const forbidden of ["NoNewPrivileges", "ProtectSystem", "PrivateTmp"]) expect(unit).not.toContain(forbidden);
+    expect(callsTo(r.calls, "permissions")).toHaveLength(1);
+    expect(r.calls).not.toContain("--allow-");
+    expect(installed("usr/local/libexec/agents-city-helper")).toBe(true);
+    const rules = readFileSync(join(root, "etc/sudoers.d/agents-city"), "utf8").split("\n").filter((l) => l.includes("NOPASSWD"));
+    expect(rules).toEqual(["agentscity ALL=(root) NOPASSWD: /usr/local/libexec/agents-city-helper"]);
+  });
+
+  it("los --allow-* son el estado inicial, no flags de la unidad", () => {
+    const r = run([...base, "--allow-pty", "--allow-files=/srv/app", "--allow-files-write"]);
+    expect(r.status, r.out).toBe(0);
+    expect(unitText()).not.toContain("--allow-");
+    expect(callsTo(r.calls, "permissions")[0]).toMatch(/permissions --managed .*--allow-actions --allow-files \/srv\/app --allow-files-write --allow-pty$/);
+    expect(callsTo(r.calls, "register")[0]).not.toContain("--allow-");
+  });
+
+  const publishOldConnector = () => {
+    writeFileSync(join(fixtures, "agents-city-connector-linux-amd64"), "#!/bin/sh\necho antiguo\n");
+    const sums = spawnSync("sha256sum", ["agents-city-connector-linux-amd64", "agents-city-connector-linux-arm64", "agents-city-helper.sh"], { cwd: fixtures, encoding: "utf8" });
+    writeFileSync(join(fixtures, "SHA256SUMS"), sums.stdout);
+    signFile(fixtures, "SHA256SUMS", signingKey);
+  };
+
+  it("una Release sin permisos gestionados aborta antes de cambiar nada", () => {
+    publishOldConnector();
+    const r = run(base);
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain("--locked");
+    for (const path of ["usr/local/bin/agents-city-connector", "usr/local/bin/agents-city-connector.new", "etc/sudoers.d/agents-city"]) expect(installed(path), path).toBe(false);
+    expect(r.calls).not.toContain("useradd");
+    expect(r.calls).not.toContain("runuser");
+  });
+
+  it("esa Release sigue instalándose con --locked, con los permisos en el registro", () => {
+    publishOldConnector();
+    const r = run([...base, "--locked", "--allow-files=/srv/app"]);
+    expect(r.status, r.out).toBe(0);
+    expect(callsTo(r.calls, "register")[0]).toContain("--allow-actions --allow-files /srv/app");
+    expect(callsTo(r.calls, "permissions")).toHaveLength(0);
+  });
+
+  it("si no se pueden guardar los permisos no arranca el servicio", () => {
+    const r = run(base, { FAKE_PERMISSIONS_FAIL: "1" });
+    expect(r.status).not.toBe(0);
+    expect(r.calls).not.toContain("systemctl enable");
+  });
+
+  // Caso de ataque: el directorio es del usuario del servicio; un enlace no debe acabar en un chown de root.
+  it("no cambia el dueño a través de un connector.json que es un enlace", () => {
+    mkdirSync(join(root, "var/lib/agents-city"), { recursive: true });
+    writeFileSync(join(work, "ajeno"), "{}");
+    symlinkSync(join(work, "ajeno"), join(root, "var/lib/agents-city/connector.json"));
+    const r = run(["--url", "https://vps-demo.example"]);
+    expect(r.status, r.out).toBe(0);
+    expect(r.calls).not.toContain("chown -h");
   });
 });

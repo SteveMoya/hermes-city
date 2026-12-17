@@ -4,10 +4,15 @@
 #   curl -fsSL https://<worker>/install.sh | sudo sh -s -- --url https://<worker> --token <token> \
 #     [--allow-pty] [--allow-actions] [--allow-files=<dir1,dir2> | --allow-files-all] \
 #     [--allow-files-write] [--path-extra=<dir1,dir2>] \
-#     [--version vX.Y.Z] [--with-clamav] [--run-as-service] [--no-docker-group]
+#     [--version vX.Y.Z] [--with-clamav] [--run-as-service] [--no-docker-group] [--locked]
 #   curl -fsSL https://<worker>/install.sh | sudo sh -s -- --uninstall [--purge]
 #
-# Qué hace: descarga el binario (y el helper con --allow-actions) de la Release de GitHub, VERIFICA la firma
+# Permisos: por defecto los fija el panel de administración (pestaña «Permisos» del servidor), empiezan todos
+# APAGADOS y los --allow-* solo son el estado inicial. Para poder activarlos sin reinstalar, este modo deja
+# instalados el helper de root y su regla de sudoers. Con --locked el host no acepta cambios desde el panel:
+# mandan los --allow-* de este comando y, sin --allow-actions, no se instala ni helper ni sudoers.
+#
+# Qué hace: descarga el binario (y el helper, salvo con --locked sin --allow-actions) de la Release de GitHub, VERIFICA la firma
 # de SHA256SUMS y los checksums antes de instalar nada, registra el connector con el token de un solo uso y lo
 # deja como servicio systemd. Por defecto el servicio corre como el usuario que ejecutó `sudo` (así hereda su
 # HOME, su PATH y su shell: `hermes` y su configuración existen dentro del panel); `--run-as-service` crea en
@@ -46,6 +51,7 @@ WITH_CLAMAV=0
 RUN_AS_SERVICE=0
 PATH_EXTRA=""
 DOCKER_GROUP=1
+LOCKED=0
 UNINSTALL=0
 PURGE=0
 TMP=""
@@ -54,7 +60,7 @@ log() { printf '%s\n' "agents-city: $*"; }
 die() { printf '%s\n' "agents-city: error: $*" >&2; exit 1; }
 
 cleanup() {
-  if [ -n "$TMP" ] && [ -d "$TMP" ]; then rm -rf "$TMP"; fi
+  if [ -n "$TMP" ] && [ -d "$TMP" ]; then rm -rf "$TMP" "$BIN.new"; fi
 }
 trap cleanup EXIT INT TERM
 
@@ -78,9 +84,10 @@ while [ $# -gt 0 ]; do
     --path-extra=*) PATH_EXTRA="${1#--path-extra=}"; shift ;;
     --path-extra) need_value "$#" "$1"; PATH_EXTRA="$2"; shift 2 ;;
     --no-docker-group) DOCKER_GROUP=0; shift ;;
+    --locked) LOCKED=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --purge) PURGE=1; shift ;;
-    -h|--help) log "uso: ... | sudo sh -s -- --url https://<worker> --token <token> [--allow-pty] [--allow-actions] [--allow-files=<dir1,dir2> | --allow-files-all] [--allow-files-write] [--path-extra=<dir1,dir2>] [--version vX.Y.Z] [--with-clamav] [--run-as-service] [--no-docker-group] | --uninstall [--purge]"; exit 0 ;;
+    -h|--help) log "uso: ... | sudo sh -s -- --url https://<worker> --token <token> [--allow-pty] [--allow-actions] [--allow-files=<dir1,dir2> | --allow-files-all] [--allow-files-write] [--path-extra=<dir1,dir2>] [--version vX.Y.Z] [--with-clamav] [--run-as-service] [--no-docker-group] [--locked] | --uninstall [--purge]"; exit 0 ;;
     *) die "opción desconocida: $1" ;;
   esac
 done
@@ -119,9 +126,6 @@ if [ "$ALLOW_FILES_ALL" -eq 1 ]; then
     ALLOW_ACTIONS=1
     log "aviso: --allow-files-all activa --allow-actions (el almacenamiento es una acción de administración)"
   fi
-  if [ -z "$TOKEN" ]; then
-    log "aviso: --allow-files-all se guarda al registrar; sin --token se conserva el registro anterior"
-  fi
 fi
 if [ "$ALLOW_FILES_SET" -eq 1 ]; then
   [ -n "$ALLOW_FILES" ] || die "--allow-files necesita al menos un directorio (p. ej. --allow-files=/srv/app)"
@@ -144,10 +148,10 @@ if [ "$ALLOW_FILES_SET" -eq 1 ]; then
     ALLOW_ACTIONS=1
     log "aviso: --allow-files activa --allow-actions (el almacenamiento es una acción de administración)"
   fi
-  if [ -z "$TOKEN" ]; then
-    log "aviso: --allow-files se guarda al registrar; sin --token se conserva el registro anterior y el almacenamiento seguirá como estaba"
-  fi
 fi
+
+# El helper de root hace falta si hay acciones ahora o si el panel puede activarlas después.
+if [ "$LOCKED" -eq 0 ] || [ "$ALLOW_ACTIONS" -eq 1 ]; then USE_HELPER=1; else USE_HELPER=0; fi
 
 [ "$(id -u)" = "0" ] || die "este instalador necesita root (usa: ... | sudo sh -s -- ...)"
 
@@ -201,6 +205,9 @@ case "$machine" in
 esac
 ASSET="agents-city-connector-linux-$ARCH"
 HELPER_ASSET="agents-city-helper.sh"
+if [ "$USE_HELPER" -eq 1 ]; then
+  command -v visudo >/dev/null 2>&1 || die "visudo no está disponible: no se puede validar sudoers (instala sudo, o usa --locked para un connector sin acciones)"
+fi
 
 # --- Descarga y verificación (si algo falla, aborta sin tocar el sistema) --------------------------
 if [ "$VERSION" = "latest" ]; then
@@ -221,7 +228,7 @@ ssh-keygen -Y verify -f "$TMP/allowed_signers" -I agents-city-release -n agents-
   || die "la firma de SHA256SUMS no es válida: no se instala nada"
 log "firma verificada"
 WANTED="$ASSET"
-if [ "$ALLOW_ACTIONS" -eq 1 ]; then
+if [ "$USE_HELPER" -eq 1 ]; then
   curl -fsSL -o "$TMP/$HELPER_ASSET" "$BASE/$HELPER_ASSET" || die "no se pudo descargar $HELPER_ASSET"
   WANTED="$ASSET $HELPER_ASSET"
 fi
@@ -233,6 +240,17 @@ for name in $WANTED; do
 done
 (cd "$TMP" && sha256sum -c wanted.sums >/dev/null 2>&1) || die "el checksum no coincide: no se instala nada"
 log "checksum verificado"
+
+# --- ¿Entiende este binario los permisos gestionados? -----------------------------------------------
+# Una Release anterior moriría al arrancar con `run --managed`: se comprueba antes de cambiar nada. Se
+# ejecuta desde el directorio de destino porque /tmp puede estar montado con noexec.
+mkdir -p "$(dirname "$BIN")"
+cp "$TMP/$ASSET" "$BIN.new"
+chmod 0755 "$BIN.new"
+if "$BIN.new" help 2>/dev/null | grep -q -e '--managed'; then MANAGED_SUPPORT=1; else MANAGED_SUPPORT=0; fi
+if [ "$LOCKED" -eq 0 ] && [ "$MANAGED_SUPPORT" -eq 0 ]; then
+  die "esta versión del connector ($VERSION) no admite permisos desde el panel: usa una más reciente, o --locked con los --allow-* que necesites"
+fi
 
 # --- Usuario del servicio --------------------------------------------------------------------------
 # Por defecto el connector corre como la cuenta que ejecutó `sudo`: hereda su HOME, su PATH y su shell,
@@ -316,20 +334,21 @@ if [ -n "$RUN_HOME" ]; then
 fi
 
 # --- Instalación de ficheros -----------------------------------------------------------------------
-mkdir -p "$(dirname "$BIN")" "$STATE" "$(dirname "$UNIT")"
-cp "$TMP/$ASSET" "$BIN.new"
-chmod 0755 "$BIN.new"
+mkdir -p "$STATE" "$(dirname "$UNIT")"
 mv -f "$BIN.new" "$BIN"
 chmod 0750 "$STATE"
 chown "$RUN_USER" "$STATE"
+# El connector reescribe connector.json al cambiar permisos, y la cuenta puede no ser la de la instalación
+# anterior. Con -h y sin seguir enlaces: el directorio es del usuario del servicio, que podría haber puesto
+# ahí un enlace a un fichero de root.
+if [ -f "$CONFIG" ] && [ ! -L "$CONFIG" ]; then chown -h "$RUN_USER" "$CONFIG"; fi
 
-if [ "$ALLOW_ACTIONS" -eq 1 ]; then
+if [ "$USE_HELPER" -eq 1 ]; then
   mkdir -p "$(dirname "$HELPER")"
   cp "$TMP/$HELPER_ASSET" "$HELPER.new"
   chown root:root "$HELPER.new"
   chmod 0755 "$HELPER.new"
   mv -f "$HELPER.new" "$HELPER"
-  command -v visudo >/dev/null 2>&1 || die "visudo no está disponible: no se puede validar sudoers"
   mkdir -p "$(dirname "$SUDOERS")"
   HELPER_PATH="/usr/local/libexec/agents-city-helper"
   # `Defaults!<helper> !requiretty` solo lo entiende el sudo clásico (sudo-rs, el de Ubuntu reciente, no
@@ -341,8 +360,14 @@ if [ "$ALLOW_ACTIONS" -eq 1 ]; then
     {
       printf '%s\n' "# Agents City: el usuario del servicio solo puede ejecutar el helper (nada más)."
       [ "$1" = "with-requiretty" ] && printf '%s\n' "Defaults!$HELPER_PATH !requiretty"
-      # Subcomandos explícitos (el helper valida además sus argumentos): nunca «helper *».
-      printf '%s\n' "$RUN_USER ALL=(root) NOPASSWD: $HELPER_PATH updates-apply, $HELPER_PATH reboot, $HELPER_PATH kill *, $HELPER_PATH self-update *, $HELPER_PATH install-clamav, $HELPER_PATH clean-cache"
+      # --locked enumera los subcomandos. En modo gestionado se autoriza el helper entero: su lista de
+      # subcomandos es cerrada, valida cada argumento y es de root, y así un subcomando nuevo no exige
+      # reinstalar para que sudo deje de pedir contraseña.
+      if [ "$LOCKED" -eq 0 ]; then
+        printf '%s\n' "$RUN_USER ALL=(root) NOPASSWD: $HELPER_PATH"
+      else
+        printf '%s\n' "$RUN_USER ALL=(root) NOPASSWD: $HELPER_PATH updates-apply, $HELPER_PATH reboot, $HELPER_PATH kill *, $HELPER_PATH self-update *, $HELPER_PATH install-clamav, $HELPER_PATH clean-cache"
+      fi
     } > "$SUDOERS.new"
     chmod 0440 "$SUDOERS.new"
   }
@@ -380,15 +405,17 @@ if [ "$ALLOW_FILES_SET" -eq 1 ]; then FLAGS="$FLAGS --allow-files $ALLOW_FILES";
 if [ "$ALLOW_FILES_ALL" -eq 1 ]; then FLAGS="$FLAGS --allow-files-all"; fi
 if [ "$ALLOW_FILES_WRITE" -eq 1 ]; then FLAGS="$FLAGS --allow-files-write"; fi
 if [ "$RUN_USER" = "root" ]; then ROOT_FLAG=" --allow-root"; else ROOT_FLAG=""; fi
+# Los permisos se fijan después, con `permissions`. Solo una Release sin ese comando los recibe al registrar.
+if [ "$MANAGED_SUPPORT" -eq 1 ]; then REGISTER_FLAGS=""; else REGISTER_FLAGS="$FLAGS"; fi
+command -v runuser >/dev/null 2>&1 || die "falta runuser para ejecutar el connector como $RUN_USER"
 if [ -z "$TOKEN" ]; then
   log "sin --token: se conserva el registro existente en $CONFIG"
 else
-  command -v runuser >/dev/null 2>&1 || die "falta runuser para ejecutar el registro como $RUN_USER"
   NEW_CONFIG="$CONFIG.new"
   rm -f "$NEW_CONFIG"
   # shellcheck disable=SC2086
   # El token entra por stdin: en argv se vería en `ps` mientras corre el registro.
-  if ! printf '%s\n' "$TOKEN" | runuser -u "$RUN_USER" -- "$BIN" register --url "$URL" --token-stdin --config "$NEW_CONFIG"$ROOT_FLAG$FLAGS >/dev/null; then
+  if ! printf '%s\n' "$TOKEN" | runuser -u "$RUN_USER" -- "$BIN" register --url "$URL" --token-stdin --config "$NEW_CONFIG"$ROOT_FLAG$REGISTER_FLAGS >/dev/null; then
     rm -f "$NEW_CONFIG"
     if [ -f "$CONFIG" ]; then
       die "el registro falló (¿token caducado o ya usado?): genera un token nuevo y repite el comando. Se conserva el registro anterior en $CONFIG, que puede estar revocado"
@@ -400,12 +427,28 @@ else
   log "registro nuevo guardado en $CONFIG (sustituye al anterior)"
 fi
 
+# --- Permisos guardados -----------------------------------------------------------------------------
+# Los flags son el estado completo: lo que no se pasa queda apagado. Excepción: un servidor que ya estaba
+# gestionado y se reinstala sin --allow-* conserva lo que se fijó desde el panel.
+if [ "$MANAGED_SUPPORT" -eq 1 ]; then
+  if [ "$LOCKED" -eq 1 ]; then MODE="--locked"; else MODE="--managed"; fi
+  if [ "$LOCKED" -eq 0 ] && [ "$ALLOW_PTY" -eq 1 ]; then FLAGS="$FLAGS --allow-pty"; fi
+  # shellcheck disable=SC2086
+  runuser -u "$RUN_USER" -- "$BIN" permissions $MODE --config "$CONFIG"$ROOT_FLAG$FLAGS >/dev/null \
+    || die "no se pudieron guardar los permisos en $CONFIG"
+fi
+
 # --- Unidad systemd --------------------------------------------------------------------------------
 EXEC="$BIN run --config $CONFIG"
 if [ "$RUN_USER" = "root" ]; then EXEC="$EXEC --allow-root"; fi
-if [ "$ALLOW_PTY" -eq 1 ]; then EXEC="$EXEC --allow-pty"; fi
-# Siempre explícito: una reinstalación sin --allow-actions debe revocar el permiso guardado en connector.json.
-if [ "$ALLOW_ACTIONS" -eq 1 ]; then EXEC="$EXEC --allow-actions=true"; else EXEC="$EXEC --allow-actions=false"; fi
+if [ "$LOCKED" -eq 0 ]; then
+  # Esta unidad es de root: --managed aquí es lo que autoriza al panel a cambiar los permisos.
+  EXEC="$EXEC --managed"
+else
+  if [ "$ALLOW_PTY" -eq 1 ]; then EXEC="$EXEC --allow-pty"; fi
+  # Siempre explícito: una reinstalación sin --allow-actions debe revocar el permiso guardado en connector.json.
+  if [ "$ALLOW_ACTIONS" -eq 1 ]; then EXEC="$EXEC --allow-actions=true"; else EXEC="$EXEC --allow-actions=false"; fi
+fi
 {
   printf '%s\n' "[Unit]"
   printf '%s\n' "Description=Agents City connector"
@@ -428,15 +471,15 @@ if [ "$ALLOW_ACTIONS" -eq 1 ]; then EXEC="$EXEC --allow-actions=true"; else EXEC
   printf '%s\n' "ExecStart=$EXEC"
   printf '%s\n' "Restart=always"
   printf '%s\n' "RestartSec=5"
-  if [ "$ALLOW_ACTIONS" -eq 0 ]; then printf '%s\n' "NoNewPrivileges=yes"; fi
+  if [ "$USE_HELPER" -eq 0 ]; then printf '%s\n' "NoNewPrivileges=yes"; fi
   if [ -n "$RUN_HOME" ]; then
     # El home del usuario es donde vive su estado (Hermes escribe en ~/.hermes): tiene que poder escribir.
     printf '%s\n' "ProtectHome=no"
   else
     printf '%s\n' "ProtectHome=read-only"
   fi
-  if [ "$ALLOW_ACTIONS" -eq 0 ]; then
-    # Con acciones, el helper root hereda este espacio de nombres vía sudo: ProtectSystem/PrivateTmp
+  if [ "$USE_HELPER" -eq 0 ]; then
+    # Con acciones (o si el panel puede activarlas), el helper root hereda este espacio de nombres vía sudo: ProtectSystem/PrivateTmp
     # dejarían /usr, /etc y /var en solo lectura (apt y pacman fallarían) y /tmp vacío para el antivirus.
     printf '%s\n' "ProtectSystem=strict"
     printf '%s\n' "PrivateTmp=yes"
@@ -473,5 +516,10 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 if [ -n "$RUN_HOME" ]; then
   log "corre como $RUN_USER: hereda su home, su PATH y su shell ($RUN_SHELL); para el modo encerrado, reinstala con --run-as-service"
+fi
+if [ "$LOCKED" -eq 1 ]; then
+  log "permisos bloqueados por el host (--locked): para cambiarlos, reinstala con otros --allow-*"
+else
+  log "permisos: se activan en el panel, en la pestaña «Permisos» del servidor (una instalación nueva los deja apagados)"
 fi
 log "listo: el servidor aparecerá en la ciudad en unos segundos (systemctl status $UNIT_NAME)"
