@@ -182,9 +182,7 @@ sudoers; si alguna no tiene la forma que escribe el instalador, no toca nada. Si
 segundos, vuelve a la configuración anterior. Un servidor instalado con `--locked` **desde v0.9.0** lo rechaza siempre;
 con v0.8.0 o anterior no existe esa marca: reinstálalo con `--locked` para que la tenga.
 
-A mano:
-
-**Servidores instalados antes de este modo:** siguen funcionando con sus flags y el panel los muestra como
+**Servidores instalados antes de este modo, a mano:** siguen funcionando con sus flags y el panel los muestra como
 fijados por el host. Para gestionarlos, reinstala una vez con la línea de arriba **sin `--token`**. No heredan
 permisos en silencio: quedan apagados salvo los que pases como flags. Un servidor ya gestionado que se reinstala
 sin flags conserva lo fijado en el panel.
