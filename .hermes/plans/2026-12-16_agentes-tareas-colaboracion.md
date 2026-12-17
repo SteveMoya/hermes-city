@@ -244,6 +244,27 @@ el resultado por iniciativa del Worker (el origen lo consulta).
 Si falla 1, la primera versión sale sin cancelar tareas en curso. Si falla 3, se replantea el
 trabajo programado antes de empezar B.
 
+### Resultados de A0 (2026-12-17)
+
+Con Hermes 1.0.6 y OpenCode 2.5.1 en directorios temporales y un modelo falso local, sin credenciales.
+
+1. **Cancelar funciona.** `kanban archive` sobre una tarea en marcha mata a su worker (comprobado con el
+   proceso) y la deja en `archived`. Tarda unos 7 s: el panel debe mostrar «Cancelando».
+2. **Aprobaciones.** Nadie queda esperando: la orden peligrosa se bloquea (`BLOCKED`), no se ejecuta y el
+   agente sigue. Puede terminar como `done` sin haberla hecho, así que el resultado se muestra siempre.
+3. **Cron y MCP.** El planificador añade los servidores MCP habilitados a cada trabajo, salvo `no_mcp`. Leído en
+   su código, sin ejecutar un cron: se confirma al empezar B.
+4. **Versiones.** Las columnas usadas existen en 1.0.6; `user_version` es 0, así que el connector comprueba
+   las columnas y no la versión. Falta saber qué versión tiene cada servidor.
+5. **Permisos de systemd.** Sin probar. La unidad gestionada lleva `ProtectHome=no`; con `--run-as-service`
+   la pestaña dirá que no se pueden enviar tareas.
+6. **OpenCode.** `time_busy` sin un `time_idle` posterior es «trabajando». Un cierre brusco deja ese estado
+   para siempre: solo cuenta si hay un proceso `opencode` vivo iniciado antes de `time_busy`. El título puede ser nulo.
+7. **Antigravity.** Su índice sigue vacío: se muestra instalado y en ejecución, sin detalle.
+
+También comprobado: la clave de idempotencia devuelve la misma tarea y un título que empieza por `--` es
+seguro detrás de `--`.
+
 ## Despliegue
 
 Por cada parte: migración remota y Worker. En P y A, además, Release del connector. La reinstalación
