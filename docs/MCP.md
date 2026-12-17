@@ -66,7 +66,8 @@ connector corta a los 10 s o a los 64 KB de salida: un recorte llega con `trunca
 1. una persona tiene que permitir la terminal completa de esa clave **en ese servidor** (lista de
    claves del panel, servidor a servidor);
 2. el servidor tiene que tener la terminal completa habilitada;
-3. el connector de ese servidor tiene que haberse arrancado con `--allow-pty`;
+3. el connector de ese servidor tiene que permitirla: pestaña **Permisos** del panel o, si se instaló con
+   `--locked`, el flag `--allow-pty`;
 4. si la clave está limitada a ciertos servidores, tiene que ser uno de ellos.
 
 Ningún argumento sustituye a ese permiso: las herramientas no tienen `confirm`. Una sesión solo la ve
@@ -103,7 +104,7 @@ Vuelve a llamar con el `cursor` devuelto hasta tener lo que buscas; `waitMs` esp
 
 Cierra siempre la sesión al terminar. Errores habituales de `pty_open`: `Error 403` (falta el permiso
 de una persona para ese servidor), `Error 409` (terminal completa deshabilitada, connector fuera de
-línea o sin `--allow-pty`, o ya hay 2 sesiones abiertas) y `Error 504` (el servidor no respondió).
+línea o sin permiso de terminal, o ya hay 2 sesiones abiertas) y `Error 504` (el servidor no respondió).
 
 Detalles de uso:
 

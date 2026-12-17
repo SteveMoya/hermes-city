@@ -101,6 +101,10 @@ pnpm cf:migrate     # migraciones D1 en remoto
 pnpm cf:deploy      # build con PUBLIC_WORLD_SOURCE=api + wrangler deploy
 ```
 
+**Si la versión cambia el connector** (como la de permisos desde el panel), publica en este orden: la Release
+del connector (§4), `pnpm cf:migrate` y `pnpm cf:deploy`. El Worker sirve `install.sh`, y ese script se niega a
+instalar un binario que no admite `--managed`; sin la migración 0013, además, cambiar permisos responde 500.
+
 **Desde otra cuenta:** antes de `pnpm cf:deploy`, cambia o quita el bloque `routes` de
 `worker/wrangler.toml` ([§6](#6-dominio-propio)). `scripts/deploy.mjs` solo sustituye `database_id`
 y copia el dominio del mantenedor tal cual, así que `wrangler deploy` falla al añadirlo a una cuenta
@@ -137,18 +141,43 @@ se enciende en la ciudad. Repite por cada servidor (un token distinto cada vez).
 
 ```bash
 curl -fsSL https://hermes-city.<tu-subdominio>.workers.dev/install.sh | sudo sh -s -- \
-  --url https://hermes-city.<tu-subdominio>.workers.dev --token <token> [--allow-pty] [--allow-actions] [--with-clamav]
+  --url https://hermes-city.<tu-subdominio>.workers.dev --token <token> [--with-clamav]
 ```
 
 (Con dominio propio, usa ese host en las dos URL.)
 
 **Revisa el script antes de ejecutarlo** (`https://hermes-city.<tu-subdominio>.workers.dev/install.sh`): corre como root.
-Opciones: `--version vX.Y.Z` (por defecto la última Release), `--allow-pty` (terminal completa),
-`--allow-actions` (acciones de administración), `--with-clamav` (instala ClamAV con apt, dnf o pacman),
+Opciones: `--version vX.Y.Z` (por defecto la última Release), `--locked` (permisos fijados en el host, ver
+«Permisos»), `--allow-*` (estado inicial de los permisos), `--with-clamav` (instala ClamAV con apt, dnf o pacman),
 `--run-as-service` (usuario de sistema dedicado `agentscity` en vez del usuario que ejecutó `sudo`),
 `--no-docker-group` (solo con el usuario de sistema: no lo añade al grupo docker y retira una pertenencia
 anterior). `--run-as-current` se acepta como alias del modo por defecto (gana el último de los dos que
 se pase).
+
+**Permisos.** Se gestionan desde el panel, en la pestaña **Permisos** del servidor, y empiezan todos
+**apagados**: acciones de administración, terminal completa, carpetas del almacenamiento y escritura. Se aplican
+sin reinstalar ni reiniciar.
+
+- **Activar** exige una sesión humana, el nombre del servidor y tu contraseña (con Cloudflare Access, que la
+  custodia Access, solo el nombre). **Desactivar** es inmediato, y quitar la terminal corta las sesiones abiertas.
+- El servidor tiene que estar en línea, y el panel solo muestra lo que el connector confirmó. Cada cambio se
+  audita antes de enviarse y genera una notificación.
+- Una clave de agente no puede cambiar permisos, tenga el alcance que tenga.
+- Los flags `--allow-pty`, `--allow-actions`, `--allow-files=<dirs>`, `--allow-files-all` y `--allow-files-write`
+  siguen existiendo: en este modo son solo el **estado inicial**, y el que no se pasa queda apagado.
+
+**Coste de seguridad, léelo antes de instalar:** para poder activar acciones más tarde, la instalación deja siempre
+el helper de root y su regla de sudoers, y la unidad corre sin `NoNewPrivileges` ni `ProtectSystem`, aunque todo
+esté apagado. Quien controle el panel y tu contraseña puede abrir una terminal en el servidor. Si ese servidor no
+debe depender del panel, instálalo con **`--locked`**: el connector rechaza cualquier cambio remoto, mandan los
+`--allow-*` del comando y, sin `--allow-actions`, no hay helper ni sudoers y la unidad conserva su aislamiento.
+El modo lo fija `--managed` en la unidad de systemd, que es de root: ni el panel ni el usuario del connector
+pueden pasar un servidor de `--locked` a gestionado.
+
+**Servidores instalados antes de este modo:** siguen funcionando con sus flags y el panel los muestra como
+fijados por el host. Para gestionarlos, reinstala una vez con la línea de arriba **sin `--token`**. No heredan
+permisos en silencio: quedan apagados salvo los que pases como flags. Un servidor ya gestionado que se reinstala
+sin flags conserva lo fijado en el panel.
 
 **Firma de las Releases.** El instalador exige `SHA256SUMS.sig` (firma `ssh-keygen -Y`, espacio de nombres
 `agents-city-release`) y la verifica con la clave pública embebida en `install.sh`; sin firma válida, o sin
@@ -169,18 +198,19 @@ directamente) el instalador gestiona sus grupos:
   es lectura de firmas, no privilegio de root.
 
 El token (un solo uso, caduca a los 10 min) sí aparece en la línea de comandos del propio instalador mientras
-corre; el registro interno lo recibe por stdin. Con `--allow-actions`, sudoers solo permite al servicio
-`agents-city-helper updates-apply`, `reboot`, `kill <pid> <señal>`, `self-update [latest|vX.Y.Z]`,
-`install-clamav` y `clean-cache`; el helper valida además sus argumentos.
+corre; el registro interno lo recibe por stdin. Sudoers solo permite al servicio ejecutar
+`agents-city-helper`, cuya lista de subcomandos es cerrada (`updates-apply`, `reboot`, `kill <pid> <señal>`,
+`self-update [latest|vX.Y.Z]`, `install-clamav` y `clean-cache`) y valida sus argumentos. Con `--locked
+--allow-actions` la regla enumera además esos subcomandos.
 
-**ClamAV desde el panel.** Con `--allow-actions`, la pestaña **Seguridad** ofrece **Instalar ClamAV** si el
+**ClamAV desde el panel.** Con las acciones activadas, la pestaña **Seguridad** ofrece **Instalar ClamAV** si el
 servidor no lo tiene (antes solo avisaba de que no se podía escanear). Ejecuta el subcomando cerrado
 `install-clamav` del helper: instala el paquete con el gestor del sistema (apt/dnf/pacman), intenta `freshclam`
 sin fallar si no hay red y, al terminar, el connector reanuncia sus capacidades para que «Escanear» se habilite
 sin reinstalar nada.
 
 Qué hace: detecta la arquitectura (amd64/arm64), descarga de la Release de GitHub el binario, `SHA256SUMS`,
-`SHA256SUMS.sig` y, solo con `--allow-actions`, el helper; **verifica la firma y los checksums antes de
+`SHA256SUMS.sig` y el helper (salvo con `--locked` sin `--allow-actions`); **verifica la firma y los checksums antes de
 instalar nada** (si algo no coincide, aborta sin tocar el sistema), registra el connector con el token
 (`register` lo recibe por stdin con `--token-stdin`; nunca se imprime ni queda en la unidad) y arranca el servicio systemd `agents-city-connector`. Por defecto el servicio corre **como el
 usuario que ejecutó `sudo`**; con `--run-as-service` crea en su lugar el usuario de sistema `agentscity`. La
@@ -189,13 +219,12 @@ comprueba que el servicio quedó activo: si no, muestra el `journalctl` del fall
 decir «listo». Reejecutarlo con `--token` vuelve a registrar (sustituye el anterior) y sin `--token` conserva el
 registro, que es la vía para actualizar el binario.
 
-**Almacenamiento y editor de ficheros.** La pestaña **Almacenamiento** solo funciona si el connector declara
-carpetas: `--allow-files=/var/www,/srv/app` (rutas absolutas, separadas por comas; `/` no se acepta) o todo el
-sistema con `--allow-files-all`. Eso habilita
+**Almacenamiento y editor de ficheros.** La pestaña **Almacenamiento** solo funciona si en **Permisos** hay
+carpetas (rutas absolutas) o todo el sistema; con `--locked`, se declaran con `--allow-files=/var/www,/srv/app`
+(separadas por comas; `/` no se acepta) o `--allow-files-all`. Eso habilita
 explorar, descargar y el editor rápido dentro de esas carpetas; subir ficheros y guardar cambios exige además
-`--allow-files-write`. `--allow-files` implica `--allow-actions` (el almacenamiento es una acción de
-administración) y los flags se guardan al **registrar**, así que para habilitarlo hay que reinstalar con un token
-nuevo: `curl -fsSL <origen>/install.sh | sudo sh -s -- --url <origen> --token <token> --allow-files=/var/www`.
+el permiso de escritura (`--allow-files-write`). El almacenamiento es una acción de administración: sin las
+acciones activadas no se puede abrir.
 Los límites están en el connector, no en el navegador: descarga ≤ 4 MB, editor ≤ 256 KB (binarios rechazados) y
 copia `<fichero>.bak-<AAAAMMDDhhmmss>` antes de sobrescribir. Cada escritura se audita y pide escribir el nombre
 del servidor.
@@ -208,24 +237,24 @@ del servidor.
 - Solo se escriben ficheros **regulares**: un FIFO o un dispositivo se rechaza.
 - Solo se navega dentro de las raíces declaradas; una raíz que resuelva a `/` se descarta aunque llegue como enlace.
 - **Descargar y abrir en el editor se audita** (`read`/`text`), no así la navegación (`audit`/`list`): con
-  `--allow-files-all` leer equivale a poder copiar el servidor, y sin rastro no habría forma de saber qué se sacó.
+  todo el sistema abierto, leer equivale a poder copiar el servidor, y sin rastro no habría forma de saber qué se sacó.
   La navegación se queda sin auditar porque se pulsa al recorrer carpetas y gastaría la cuota de D1 sin aportar.
-- `--allow-files-all` y `--allow-files=<dirs>` son excluyentes. Se eligió un flag aparte en vez de aceptar
+- «Todo el sistema» y las carpetas concretas son excluyentes, también como flags. Se eligió un flag aparte en vez de aceptar
   `--allow-files=/` para que un slash pegado por descuido no abra el servidor entero, y para que el comando lo diga.
-- Con `--allow-files-all` **escribir sigue limitado por el usuario del servicio**: leer todo funciona, pero sin root no
+- Con todo el sistema abierto **escribir sigue limitado por el usuario del servicio**: leer todo funciona, pero sin root no
   se escribe en `/etc`, `/usr` ni en una unidad de systemd, y el panel muestra el error real del sistema.
-- `--allow-files` activa `--allow-actions` (el almacenamiento es una acción): no es un permiso «solo ficheros».
+- El almacenamiento exige las acciones activadas (`--allow-files` activa `--allow-actions`): no es un permiso «solo ficheros».
 
 **Modelo de privilegios.** Por defecto el servicio corre **como el usuario que ejecutó `sudo`**
 (`SUDO_USER`), porque el panel administra esa máquina y necesita su entorno: la unidad declara su `HOME`,
 su `SHELL` y un `PATH` con sus directorios reales (`~/.local/bin`, shims de mise, `~/.cargo/bin`, `~/.bun/bin`, `~/go/bin`,
 `~/bin`, `~/.npm-global/bin` y los de `--path-extra`), y lleva `ProtectHome=no`. Sin eso, `hermes` no existe
-dentro del panel, la terminal abre bash en vez de zsh y Hermes no puede escribir su estado. Con
-`--allow-actions` se instala `/usr/local/libexec/agents-city-helper` (root:root 0755) y
+dentro del panel, la terminal abre bash en vez de zsh y Hermes no puede escribir su estado. Salvo
+con `--locked` sin `--allow-actions`, se instala `/usr/local/libexec/agents-city-helper` (root:root 0755) y
 `/etc/sudoers.d/agents-city` (0440, validado con `visudo -cf`) que permite a ese usuario ejecutar **solo ese
 helper** con sudo; la regla nombra a un **usuario**, no a un proceso, así que también puede lanzarlo sin
 contraseña desde su propia shell. En ese caso la unidad no puede llevar `NoNewPrivileges` (sudo lo
-necesita). Sin `--allow-actions` no hay helper ni sudoers, y la unidad sí lleva `NoNewPrivileges=yes`.
+necesita). Con `--locked` sin `--allow-actions` no hay helper ni sudoers, y la unidad sí lleva `NoNewPrivileges=yes`.
 
 `--run-as-service` mantiene el modelo encerrado: crea (si falta) el usuario de sistema `agentscity`, sin
 shell y sin home propio, con `ProtectHome=read-only`, y lo añade a los grupos `docker` y `clamav` si
@@ -240,19 +269,20 @@ operativo. Se lee lo que puede leer el usuario con el que corre el servicio. Com
 **Actualizaciones → Connector → «Actualizar el connector»**. Pide escribir el nombre del servidor y lanza
 `agents-city-helper self-update`, que descarga la última Release, **verifica la firma de `SHA256SUMS` y los
 checksums**, reemplaza el binario y el helper, y programa el reinicio del servicio (unos segundos). El panel
-pierde la conexión mientras reinicia y vuelve solo. Requiere `--allow-actions` (sin helper no hay forma de
+pierde la conexión mientras reinicia y vuelve solo. Requiere las acciones activadas en **Permisos** (sin helper no hay forma de
 escribir en `/usr/local/bin`).
 
 > **Primera actualización, una sola vez por servidor:** los connectors instalados antes de que existiera
 > `self-update` tienen un helper que no conoce el subcomando. Hay que reinstalar a mano una vez (la línea de
 > arriba); a partir de ahí, las actualizaciones del binario y del helper se hacen desde el panel.
 >
-> **Excepción: reglas nuevas de sudoers.** `self-update` reemplaza el binario y el helper, pero **no
+> **Excepción: reglas nuevas de sudoers** (solo instalaciones con `--locked` o anteriores a los permisos
+> gestionados, que enumeran los subcomandos). `self-update` reemplaza el binario y el helper, pero **no
 > reescribe** `/etc/sudoers.d/agents-city`. Si una versión añade un subcomando privilegiado al helper,
 > el servidor actualizado desde el panel lo tiene pero no puede ejecutarlo, y la acción falla con
 > `sudo: a password is required`. Pasó con `clean-cache` («Liberar caché»). La salida es reinstalar a
-> mano una vez: la misma línea **sin `--token`** y con los mismos flags. Incluye `--allow-actions`,
-> porque reinstalar sin él retira la regla de sudoers.
+> mano una vez: la misma línea **sin `--token`**. Con `--locked`, repite los mismos flags e incluye
+> `--allow-actions`, porque reinstalar sin él retira la regla de sudoers.
 
 **Actualizar a mano:** vuelve a ejecutar la misma línea **sin `--token`** (con `--version` si quieres fijar una):
 se sustituye el binario y se conserva el registro existente. Con `--token` se vuelve a registrar y el registro
@@ -286,7 +316,7 @@ auditoría se conserva).
 ```bash
 cd connector && go build -o ../dist-connector/agents-city-connector .
 ./dist-connector/agents-city-connector register --url https://hermes-city.<tu-subdominio>.workers.dev --token <token>
-./dist-connector/agents-city-connector run      # --allow-pty / --allow-actions son opcionales
+./dist-connector/agents-city-connector run      # --managed, o los flags --allow-* que necesites
 ```
 
 El connector abre una conexión **saliente** (no hace falta abrir puertos) y la mantiene con

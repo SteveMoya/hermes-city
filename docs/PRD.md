@@ -202,14 +202,15 @@ cerrada (`SERVER_ACTIONS` en `src/lib/admin-protocol.ts`) y las ejecuta el conne
 
 | ID | Requisito | Prioridad | Criterio de aceptación |
 |----|-----------|-----------|------------------------|
-| RF-60 | Vista de administración por servidor con pestañas Actualizaciones, Seguridad, Procesos, Almacenamiento y Energía | S | Si el connector no se registró con `--allow-actions`, la vista es de solo lectura y la API responde 409 |
+| RF-60 | Vista de administración por servidor con pestañas Actualizaciones, Seguridad, Procesos, Almacenamiento y Energía | S | Si el connector no tiene activadas las acciones, la vista es de solo lectura y la API responde 409 |
 | RF-61 | Acciones auditadas y confirmadas | M | Una sola acción en curso por servidor (429); toda acción que modifica algo se audita antes de despacharse y, si la auditoría falla, no se despacha; `updates.apply`, `reboot`, `proc.signal`, `connector.update`, `clamav.install` y `cache.clean` exigen escribir el nombre exacto del servidor |
 | RF-62 | Actualizaciones del sistema | S | Paquetes pendientes medidos (y cuántos son de seguridad, si el gestor lo distingue), buscar y aplicar, y actualización automática opcional a una hora del servidor (apagada por defecto) |
 | RF-63 | Seguridad con ClamAV | S | Escaneo bajo demanda, instalación de ClamAV si falta (helper root) y último resultado con su hora; un archivo infectado genera notificación |
 | RF-64 | Procesos | S | Tabla con búsqueda y orden, refresco cada 10 s y envío de TERM/KILL confirmado |
-| RF-65 | Almacenamiento: auditoría de espacio, explorador, descarga, subida y editor rápido con copia `.bak` | S | Solo dentro de las raíces de `--allow-files` (o `--allow-files-all`); escribir y borrar exige además `--allow-files-write`; leer contenido y escribir se auditan antes de despachar |
+| RF-65 | Almacenamiento: auditoría de espacio, explorador, descarga, subida y editor rápido con copia `.bak` | S | Solo dentro de las carpetas permitidas (RF-68); escribir y borrar exige además el permiso de escritura; leer contenido y escribir se auditan antes de despachar |
 | RF-66 | Energía: reiniciar el servidor | S | Confirmación por nombre y estado «Reiniciando…» hasta que el connector vuelve |
 | RF-67 | Liberar la caché de paquetes (`cache.clean`) | C | Orden fija del gestor presente ejecutada por el helper root; el espacio liberado se mide, no se estima. Botón «Liberar caché» en la pestaña Actualizaciones (confirmación por nombre), además de API y MCP (`run_action`). En pacman exige `pacman-contrib` (`paccache`) |
+| RF-68 | Permisos del connector desde el panel (pestaña «Permisos») | M | Acciones, terminal completa, carpetas y escritura se activan y desactivan sin reinstalar y empiezan apagados; activar exige sesión humana, nombre del servidor y contraseña; desactivar es inmediato y corta las terminales abiertas; una clave de agente nunca puede cambiarlos; el panel muestra lo confirmado por el connector; con `--locked` responde 409 |
 
 ### Notificaciones (fase 5)
 
@@ -227,13 +228,13 @@ Detalle de uso en [`MCP.md`](MCP.md) y decisiones en [`IMPLEMENTATION.md` §12](
 | RF-80 | Vista «Claves»: crear, listar y revocar claves de tipo `api` o `mcp` | S | El secreto se muestra una sola vez y en D1 solo queda su SHA-256; caducidad por defecto de 90 días (máx. 365); máximo 50 claves vivas |
 | RF-81 | Alcances por clave y restricción opcional por servidor | M | Alcances `read`, `actions`, `files:write`, `terminal:readonly`, `terminal:pty` y `audit`; solo se abren las rutas de la lista blanca de `worker/src/key-scopes.ts` (todo lo demás, 403); una clave nunca gestiona claves, servidores, pisos ni agentes, ni exporta, ni abre un WebSocket |
 | RF-82 | Servidor MCP en `POST /mcp` | S | Solo con clave `mcp` (una clave `api` recibe 403); cada herramienta reutiliza su ruta REST con la misma validación y auditoría (actor `key:<id>`); 120 peticiones por minuto y clave |
-| RF-83 | Terminal para claves | S | `terminal:readonly` ejecuta solo comandos de la lista cerrada; la PTY exige `terminal:pty` + concesión humana por servidor + terminal habilitada en el servidor + connector con `--allow-pty`; lo tecleado se audita; revocar la clave o retirar la concesión cierra las sesiones |
+| RF-83 | Terminal para claves | S | `terminal:readonly` ejecuta solo comandos de la lista cerrada; la PTY exige `terminal:pty` + concesión humana por servidor + terminal habilitada en el servidor + permiso de terminal en el connector; lo tecleado se audita; revocar la clave o retirar la concesión cierra las sesiones |
 
 ### Ciclo de vida del connector (fases 6–8)
 
 | ID | Requisito | Prioridad | Criterio de aceptación |
 |----|-----------|-----------|------------------------|
-| RF-90 | Instalador `install.sh` | M | Verifica la firma de `SHA256SUMS` y los checksums antes de instalar; registra con el token de un solo uso sin imprimirlo ni guardarlo en la unidad; deja un servicio systemd; el asistente compone el comando con los permisos elegidos (`--allow-pty`, `--allow-actions`, `--allow-files…`) |
+| RF-90 | Instalador `install.sh` | M | Verifica la firma de `SHA256SUMS` y los checksums antes de instalar; registra con el token de un solo uso sin imprimirlo ni guardarlo en la unidad; deja un servicio systemd; por defecto los permisos se gestionan desde el panel y empiezan apagados; `--locked` los fija en el host con `--allow-*` |
 | RF-91 | Autoactualización desde el panel (`connector.update`) | S | El helper descarga solo Releases de este repositorio y exige firma y checksum válidos antes de reemplazar el binario; la vista «Conectores» muestra versión y último latido y permite actualizar en lote |
 | RF-92 | Desinstalación guiada | S | Tres pasos: revocar el acceso en la aplicación, `install.sh --uninstall` (`--purge` borra también el estado y el usuario) y comprobar que no queda nada |
 

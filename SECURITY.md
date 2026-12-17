@@ -43,7 +43,7 @@ Interesa especialmente lo que permita, sin ser administrador:
   con tope (uno por clave y motivo por minuto; diez por minuto en total para secretos desconocidos);
   un Bearer mal formado, un `429` y una base caída no se auditan.
 - Escribir y borrar archivos exige el alcance propio `files:write`; `actions` solo ejecuta acciones de
-  la lista cerrada y lee contenido. En un host con `--allow-files-write`, `files:write` equivale a
+  la lista cerrada y lee contenido. En un servidor con la escritura de ficheros activada, `files:write` equivale a
   ejecutar código como el usuario del servicio: concédelo como concederías un shell. Una clave creada
   antes de existir este alcance no lo gana: pierde la escritura hasta que se emita otra.
 - Terminal de solo lectura con clave (alcance `terminal:readonly`; ruta
@@ -51,7 +51,7 @@ Interesa especialmente lo que permita, sin ser administrador:
   lista cerrada. El connector corta el comando a los 10 s o a los 64 KB de salida: un recorte se
   devuelve con `truncated: true` y un tiempo agotado responde 504, nunca como un resultado completo
   (el Worker espera además un máximo de 30 s y 256 KiB). Mismas condiciones que la terminal web de solo lectura
-  (connector en línea; no exige la terminal completa habilitada ni `--allow-pty`) y misma auditoría,
+  (connector en línea; no exige la terminal completa habilitada) y misma auditoría,
   con actor `key:<id>`. Un comando fuera de la lista nunca llega al servidor: por REST queda anotado
   como rechazado; por MCP lo corta antes el esquema de la herramienta y no deja fila. Sin `AES_KEY`
   responde 503.
@@ -64,7 +64,8 @@ Interesa especialmente lo que permita, sin ser administrador:
   2. un administrador concedió la terminal de ESE servidor a ESA clave (queda auditado);
   3. el servidor está dentro de los servidores de la clave, si los tiene limitados;
   4. el servidor tiene la terminal completa habilitada, igual que para una persona;
-  5. el connector está en línea y se arrancó con `--allow-pty` (lo decide quien opera el host).
+  5. el connector está en línea y tiene permitida la terminal completa: en un servidor gestionado la
+     activa una persona en la pestaña «Permisos»; con `--locked`, quien opera el host con `--allow-pty`.
 
   Una clave no puede concederse la terminal, habilitar la del servidor ni aportar un `confirm`: ningún
   campo de la petición suple la concesión (un campo extra es un 400). Cada sesión pertenece a la clave

@@ -72,7 +72,7 @@ máquina (servicio con `sudo` o ejecución manual como tu usuario) y comprueba q
 
 ```bash
 curl -fsSL https://<tu-subdominio>.workers.dev/install.sh | sudo sh -s -- \
-  --url https://<tu-subdominio>.workers.dev --token <token> [--allow-pty] [--allow-actions]
+  --url https://<tu-subdominio>.workers.dev --token <token>
 # Actualizar: repite la línea.  Desinstalar: ... | sudo sh -s -- --uninstall [--purge]
 ```
 
@@ -80,20 +80,24 @@ Revisa el script antes de ejecutarlo. Verifica la firma de `SHA256SUMS` (exige `
 y los checksums de la Release, registra el connector y deja un
 servicio systemd que corre, por defecto, como el usuario que ejecutó `sudo` (así hereda su `HOME`, su `PATH`
 y su shell: `hermes` y su configuración funcionan dentro del panel); `--run-as-service` crea en su lugar el
-usuario de sistema `agentscity`, encerrado. Con `--allow-actions` añade un helper con sudoers mínimo (detalle
-en [docs/DEPLOY.md](docs/DEPLOY.md) §4). Manual:
+usuario de sistema `agentscity`, encerrado.
+
+Los permisos (acciones, terminal completa y ficheros) empiezan **apagados** y se activan por servidor en la
+pestaña **Permisos** del panel, sin reinstalar. Para poder hacerlo, el instalador deja un helper de root y su
+regla de sudoers; con `--locked` el host no acepta cambios desde el panel y mandan los flags del comando
+(detalle en [docs/DEPLOY.md](docs/DEPLOY.md) §4). Manual:
 
 ```bash
 cd connector && go build -o ../dist-connector/agents-city-connector .
 # Token de un solo uso (10 min) desde la UI (ficha del edificio → "Generar token de instalación")
 # o por CLI:  node worker/scripts/mint-connector-token.ts <buildingId> [--local|--remote]
 ./dist-connector/agents-city-connector register --url https://hermes-city.<tu-subdominio>.workers.dev --token <token>
-./dist-connector/agents-city-connector run                 # --allow-pty habilita la terminal completa
+./dist-connector/agents-city-connector run                 # --managed: permisos desde el panel; sin él, flags --allow-*
 ```
 
 Terminal web: solo lectura por defecto (comandos de `READONLY_COMMANDS`). La terminal completa
-exige habilitarla en el edificio, confirmarla en cada sesión y arrancar el connector con
-`--allow-pty`. Todo queda auditado (AES-GCM) y se puede revocar el connector al instante.
+exige activarla en la pestaña **Permisos** (o, con `--locked`, instalar con `--allow-pty` y habilitarla en el
+edificio) y confirmarla en cada sesión. Todo queda auditado (AES-GCM) y se puede revocar el connector al instante.
 
 ### Vista pública y administración
 
@@ -173,7 +177,7 @@ worker/src/terminal.ts, audit.ts  terminal (allowlist/PTY) y auditoría cifrada 
 worker/src/connectors.ts     registro, revocación y protocolo del connector
 worker/src/mcp.ts, mcp-tools.ts   servidor MCP para claves de agente
 worker/src/agent-keys*.ts    claves de agente (API y MCP): emisión, alcances, almacenamiento
-worker/migrations/           0001-0012: esquema, seed demo, connectors, auditoría, administración, claves
+worker/migrations/           0001-0013: esquema, seed demo, connectors, auditoría, administración, claves, permisos
 public/install.sh            instalador del connector (firma + checksums, systemd)
 scripts/                     despliegue, higiene pública, helper root del connector, demo y capturas
 Dockerfile, docker-compose.yml, docker/  demo local sin cuenta de Cloudflare

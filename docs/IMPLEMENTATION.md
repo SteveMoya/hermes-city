@@ -176,7 +176,7 @@ sin cumplirlo.
 
 ## 4. Esquema de datos (D1)
 
-Esquema efectivo tras las migraciones `0001`–`0012` de `worker/migrations/`, que son la fuente de
+Esquema efectivo tras las migraciones `0001`–`0013` de `worker/migrations/`, que son la fuente de
 verdad (`0001_init.sql` copió la primera versión de esta sección). `0002` solo carga el mundo demo,
 `0004` añade `audit_log.aad_version` y `0008` elimina `building_metrics`: las métricas viven en
 memoria del Durable Object (§12, 2026-11-27).
@@ -289,20 +289,20 @@ Resto de tablas (columnas en el orden de la migración; todas las que apuntan a 
 | Tabla | Migración | Columnas y restricciones |
 |-------|-----------|--------------------------|
 | `connector_tokens` | 0003 | `token_hash` PK, `building_id`, `expires_at`, `used_at`, `created_at`, `created_by`. Token de instalación de un uso (10 min), consumido con `UPDATE … RETURNING` |
-| `audit_log` | 0003; reconstruida en 0005, 0007 y 0011 | `id`, `building_id` (sin FK: sobrevive al borrado; `_auth` para sesiones y claves), `session_id`, `actor`, `kind`, `mode` (`readonly`\|`pty`\|NULL), `detail_ciphertext`, `detail_iv` (AES-GCM), `created_at`, `aad_version` (0004, DEFAULT 1). `kind` es un CHECK cerrado: `terminal.open`, `terminal.close`, `command`, `connector.register`, `connector.revoke`, `terminal.toggle`, `auth.login`, `auth.fail`, `auth.logout`, `auth.lockout`, `building.delete`, `action.request`, `action.result`, `settings.update`, `key.create`, `key.revoke`, `key.pty.grant`, `key.pty.revoke`, `key.reject`. Índice `idx_audit_building` |
+| `audit_log` | 0003; reconstruida en 0005, 0007, 0011 y 0013 | `id`, `building_id` (sin FK: sobrevive al borrado; `_auth` para sesiones y claves), `session_id`, `actor`, `kind`, `mode` (`readonly`\|`pty`\|NULL), `detail_ciphertext`, `detail_iv` (AES-GCM), `created_at`, `aad_version` (0004, DEFAULT 1). `kind` es un CHECK cerrado: `terminal.open`, `terminal.close`, `command`, `connector.register`, `connector.revoke`, `terminal.toggle`, `auth.login`, `auth.fail`, `auth.logout`, `auth.lockout`, `building.delete`, `action.request`, `action.result`, `settings.update`, `key.create`, `key.revoke`, `key.pty.grant`, `key.pty.revoke`, `key.reject`, `permission.update`. Índice `idx_audit_building` |
 | `login_attempts` | 0005 | `ip_hash` PK (HMAC de la IP, nunca la IP), `window_start` (ms), `failures` ≥ 0 |
 | `revoked_sessions` | 0006 | `sid` PK, `exp` (s Unix). Cookies cerradas hasta su caducidad |
 | `server_state` | 0007 | PK (`building_id`, `kind`); `kind` ∈ `updates`, `security`, `processes`; `data` (JSON validado), `measured_at`. Hoy solo se escriben `updates` y `security`: los procesos viven en memoria del objeto |
 | `server_actions` | 0007; reconstruida en 0009, 0010 y 0012 | `id` PK, `building_id`, `action`, `args` (JSON o NULL), `status` ∈ `pending`, `running`, `ok`, `failed`, `timeout`, `rejected`; `requested_at`, `finished_at`, `summary` (≤ 300). `action` es un CHECK cerrado: `updates.check`, `updates.apply`, `av.scan`, `reboot`, `proc.list`, `proc.signal`, `connector.update` (0009), `clamav.install` (0010), `cache.clean` (0012). Índices `idx_server_actions_building` y `idx_server_actions_live` (parcial, `pending`/`running`: una acción viva por servidor) |
 | `server_settings` | 0007 | `building_id` PK, `auto_update` 0\|1 (DEFAULT 0), `auto_update_hour` 0–23 (DEFAULT 4). Sin fila = valores por defecto |
-| `server_capabilities` | 0007 | `building_id` PK, `allow_actions` 0\|1, `package_manager` (`apt`\|`dnf`\|`pacman`\|NULL), `clamav` 0\|1, `updated_at` |
-| `notifications` | 0007 | `id` PK, `building_id`, `kind` (CHECK con `NOTIFICATION_KINDS`, ver «Administración de servidores» en §5), `severity` ∈ `info`, `warn`, `critical`; `title`, `body`, `created_at`, `read_at`. Índices por lectura, fecha y servidor |
+| `server_capabilities` | 0007; ampliada en 0013 | `building_id` PK, `allow_actions` 0\|1, `package_manager` (`apt`\|`dnf`\|`pacman`\|NULL), `clamav` 0\|1, `updated_at`, `managed` 0\|1, `allow_pty` 0\|1, `file_roots` (array JSON de rutas; `["/"]` = todo el sistema), `files_write` 0\|1. Es lo último que anunció el connector; el panel nunca escribe aquí directamente |
+| `notifications` | 0007; reconstruida en 0013 | `id` PK, `building_id`, `kind` (CHECK con `NOTIFICATION_KINDS`, ver «Administración de servidores» en §5), `severity` ∈ `info`, `warn`, `critical`; `title`, `body`, `created_at`, `read_at`. Índices por lectura, fecha y servidor |
 | `agent_keys` | 0011 | `id` PK, `world_id` (FK a `worlds`), `name`, `kind` ∈ `api`, `mcp`; `secret_hash` (SHA-256, único), `prefix`, `scopes` (JSON), `building_ids` (JSON o NULL = todos), `created_by`, `created_at`, `expires_at`, `revoked_at`, `last_used_at` |
 | `agent_key_pty_grants` | 0011 | PK (`key_id`, `building_id`), `granted_by`, `granted_at`. Concesión humana de la PTY por (clave, servidor) |
 
 **Los CHECK cerrados obligan a migrar.** SQLite no altera un CHECK: añadir una acción a
 `server_actions`, un tipo a `audit_log` o una notificación nueva exige una migración que reconstruya
-la tabla copiando las filas (como 0009, 0010 y 0012) y aplicarla en D1 ANTES del deploy; si no, el
+la tabla copiando las filas (como 0009, 0010, 0012 y 0013) y aplicarla en D1 ANTES del deploy; si no, el
 Worker responde 500 al guardar (§12, 2026-12-06 y 2026-12-14).
 
 Fuera de D1, el SQLite propio del Durable Object guarda `pending` (ingesta por volcar),
@@ -352,7 +352,8 @@ recibe 403. Contratos de cuerpo y respuesta en `src/lib/protocol.ts`, `src/lib/a
 | `POST /api/connectors/token` | Adm | Token de instalación de un uso (10 min) y comando de instalación |
 | `POST /api/connectors/register` | Máq | `{token, fingerprint:{hostname, os, arch, version}}` → `{connectorId, secret, buildingId}` (401 token desconocido, 410 usado o caducado) |
 | `POST /api/connectors/:id/revoke` | Adm | Revocación inmediata del connector |
-| `PATCH /api/buildings/:id/terminal` | Adm | `{enabled}`: terminal completa del servidor (auditado; 503 sin `AES_KEY`) |
+| `PATCH /api/buildings/:id/terminal` | Adm | `{enabled}`: terminal completa del servidor (auditado; 503 sin `AES_KEY`). En un servidor gestionado, `enabled: true` es 409: se activa en `/permissions` |
+| `PUT /api/buildings/:id/permissions` | Solo humano | `{permissions: {allowActions, allowPty, fileRoots, filesWrite}, confirm?, password?}` → `{capabilities}` (ver «Permisos del connector») |
 | `GET /api/buildings/:id/admin` | Adm · Clave `read` | `ServerAdminBundle`: capacidades, ajustes, estado medido y últimas 20 acciones |
 | `POST /api/buildings/:id/actions` | Adm · Clave `read` (`proc.list`) o `actions` (resto) | Acción de la lista cerrada → 202 (ver «Administración de servidores») |
 | `GET /api/buildings/:id/actions/:actionId` | Adm · Clave `read` | Estado de una acción |
@@ -410,33 +411,43 @@ Fase 5 (migración 0007) y ampliaciones posteriores. Contrato en `src/lib/admin-
   `cache.clean`. Las de `CONFIRMED_ACTIONS` (todas salvo `updates.check`, `av.scan` y `proc.list`)
   exigen `confirm` igual al nombre del servidor.
 - **Flujo de `POST /api/buildings/:id/actions`:** forma (400) → servidor (404) → argumentos y
-  `confirm` (422) → `AES_KEY` (503) → connector en línea y con `--allow-actions` (409) → una sola
+  `confirm` (422) → `AES_KEY` (503) → connector en línea y con las acciones activadas (409) → una sola
   acción viva por servidor (429) → auditoría `action.request` (si falla, la acción queda `rejected` y
   no se despacha) → mensaje `action` al connector → 202 con el `ActionRecord`. El connector contesta
   `action.result`; el objeto cierra la fila, la audita (`action.result`, actor `connector:<id>`) y
   genera notificaciones. Sin respuesta dentro de `ACTION_TIMEOUT_MS` (15 s en `proc.*`, hasta 30 min
   en `updates.apply` y `av.scan`) la acción pasa a `timeout`. `proc.list` es efímera: va por el
   objeto sin fila en D1 ni auditoría.
-- **Privilegios en el host.** Sin `--allow-actions` el connector no ejecuta ninguna acción. Lo que
+- **Privilegios en el host.** Sin las acciones activadas el connector no ejecuta ninguna acción. Lo que
   necesita root pasa por `sudo -n agents-city-helper <subcomando>` con subcomandos cerrados
   (`updates-apply`, `reboot`, `kill`, `install-clamav`, `clean-cache`, `self-update`) y la regla de
   sudoers que escribe `public/install.sh`. `updates.check`, `av.scan` (`clamscan`) y `proc.list`
   corren sin root; `proc.signal` señala directamente los procesos propios y usa el helper para el
-  resto. Un subcomando nuevo exige reinstalar el connector en cada host (§12, 2026-12-14).
+  resto. Con `--locked` (y en instalaciones anteriores) la
+  regla enumera los subcomandos y uno nuevo exige reinstalar (§12, 2026-12-14); en modo gestionado autoriza
+  el helper entero (§12, 2026-12-17).
 - **Estado medido.** El connector envía `state` (`updates`, `security`, `processes`) con
   `measuredAt`; `updates` y `security` se guardan en `server_state` (solo el último; uno desordenado
-  se ignora) y `processes` solo en memoria del objeto. Con `--allow-actions` lanza `updates.check` a
+  se ignora) y `processes` solo en memoria del objeto. Con las acciones activadas lanza `updates.check` a
   los 30 s de arrancar y después cada 6 h.
 - **Capacidades.** `hello` y `capabilities` declaran `allowActions`, `packageManager` (`apt`\|`dnf`\|
-  `pacman`) y `clamav`; se guardan en `server_capabilities`. Tras `clamav.install` el connector se
+  `pacman`), `clamav`, `managed`, `allowPty`, `fileRoots` y `filesWrite`; se guardan en `server_capabilities`. Tras `clamav.install` el connector se
   reanuncia sin reconectar.
+- **Permisos del connector.** `PUT /api/buildings/:id/permissions` (`worker/src/permissions-route.ts`) recibe el
+  estado completo, sin campos opcionales. Orden: clave de agente (403) → forma (400) → servidor (404) →
+  `AES_KEY` (503) → en línea y gestionado (409) → si el cambio abre algo, `confirm` (422) y contraseña
+  (403, o 429 con el mismo contador que el login) → auditoría `permission.update` → `permissions.set`. Una
+  carpeta nueva cuenta como apertura aunque esté dentro de otra ya abierta: podría ser un enlace hacia fuera.
+  Con Cloudflare Access no hay contraseña que comprobar. `WorldRoom.applyPermissions` admite un cambio a la
+  vez por servidor (429), espera 15 s (504) y responde con lo que el connector anunció. Quitar la terminal
+  cierra las PTY antes de enviar la orden; activarla solo surte efecto tras la confirmación.
 - **Ajustes.** `PUT /api/buildings/:id/settings` `{autoUpdate, autoUpdateHour}` (sin fila:
   desactivado, 04:00) se audita como `settings.update` antes de guardar y se envía al connector como
   `settings`, también tras cada `hello` y `capabilities`. El planificador del connector lanza
   `updates.apply` como mucho una vez al día a esa hora local del servidor.
 - **Notificaciones (campana).** Solo las genera el Worker, en `notifications`: `updates.available`,
   `updates.applied`, `security.infected`, `security.scan_failed`, `server.offline`, `server.online`,
-  `server.reboot_required` y `action.failed`, con severidad `info`, `warn` o `critical` y como mucho
+  `server.reboot_required`, `action.failed` y `permission.changed`, con severidad `info`, `warn` o `critical` y como mucho
   500 por servidor. Se leen con `GET /api/notifications` y se marcan con `POST /api/notifications/read`;
   no viajan por WebSocket.
 - **Almacenamiento.** `POST /api/buildings/:id/storage` reutiliza el cable de acciones
@@ -513,8 +524,8 @@ Connector → Worker:
 
 | Mensaje | Campos | Uso |
 |---------|--------|-----|
-| `hello` | `version`, `hostname`, `os`, `arch`, `allowPty`, `allowActions`, `packageManager`, `clamav` | Al conectar; el Worker responde con `settings` |
-| `capabilities` | `data: {allowActions, packageManager, clamav}` | Reanuncio sin reconectar (p. ej. tras `clamav.install`) |
+| `hello` | `version`, `hostname`, `os`, `arch`, `allowPty`, `allowActions`, `packageManager`, `clamav`, `managed`, `fileRoots`, `filesWrite` | Al conectar; el Worker responde con `settings` |
+| `capabilities` | `data: {allowActions, allowPty, packageManager, clamav, managed, fileRoots, filesWrite}` | Reanuncio sin reconectar (tras `clamav.install` o `permissions.set`) |
 | `heartbeat` | `metrics: {cpu, ram, disk, load, uptimeSec, measuredAt} \| null`, `hermes: HermesSnapshot \| null` | Cada 30 s; sin latido 90 s → `offline`. Métricas sin `uptimeSec` o `measuredAt` se descartan (`metrics: null`) |
 | `agents` | `hermes: {available, gatewayRunning, codeVersion, agents[]}` | Cambios de agentes de Hermes entre latidos (≤ 40 agentes) |
 | `exec.output` · `exec.exit` | `sessionId`, `b64` · `sessionId`, `code`, `reason` | Comando de solo lectura |
@@ -528,10 +539,11 @@ Worker → connector:
 | Mensaje | Campos | Uso |
 |---------|--------|-----|
 | `exec` | `sessionId`, `command` (uno de `READONLY_COMMANDS`) | Terminal de solo lectura |
-| `pty.open` · `pty.data` · `pty.resize` | `sessionId` + `cols`, `rows` · `b64` · `cols`, `rows` | PTY (el host decide con `--allow-pty`) |
+| `pty.open` · `pty.data` · `pty.resize` | `sessionId` + `cols`, `rows` · `b64` · `cols`, `rows` | PTY (el connector la rechaza sin permiso de terminal) |
 | `session.close` | `sessionId` | Cierra una sesión de exec o PTY |
 | `action` | `actionId`, `action`, `args` | Acción de la lista cerrada o del canal de almacenamiento |
 | `settings` | `autoUpdate`, `autoUpdateHour` | Ajustes de actualización automática |
+| `permissions.set` | `actionId`, `permissions: {allowActions, allowPty, fileRoots, filesWrite}` | Cambia los permisos. El connector valida, guarda en `connector.json`, aplica, envía `capabilities` y después `action.result`; sin `--managed` responde `rejected` |
 
 Límites del Worker: 1 MiB por mensaje (8 MiB para `action.result`) y tope de mensajes por ventana;
 una inundación cierra el socket (4008). No hay mensajes de logs: la Fase 3 los preveía, pero no se
@@ -539,8 +551,10 @@ implementaron.
 
 **Permisos del connector:** sin root (`--allow-root` está desaconsejado); por defecto corre como el
 usuario que ejecutó `sudo` al instalar (§12, 2026-12-07). Solo métricas y estado de Hermes salvo que
-se active: `--allow-pty` (terminal completa, además habilitada por servidor), `--allow-actions`
-(acciones) y `--allow-files`/`--allow-files-all`/`--allow-files-write` (almacenamiento).
+se active. Con `run --managed` (lo que instala `install.sh` por defecto) los permisos los fija el panel, se
+guardan en `connector.json` y empiezan apagados; unos permisos guardados incoherentes arrancan apagados. Sin
+`--managed` (instalación con `--locked`) mandan `--allow-pty`, `--allow-actions` y
+`--allow-files`/`--allow-files-all`/`--allow-files-write`, y `permissions.set` se rechaza siempre.
 
 ---
 
@@ -552,8 +566,9 @@ Modelo de amenaza resumido:
 |---------|------------|
 | Robo del token del connector | Token de un solo uso, hash en base, revocación inmediata |
 | Worker comprometido | No guarda claves SSH; solo el secreto de sesión |
-| Inyección de comandos desde la UI | Allowlist + confirmación + auditoría. La PTY del navegador ejecuta lo que escribe una persona. Un agente (LLM) solo obtiene un shell con una clave de alcance `terminal:pty` a la que una persona concedió ESE servidor, con la terminal completa habilitada en él y el connector arrancado con `--allow-pty`; todo lo que teclea se audita antes de ejecutarse y se corta al revocar (§12, 2026-12-10) |
+| Inyección de comandos desde la UI | Allowlist + confirmación + auditoría. La PTY del navegador ejecuta lo que escribe una persona. Un agente (LLM) solo obtiene un shell con una clave de alcance `terminal:pty` a la que una persona concedió ESE servidor, con la terminal completa habilitada en él y permitida en el connector; todo lo que teclea se audita antes de ejecutarse y se corta al revocar (§12, 2026-12-10) |
 | Exposición del panel | Cloudflare Access, sesión firmada (`ac_session` + `X-AC-Client`/`Origin`), rate limiting |
+| Robo de la sesión de administración | Abrir permisos exige además la contraseña, con el límite de intentos del login; toda apertura se audita y notifica. Con `--locked` el host no acepta cambios remotos. Riesgo aceptado: con sesión Y contraseña se puede abrir una terminal en un servidor gestionado (§12, 2026-12-17) |
 | Fuga de una clave de agente | Solo el SHA-256 en base, alcances por lista blanca, caducidad obligatoria, revocación inmediata, límite por clave; nunca gestiona claves, connectors ni servidores, ni abre un WebSocket; la terminal completa exige además concesión humana por servidor y sus sesiones se cierran al revocar (§12, fase 10) |
 | Fuga de secretos al repo | `.dev.vars` y `.env` en `.gitignore`; revisión en CI |
 
@@ -763,3 +778,7 @@ autenticación es la sesión propia de §12.
 | 2026-12-14 | `cache.clean` pasa al helper root: el connector ya no ejecuta la orden, llama a `sudo -n agents-city-helper clean-cache`, que corre la orden fija del gestor y mide con `du -sm` como root (`connector/cache.go`, `scripts/agents-city-helper.sh`). Para desplegarlo hacen falta tres cosas: la migración `0012_cache_clean.sql` en D1 antes del deploy (el CHECK de `server_actions` rechaza la acción sin ella), la regla `clean-cache` en el sudoers que escribe `public/install.sh`, y que cada servidor ya instalado reinstale una vez sin `--token` y con `--allow-actions`, porque `self-update` reemplaza el binario y el helper pero no reescribe `/etc/sudoers.d/agents-city` | Sin root, la orden fallaba en la flota (la caché de pacman y apt es de root). Cualquier subcomando privilegiado nuevo del helper tiene este mismo coste de reinstalación; está documentado en docs/DEPLOY.md |
 | 2026-12-14 | Terminal de solo lectura con clave: el Worker ya no descarta el `reason` de `exec.exit`. Sin código de salida, «salida truncada…» (64 KB en el host) se devuelve como 200 con `truncated: true`, «tiempo agotado…» (10 s en el host) como 504 y cualquier otro motivo como 502; el cierre auditado lleva el motivo del connector. Los prefijos son contrato entre `connector/exec.go` y `worker/src/world-do.ts` y los fijan pruebas en los dos lados | Antes, un comando cortado por el host llegaba como 200 «completo» con `exitCode: null` y `truncated: false`: un agente tomaba por entera una salida parcial. SECURITY.md anunciaba 30 s y 256 KiB, que son los topes del Worker, no los del host |
 | 2026-12-15 | `cache.clean` tiene botón en el panel: «Liberar caché» en la pestaña Actualizaciones, con confirmación por nombre (como el resto de `CONFIRMED_ACTIONS`). El texto explica la orden exacta del gestor que detectó el connector (`apt-get clean`, `dnf clean all` o `paccache -r -k 2`, que en Arch/Omarchy exige `pacman-contrib`) y sale de `CACHE_CLEAN_INFO` (`src/components/admin/views/model.ts`), que debe coincidir con `cmd_clean_cache` del helper. Sin gestor detectado, el botón queda deshabilitado con el motivo. Probado el helper real como root en contenedores Debian, Ubuntu y Arch. |
+| 2026-12-17 | CAMBIO DEL MODELO DE AMENAZA: los permisos del connector (acciones, terminal completa, carpetas, escritura) se cambian desde el panel con `PUT /api/buildings/:id/permissions`. Antes los decidía solo quien operaba el host con flags. Empiezan apagados; abrir exige sesión humana, nombre del servidor y contraseña; cerrar no la pide; una clave de agente recibe 403 siempre. `--locked` conserva el modelo anterior | Reinstalar cada servidor para cambiar un permiso llevaba a instalar con todo abierto «por si acaso». Coste aceptado: quien tenga sesión Y contraseña puede abrir un shell; por eso una cookie robada no basta y existe `--locked` |
+| 2026-12-17 | El modo gestionado lo decide `run --managed` en la unidad de systemd (de root), no `connector.json`. `Managed` en ese fichero solo dice quién fijó los permisos guardados; sin `--managed`, `permissions.set` se rechaza | `connector.json` es escribible por el usuario del servicio: si decidiera el modo, ese usuario podría pasar un servidor de `--locked` a gestionado |
+| 2026-12-17 | En modo gestionado la instalación deja siempre el helper de root y la unidad sin `NoNewPrivileges`, `ProtectSystem` ni `PrivateTmp`, y sudoers autoriza el helper entero en vez de enumerar subcomandos | Sin ellos, activar las acciones exigiría reinstalar, que es lo que se quería evitar. La lista cerrada y la validación viven en el helper, que es de root; enumerarla también en sudoers hizo fallar `clean-cache` con `sudo: a password is required` tras un `self-update` |
+| 2026-12-17 | Una instalación anterior no hereda permisos al pasar a modo gestionado: quedan apagados salvo los flags que se pasen. El instalador comprueba que el binario admite `--managed` antes de cambiar nada | Un permiso heredado en silencio sería uno que nadie confirmó en el panel. Consecuencia para el despliegue: primero la Release del connector, después la migración `0013_connector_permissions.sql` y por último el Worker, que es quien sirve `install.sh` |
