@@ -212,6 +212,20 @@ func TestHelperManagedRefusesLockedHost(t *testing.T) {
 	e.assertUntouched(t, unit, oldSudoers)
 }
 
+// Ataque: el usuario del servicio retiene `permissions` (es dueño del directorio) mientras el host reinstala con --locked.
+func TestHelperManagedRechecksLockAfterUserStep(t *testing.T) {
+	e := newReinstallEnv(t, oldUnit(" --allow-actions=true"), oldSudoers)
+	locked := "# agents-city-mode: locked\n" + oldUnit(" --allow-actions=true")
+	stub := "#!/bin/sh\nprintf '%s' '" + locked + "' > " + e.unit + "\n"
+	if err := os.WriteFile(filepath.Join(e.dir, "bin", "runuser"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := e.run(t, "managed"); code != 70 || !strings.Contains(out, "--locked") {
+		t.Fatalf("%d %s", code, out)
+	}
+	e.assertUntouched(t, locked, oldSudoers)
+}
+
 func TestHelperManagedLeavesUnknownSetupsAlone(t *testing.T) {
 	good := oldUnit(" --allow-actions=true")
 	for name, tc := range map[string]struct{ unit, sudoers, fail string }{

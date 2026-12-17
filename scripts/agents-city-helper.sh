@@ -360,6 +360,13 @@ cmd_managed() {
     die_update "no se pudieron conservar los permisos actuales: no se ha cambiado nada"
   fi
 
+  # El paso anterior lo controla el usuario del servicio y pudo alargarlo: si entretanto el host reinstaló con
+  # --locked, la unidad preparada arriba ya no vale.
+  if unit_is_locked; then
+    rm -f "$UNIT_FILE.new" "$SUDOERS_FILE.new"
+    die_update "este servidor se instaló con --locked: no se ha cambiado nada"
+  fi
+
   if ! cp -p "$UNIT_FILE" "$UNIT_FILE.prev" || ! cp -p "$SUDOERS_FILE" "$SUDOERS_FILE.prev"; then
     rm -f "$UNIT_FILE.new" "$SUDOERS_FILE.new" "$UNIT_FILE.prev" "$SUDOERS_FILE.prev"
     die_update "no se pudo guardar una copia de la configuración: no se ha cambiado nada"
