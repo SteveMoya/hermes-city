@@ -16,6 +16,11 @@
 #   clean-cache          libera la caché del gestor presente y reporta los MiB liberados (medidos)
 #   self-update [ver]    instala la última Release (o vX.Y.Z) firmada del connector y de este helper,
 #                        y programa el reinicio del servicio
+#   self-update managed  pasa este servidor a permisos gestionados desde el panel (reescribe la unidad y la
+#                        regla de sudo conservando usuario, registro y permisos). Con --locked se rechaza.
+#                        Cuelga de self-update porque es lo que ya autoriza el sudoers de las instalaciones
+#                        anteriores; `managed-finish` es su segunda mitad, la lanza systemd y no cambia nada
+#                        si no hay un cambio a medias.
 #
 # Seguridad: ignora el entorno (re-ejecuta con `env -i` y PATH fijo), no usa evaluación dinámica ni globbing,
 # valida cada argumento con `case` (sin expandir nada) y no ejecuta texto recibido.
@@ -33,10 +38,14 @@ RELEASE_REPO=SteveMoya/hermes-city
 RELEASE_PUBKEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGKDKKrjbp4PapiwK/NAlSswcvoBFNUOauloI4yrPPJW"
 CONNECTOR_BIN=/usr/local/bin/agents-city-connector
 CONNECTOR_UNIT=agents-city-connector.service
+CONNECTOR_CONFIG=/var/lib/agents-city/connector.json
+UNIT_FILE=/etc/systemd/system/agents-city-connector.service
+SUDOERS_FILE=/etc/sudoers.d/agents-city
+HELPER_FILE=/usr/local/libexec/agents-city-helper
 
 die_usage() {
   echo "agents-city-helper: $1" >&2
-  echo "uso: agents-city-helper updates-apply | reboot | kill <pid> <TERM|KILL|HUP> | install-clamav | clean-cache | self-update [latest|vX.Y.Z]" >&2
+  echo "uso: agents-city-helper updates-apply | reboot | kill <pid> <TERM|KILL|HUP> | install-clamav | clean-cache | self-update [latest|vX.Y.Z|managed]" >&2
   exit 64
 }
 
@@ -262,6 +271,142 @@ cmd_self_update() {
   echo "connector actualizado a $tag; el servicio se reinicia en 5 s"
 }
 
+# --- permisos gestionados desde el panel --------------------------------------------------------
+# La unidad y la regla de sudo son de root. Solo se editan si tienen exactamente la forma que escribe
+# install.sh: ante cualquier otra cosa no se toca nada y se pide reinstalar a mano.
+
+unit_is_locked() {
+  grep -q '^# agents-city-mode: locked$' "$UNIT_FILE"
+}
+
+restore_previous() {
+  mv -f "$UNIT_FILE.prev" "$UNIT_FILE"
+  mv -f "$SUDOERS_FILE.prev" "$SUDOERS_FILE"
+}
+
+cmd_managed() {
+  for bin in grep cp mv rm chmod runuser visudo systemctl systemd-run; do
+    command -v "$bin" >/dev/null 2>&1 || die_update "falta $bin en este servidor"
+  done
+  if [ ! -f "$UNIT_FILE" ] || [ ! -f "$SUDOERS_FILE" ]; then
+    die_update "no se encontró la instalación del connector: reinstala con install.sh"
+  fi
+  if unit_is_locked; then
+    die_update "este servidor se instaló con --locked: sus permisos solo se cambian desde el propio servidor"
+  fi
+
+  user='' users=0 exec_line='' execs=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case $line in
+      User=*) user=${line#User=}; users=$((users + 1)) ;;
+      ExecStart=*) exec_line=${line#ExecStart=}; execs=$((execs + 1)) ;;
+    esac
+  done <"$UNIT_FILE"
+  manual="la unidad $CONNECTOR_UNIT no es la que escribe el instalador: reinstala a mano"
+  if [ "$users" -ne 1 ] || [ "$execs" -ne 1 ]; then die_update "$manual"; fi
+  case $user in '' | -* | *[!A-Za-z0-9._@-]*) die_update "$manual" ;; esac
+
+  prefix="$CONNECTOR_BIN run --config $CONNECTOR_CONFIG"
+  case "$exec_line " in "$prefix "*) ;; *) die_update "$manual" ;; esac
+  root_flag='' keep='' managed=0
+  # Sin comillas a propósito: separa por espacios y el globbing está desactivado (set -f).
+  for word in ${exec_line#"$prefix"}; do
+    case $word in
+      --managed) managed=1 ;;
+      --allow-root) root_flag=--allow-root ;;
+      --allow-actions=true) keep="$keep --allow-actions" ;;
+      --allow-actions=false) ;;
+      --allow-pty) keep="$keep --allow-pty" ;;
+      *) die_update "$manual" ;;
+    esac
+  done
+  if [ "$managed" -eq 1 ]; then
+    echo "este servidor ya se gestiona desde el panel"
+    return 0
+  fi
+
+  # Regla de sudo nueva: la misma que escribe install.sh sin --locked. Se valida antes de usarla.
+  rules=0
+  umask 077
+  while IFS= read -r line || [ -n "$line" ]; do
+    case $line in
+      "$user ALL=(root) NOPASSWD: $HELPER_FILE"*)
+        line="$user ALL=(root) NOPASSWD: $HELPER_FILE"
+        rules=$((rules + 1))
+        ;;
+      '' | '#'* | "Defaults!$HELPER_FILE !requiretty") ;;
+      *) rules=99 ;;
+    esac
+    printf '%s\n' "$line"
+  done <"$SUDOERS_FILE" >"$SUDOERS_FILE.new" || die_update "no se pudo escribir junto a $SUDOERS_FILE"
+  chmod 0440 "$SUDOERS_FILE.new"
+  if [ "$rules" -ne 1 ] || ! visudo -cf "$SUDOERS_FILE.new" >/dev/null 2>&1; then
+    rm -f "$SUDOERS_FILE.new"
+    die_update "la regla de sudo no es la que escribe el instalador: reinstala a mano"
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    case $line in
+      ExecStart=*) line="ExecStart=$prefix${root_flag:+ $root_flag} --managed" ;;
+    esac
+    printf '%s\n' "$line"
+  done <"$UNIT_FILE" >"$UNIT_FILE.new" || die_update "no se pudo escribir junto a $UNIT_FILE"
+  chmod 0644 "$UNIT_FILE.new"
+
+  # Los permisos actuales pasan a connector.json. Lo escribe el usuario del servicio, nunca root: el
+  # directorio es suyo y podría haber puesto ahí un enlace. Con la unidad anterior este dato no concede nada.
+  # shellcheck disable=SC2086
+  if ! runuser -u "$user" -- "$CONNECTOR_BIN" permissions --managed --keep --config "$CONNECTOR_CONFIG" $root_flag $keep >/dev/null 2>&1; then
+    rm -f "$UNIT_FILE.new" "$SUDOERS_FILE.new"
+    die_update "no se pudieron conservar los permisos actuales: no se ha cambiado nada"
+  fi
+
+  if ! cp -p "$UNIT_FILE" "$UNIT_FILE.prev" || ! cp -p "$SUDOERS_FILE" "$SUDOERS_FILE.prev"; then
+    rm -f "$UNIT_FILE.new" "$SUDOERS_FILE.new" "$UNIT_FILE.prev" "$SUDOERS_FILE.prev"
+    die_update "no se pudo guardar una copia de la configuración: no se ha cambiado nada"
+  fi
+  # Reinicio diferido y fuera del servicio: en el acto mataría a este proceso a medias.
+  if ! mv -f "$SUDOERS_FILE.new" "$SUDOERS_FILE" || ! mv -f "$UNIT_FILE.new" "$UNIT_FILE" \
+    || ! systemd-run --quiet --collect --on-active=3 --unit=agents-city-reinstall \
+      /bin/sh "$HELPER_FILE" self-update managed-finish >/dev/null 2>&1; then
+    restore_previous
+    rm -f "$UNIT_FILE.new" "$SUDOERS_FILE.new"
+    die_update "no se pudo programar el reinicio: se ha dejado la configuración anterior"
+  fi
+  echo "servidor preparado para gestionarse desde el panel; el servicio se reinicia en 3 s"
+}
+
+# Reinicia y vigila unos segundos. Si el servicio no se mantiene en pie, vuelve a lo anterior.
+cmd_managed_finish() {
+  if [ ! -f "$UNIT_FILE.prev" ] || [ ! -f "$SUDOERS_FILE.prev" ]; then
+    echo "no hay ningún cambio pendiente"
+    return 0
+  fi
+  if unit_is_locked; then
+    rm -f "$UNIT_FILE.prev" "$SUDOERS_FILE.prev"
+    die_update "este servidor se instaló con --locked"
+  fi
+  systemctl daemon-reload || true
+  healthy=1
+  systemctl restart "$CONNECTOR_UNIT" || healthy=0
+  before=$(systemctl show -p NRestarts "$CONNECTOR_UNIT" 2>/dev/null || true)
+  tries=0
+  while [ "$healthy" -eq 1 ] && [ "$tries" -lt 12 ]; do
+    sleep 1
+    tries=$((tries + 1))
+    systemctl is-active --quiet "$CONNECTOR_UNIT" || healthy=0
+    [ "$(systemctl show -p NRestarts "$CONNECTOR_UNIT" 2>/dev/null || true)" = "$before" ] || healthy=0
+  done
+  if [ "$healthy" -eq 1 ]; then
+    rm -f "$UNIT_FILE.prev" "$SUDOERS_FILE.prev"
+    echo "el connector funciona con permisos gestionados"
+    return 0
+  fi
+  restore_previous
+  systemctl daemon-reload || true
+  systemctl restart "$CONNECTOR_UNIT" || true
+  die_update "el connector no arrancó: se ha vuelto a la configuración anterior"
+}
+
 # --- caché de paquetes -------------------------------------------------------------------------
 # Libera la caché del gestor presente y reporta lo liberado en MiB, MEDIDO antes y después. Sin
 # argumentos: el gestor decide la única ruta que se toca, nunca el llamador.
@@ -336,7 +481,11 @@ case $sub in
     ;;
   self-update)
     [ "$#" -le 1 ] || die_usage "self-update admite como mucho una versión"
-    cmd_self_update "${1:-latest}"
+    case ${1:-latest} in
+      managed) cmd_managed ;;
+      managed-finish) cmd_managed_finish ;;
+      *) cmd_self_update "${1:-latest}" ;;
+    esac
     ;;
   *)
     die_usage "subcomando desconocido"

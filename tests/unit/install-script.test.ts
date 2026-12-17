@@ -679,6 +679,23 @@ describe("permisos desde el panel", () => {
     expect(callsTo(r.calls, "register")[0]).not.toContain("--allow-");
   });
 
+  it("--locked deja en la unidad la marca que impide gestionarlo desde el panel; sin él no está", () => {
+    expect(run([...base, "--locked", "--allow-actions"]).status).toBe(0);
+    expect(unitText()).toMatch(/^# agents-city-mode: locked$/m);
+    expect(run(base).status).toBe(0);
+    expect(unitText()).not.toContain("agents-city-mode");
+  });
+
+  it("una reinstalación a medias desde el panel no puede deshacer la instalación nueva", () => {
+    const stale = ["etc/systemd/system/agents-city-connector.service.prev", "etc/sudoers.d/agents-city.prev"];
+    for (const path of stale) {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), "anterior");
+    }
+    expect(run([...base, "--locked", "--allow-actions"]).status).toBe(0);
+    for (const path of stale) expect(installed(path), path).toBe(false);
+  });
+
   const publishOldConnector = () => {
     writeFileSync(join(fixtures, "agents-city-connector-linux-amd64"), "#!/bin/sh\necho antiguo\n");
     const sums = spawnSync("sha256sum", ["agents-city-connector-linux-amd64", "agents-city-connector-linux-arm64", "agents-city-helper.sh"], { cwd: fixtures, encoding: "utf8" });

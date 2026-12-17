@@ -37,6 +37,7 @@
 //	{"type":"session.close","sessionId"}          corta exec y PTY de esa sesión
 //	{"type":"permissions.set","actionId","permissions":{"allowActions","allowPty","fileRoots","filesWrite"}}
 //	  solo con --managed; responde `capabilities` y después `action.result` con el mismo actionId
+//	{"type":"connector.reinstall","actionId"}     sin --managed: pasa el servidor a gestionado (reinstall.go)
 //
 // Metrics: {"cpu","ram","disk" (%),"load" (1 min),"uptimeSec","measuredAt" (ISO 8601 UTC)}.
 // HermesSnapshot: {"available","gatewayRunning","codeVersion"|null,"agents":[HermesAgent]} con

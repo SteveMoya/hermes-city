@@ -181,7 +181,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
   if command -v systemctl >/dev/null 2>&1; then
     systemctl disable --now "$UNIT_NAME" >/dev/null 2>&1 || true
   fi
-  rm -f "$UNIT" "$BIN" "$HELPER" "$SUDOERS" "$CONFIG.new"
+  rm -f "$UNIT" "$BIN" "$HELPER" "$SUDOERS" "$CONFIG.new" "$UNIT.prev" "$SUDOERS.prev"
   if command -v systemctl >/dev/null 2>&1; then systemctl daemon-reload >/dev/null 2>&1 || true; fi
   if [ "$PURGE" -eq 1 ]; then
     rm -rf "$STATE"
@@ -458,7 +458,11 @@ else
   # Siempre explícito: una reinstalación sin --allow-actions debe revocar el permiso guardado en connector.json.
   if [ "$ALLOW_ACTIONS" -eq 1 ]; then EXEC="$EXEC --allow-actions=true"; else EXEC="$EXEC --allow-actions=false"; fi
 fi
+# Una copia de «Reinstalar» desde el panel que quedó a medias no puede deshacer esta instalación.
+rm -f "$UNIT.prev" "$SUDOERS.prev"
 {
+  # Marca de root: con ella el helper se niega a pasar este servidor a permisos gestionados.
+  if [ "$LOCKED" -eq 1 ]; then printf '%s\n' "# agents-city-mode: locked"; fi
   printf '%s\n' "[Unit]"
   printf '%s\n' "Description=Agents City connector"
   printf '%s\n' "After=network-online.target"

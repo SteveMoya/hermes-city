@@ -251,3 +251,35 @@ func TestPermissionsSetRejectsLinkToWholeSystem(t *testing.T) {
 		t.Fatalf("%+v", cfg)
 	}
 }
+
+// --keep pasa a gestionado sin perder nada: es lo que usa «Reinstalar» desde el panel.
+func TestPermissionsKeepPreservesFolders(t *testing.T) {
+	run := func(args ...string) (int, string) {
+		var out, errOut bytes.Buffer
+		return runCLI(append([]string{"permissions", "--allow-root", "--managed", "--keep"}, args...), &out, &errOut), errOut.String()
+	}
+	for name, tc := range map[string]struct {
+		before func(*Config)
+		flags  []string
+		want   Permissions
+	}{
+		"carpetas y terminal": {func(c *Config) { c.AllowFiles, c.AllowFilesWrite = []string{"/srv/app"}, true }, []string{"--allow-actions", "--allow-pty"}, Permissions{true, true, []string{"/srv/app"}, true}},
+		"todo el sistema":     {func(c *Config) { c.AllowFilesAll = true }, []string{"--allow-actions"}, Permissions{true, false, []string{"/"}, false}},
+		"sin acciones":        {func(c *Config) { c.AllowFilesAll, c.AllowFilesWrite, c.AllowActions = true, true, true }, nil, Permissions{}},
+	} {
+		path := permissionsConfig(t, tc.before)
+		if code, msg := run(append([]string{"--config", path}, tc.flags...)...); code != exitOK {
+			t.Fatalf("%s: %s", name, msg)
+		}
+		cfg := mustLoad(t, path)
+		opts := managedOptions(cfg, runOptions{}, path, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		got := Permissions{opts.allowActions, opts.allowPty, opts.allowFiles, opts.allowFilesWrite}
+		if !cfg.Managed || cfg.Secret != "secret-abc" || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %+v (se espera %+v)", name, got, tc.want)
+		}
+	}
+	path := permissionsConfig(t, nil)
+	if code, _ := run("--config", path, "--allow-actions", "--allow-files=/srv"); code != exitUsage {
+		t.Errorf("--keep con --allow-files: %d", code)
+	}
+}

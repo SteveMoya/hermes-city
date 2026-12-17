@@ -214,6 +214,7 @@ func cmdPermissions(args []string, stdout, stderr io.Writer) int {
 	allowFiles := fs.String("allow-files", "", "directorios absolutos del almacenamiento, separados por comas")
 	allowFilesAll := fs.Bool("allow-files-all", false, "abre el almacenamiento en TODO el sistema de ficheros")
 	allowFilesWrite := fs.Bool("allow-files-write", false, "permite escribir en el almacenamiento")
+	keep := fs.Bool("keep", false, "con --managed: conserva las carpetas guardadas; --allow-actions y --allow-pty dicen el resto")
 	allowRoot := fs.Bool("allow-root", false, "permite ejecutar como root (desaconsejado)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -223,6 +224,10 @@ func cmdPermissions(args []string, stdout, stderr io.Writer) int {
 	}
 	if *managed == *locked {
 		fmt.Fprintln(stderr, "elige uno: --managed o --locked")
+		return exitUsage
+	}
+	if *keep && (*locked || flagWasSet(fs, "allow-files") || flagWasSet(fs, "allow-files-all") || flagWasSet(fs, "allow-files-write")) {
+		fmt.Fprintln(stderr, "--keep solo se combina con --managed, --allow-actions y --allow-pty")
 		return exitUsage
 	}
 	roots, err := parseAllowFiles(*allowFiles)
@@ -250,7 +255,22 @@ func cmdPermissions(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return exitError
 	}
-	if *managed && cfg.Managed && !permissionFlagsSet(fs) {
+	if *keep {
+		// Pasar a gestionado sin perder nada: las acciones y la terminal las decide la unidad anterior, y las
+		// carpetas ya estaban aquí. Sin acciones no había carpetas abiertas, así que no se heredan.
+		if p.AllowActions {
+			p.FileRoots, p.FilesWrite = cfg.AllowFiles, cfg.AllowFilesWrite
+			if cfg.AllowFilesAll {
+				p.FileRoots = []string{"/"}
+			}
+			p.FilesWrite = p.FilesWrite && len(p.FileRoots) > 0
+		}
+		if p, err = normalizePermissions(p); err != nil {
+			fmt.Fprintln(stderr, err)
+			return exitError
+		}
+	}
+	if !*keep && *managed && cfg.Managed && !permissionFlagsSet(fs) {
 		fmt.Fprintln(stdout, "Permisos conservados: los que se fijaron desde el panel.")
 		return exitOK
 	}

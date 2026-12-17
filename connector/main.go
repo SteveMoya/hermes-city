@@ -89,8 +89,9 @@ func usage(w io.Writer) {
                                                              conecta y envía métricas y agentes
   run --managed [--config ruta] [--hermes-home ruta]         igual, con los permisos que fije el panel
   permissions (--managed | --locked) [--config ruta] [--allow-actions] [--allow-pty]
-      [--allow-files=<dir1,dir2> | --allow-files-all] [--allow-files-write]
-                                                             fija los permisos guardados (instalador)
+      [--allow-files=<dir1,dir2> | --allow-files-all] [--allow-files-write] [--keep]
+                                                             fija los permisos guardados (instalador);
+                                                             --keep conserva las carpetas ya guardadas
   version                                                    muestra la versión
 
 Opciones comunes: --allow-root (desaconsejado). La terminal completa exige --allow-pty.

@@ -355,6 +355,9 @@ func (s *wsSession) dispatch(msg inboundMessage) {
 	case "permissions.set":
 		s.setPermissions(msg)
 		return
+	case "connector.reinstall":
+		s.reinstall(msg)
+		return
 	case "settings":
 		if msg.AutoUpdate == nil || msg.AutoUpdateHour == nil {
 			s.log.Warn("settings incompleto; se ignora")
