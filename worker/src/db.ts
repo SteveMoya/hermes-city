@@ -1,6 +1,7 @@
 // Capa de repositorio (IMPLEMENTATION §3, Fase 2, punto 2): la interfaz WorldRepository
 // aísla el resto del Worker de D1 para poder cambiar de base. Todas las consultas van
 // parametrizadas con .bind() (§8); las escrituras relacionadas se agrupan con batch().
+import { isAgentRuntime } from "../../src/lib/tasks-protocol";
 import type { Alert, AlertRule, AlertSeverity, WorldSnapshot } from "../../src/lib/protocol";
 import type {
   Agent,
@@ -128,6 +129,8 @@ interface AgentRow {
   last_seen_at: string | null;
   /** Fase 3 (migración 0003); ausente en bases sin migrar. */
   source?: string | null;
+  /** Migración 0014; ausente en bases sin migrar. */
+  runtime?: string | null;
 }
 
 /** Fila pública del connector vigente de cada servidor (nunca hashes ni secretos). */
@@ -186,6 +189,8 @@ function toAgent(row: AgentRow): Agent {
   };
   const source = AGENT_SOURCES.find((s) => s === row.source);
   if (source) agent.source = source;
+  // Solo tiene sentido en los que descubre el connector: los manuales y de demo no son de ningún programa.
+  if (source === "hermes" && isAgentRuntime(row.runtime)) agent.runtime = row.runtime;
   return agent;
 }
 
@@ -281,7 +286,7 @@ export class D1WorldRepository implements WorldRepository {
         .bind(worldId),
       this.db
         .prepare(
-          `SELECT id, floor_id, name, role, state, model, task, sprite_pack, sprite_palette, tokens_today, last_seen_at, source
+          `SELECT id, floor_id, name, role, state, model, task, sprite_pack, sprite_palette, tokens_today, last_seen_at, source, runtime
              FROM agents WHERE floor_id IN (${FLOOR_IN_WORLD}) ORDER BY rowid`,
         )
         .bind(worldId),

@@ -240,14 +240,14 @@ export class D1ConnectorRepository implements ConnectorStore {
       statements.push(
         this.db
           .prepare(
-            `INSERT INTO agents (id, floor_id, name, role, state, model, task, sprite_pack, sprite_palette, tokens_today, last_seen_at, source)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'core', ?, ?, ?, 'hermes')
+            `INSERT INTO agents (id, floor_id, name, role, state, model, task, sprite_pack, sprite_palette, tokens_today, last_seen_at, source, runtime)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'core', ?, ?, ?, 'hermes', ?)
              ON CONFLICT(id) DO UPDATE SET name = excluded.name, role = excluded.role, state = excluded.state,
                model = excluded.model, task = excluded.task, tokens_today = excluded.tokens_today,
-               last_seen_at = excluded.last_seen_at
+               last_seen_at = excluded.last_seen_at, runtime = excluded.runtime
              WHERE agents.source = 'hermes'`,
           )
-          .bind(a.id, a.floorId, a.name, a.role, a.state, a.model || null, a.task, a.palette, a.tokensToday, a.lastSeenAt),
+          .bind(a.id, a.floorId, a.name, a.role, a.state, a.model || null, a.task, a.palette, a.tokensToday, a.lastSeenAt, a.runtime),
       );
     }
     for (const u of plan.updates) {

@@ -85,7 +85,7 @@ const ago = (ms: number): string => new Date(Date.now() - ms).toISOString();
 export function defaultBundle(buildingId: string, over: Partial<ServerAdminBundle> = {}): ServerAdminBundle {
   return {
     buildingId,
-    capabilities: { managed: true, allowPty: false, fileRoots: [], filesWrite: false, allowActions: true, packageManager: "apt", clamav: true },
+    capabilities: { managed: true, allowPty: false, allowTasks: false, fileRoots: [], filesWrite: false, allowActions: true, packageManager: "apt", clamav: true },
     settings: { autoUpdate: false, autoUpdateHour: 4 },
     updates: {
       manager: "apt",

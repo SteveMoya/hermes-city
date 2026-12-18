@@ -58,7 +58,8 @@ import type {
   StorageRequest,
   StorageResponse,
 } from "../../src/lib/admin-protocol";
-import { describePermissions, permissionsExpand } from "../../src/lib/permissions";
+import { describePermissions, permissionsExpand, versionAtLeast } from "../../src/lib/permissions";
+import { TASKS_MIN_VERSION } from "../../src/lib/tasks-protocol";
 import { D1AdminRepository } from "./admin-db";
 import {
   APPLIED_DEDUPE_MS,
@@ -1266,6 +1267,7 @@ export class WorldRoom extends DurableObject<Env> {
         managed: hello.managed === true,
         allowActions: hello.allowActions,
         allowPty,
+        allowTasks: hello.allowTasks === true,
         fileRoots: hello.fileRoots ?? [],
         filesWrite: hello.filesWrite === true,
         packageManager: hello.packageManager,
@@ -1604,16 +1606,23 @@ export class WorldRoom extends DurableObject<Env> {
     const before = this.capsMemo.get(buildingId) ?? (await this.admin.getCapabilities(buildingId));
     if (!before.managed) return { ok: false, status: 409, error: "Los permisos de este servidor los fija el host." };
     // La terminal exige dos llaves, igual que en `effectivePermissions`.
-    const current: ConnectorPermissions = { allowActions: before.allowActions, allowPty: before.allowPty && building.connector.terminalEnabled, fileRoots: before.fileRoots, filesWrite: before.filesWrite };
+    const current: ConnectorPermissions = { allowActions: before.allowActions, allowPty: before.allowPty && building.connector.terminalEnabled, allowTasks: before.allowTasks, fileRoots: before.fileRoots, filesWrite: before.filesWrite };
+    // Un connector anterior no conoce «Tareas»: no se puede activar y el campo no viaja (lo rechazaría entero).
+    const knowsTasks = versionAtLeast(building.connector.version, TASKS_MIN_VERSION);
+    if (permissions.allowTasks && !knowsTasks) {
+      return { ok: false, status: 409, error: `Para activar las tareas, actualiza el connector a ${TASKS_MIN_VERSION} o posterior.` };
+    }
     if (!openingVerified && permissionsExpand(current, permissions)) {
       return { ok: false, status: 409, error: "Los permisos cambiaron mientras tanto. Recarga la página y vuelve a intentarlo." };
     }
     // Repetir lo que ya hay no ocupa el turno; apagarlo todo se envía siempre, por si el dato fuese viejo.
     const same = before.allowPty === permissions.allowPty && !permissionsExpand(current, permissions) && !permissionsExpand(permissions, current);
-    if (same && (permissions.allowActions || permissions.allowPty)) return { ok: true, capabilities: before };
+    if (same && (permissions.allowActions || permissions.allowPty || permissions.allowTasks)) return { ok: true, capabilities: before };
 
     if (!permissions.allowPty) await this.setTerminal(buildingId, false);
-    const message = await this.askConnector(socket, (actionId) => ({ type: "permissions.set", actionId, permissions }), PERMISSIONS_TIMEOUT_MS);
+    const { allowTasks: _tasks, ...legacy } = permissions;
+    const wire = knowsTasks ? permissions : legacy;
+    const message = await this.askConnector(socket, (actionId) => ({ type: "permissions.set", actionId, permissions: wire }), PERMISSIONS_TIMEOUT_MS);
     if (message === null) return { ok: false, status: 504, error: "El connector no confirmó el cambio a tiempo. Recarga para ver los permisos que declara." };
     if (message.status !== "ok") {
       return { ok: false, status: message.status === "rejected" ? 409 : 502, error: message.summary || "El connector no aplicó los permisos." };

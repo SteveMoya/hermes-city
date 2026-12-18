@@ -2,7 +2,7 @@
 // D1 sobre SQLite real con las migraciones reales; el WorldRoom es de mentira y registra lo que recibe.
 import { describe, expect, it } from "vitest";
 import type { ConnectorPermissions } from "../../src/lib/admin-protocol";
-import { checkPermissions, permissionsExpand, versionAtLeast } from "../../src/lib/permissions";
+import { checkPermissions, describePermissions, permissionsExpand, versionAtLeast } from "../../src/lib/permissions";
 import { mintAgentKey } from "../../worker/src/agent-keys";
 import { D1AgentKeyRepository } from "../../worker/src/agent-keys-db";
 import type { Env } from "../../worker/src/env";
@@ -13,7 +13,7 @@ import { applyMigration, createHarness, createTestD1, type Harness } from "./aut
 const ORIGIN = "https://agents.test";
 const BUILDING = "dokploy-01";
 const PASSWORD = "una-clave-larga-1";
-const OFF: ConnectorPermissions = { allowActions: false, allowPty: false, fileRoots: [], filesWrite: false };
+const OFF: ConnectorPermissions = { allowActions: false, allowPty: false, allowTasks: false, fileRoots: [], filesWrite: false };
 const ACTIONS: ConnectorPermissions = { ...OFF, allowActions: true };
 
 interface Rig {
@@ -50,8 +50,8 @@ async function rig(state: { managed?: boolean; online?: boolean; version?: strin
     .prepare("INSERT INTO connectors (id, building_id, token_hash, status, created_at, version, terminal_enabled) VALUES ('conn-1', ?, 'h', ?, '2026-12-17T10:00:00.000Z', ?, ?)")
     .run(BUILDING, state.online === false ? "offline" : "online", state.version ?? "v0.9.0", state.terminal === true ? 1 : 0);
   h.d1.sql
-    .prepare("INSERT INTO server_capabilities (building_id, allow_actions, package_manager, clamav, updated_at, managed, allow_pty, file_roots, files_write) VALUES (?, ?, 'apt', 0, '2026-12-17T10:00:00.000Z', ?, ?, ?, ?)")
-    .run(BUILDING, p.allowActions ? 1 : 0, state.managed === false ? 0 : 1, p.allowPty ? 1 : 0, JSON.stringify(p.fileRoots), p.filesWrite ? 1 : 0);
+    .prepare("INSERT INTO server_capabilities (building_id, allow_actions, package_manager, clamav, updated_at, managed, allow_pty, allow_tasks, file_roots, files_write) VALUES (?, ?, 'apt', 0, '2026-12-17T10:00:00.000Z', ?, ?, ?, ?, ?)")
+    .run(BUILDING, p.allowActions ? 1 : 0, state.managed === false ? 0 : 1, p.allowPty ? 1 : 0, p.allowTasks ? 1 : 0, JSON.stringify(p.fileRoots), p.filesWrite ? 1 : 0);
   return { h, headers: { Cookie: `${SESSION_COOKIE}=${cookie}`, "X-AC-Client": "web", Origin: ORIGIN, "Content-Type": "application/json" }, applied, reinstalled };
 }
 
@@ -70,7 +70,7 @@ describe("PUT /api/buildings/:id/permissions", () => {
   });
 
   it("cerrar permisos no pide ni nombre ni contraseña", async () => {
-    const r = await rig({ permissions: { allowActions: true, allowPty: true, fileRoots: ["/"], filesWrite: true }, terminal: true });
+    const r = await rig({ permissions: { allowActions: true, allowPty: true, allowTasks: false, fileRoots: ["/"], filesWrite: true }, terminal: true });
     expect((await put(r, { permissions: { ...ACTIONS, fileRoots: ["/srv/app"] } })).status).toBe(200);
     expect((await put(r, { permissions: OFF })).status).toBe(200);
     expect(r.applied.map((a) => a.passwordVerified)).toEqual([false, false]);
@@ -117,6 +117,16 @@ describe("PUT /api/buildings/:id/permissions", () => {
     expect((await toggle(false)).status).toBe(200);
     // Con la llave del panel echada, volver a abrirla es activar.
     expect((await put(r, { permissions: { ...OFF, allowPty: true } })).status).toBe(422);
+  });
+
+  it("ataque: activar «Tareas» con la cookie sola no llega al connector; apagarlas no pide nada", async () => {
+    const r = await rig();
+    expect((await put(r, { permissions: { ...OFF, allowTasks: true } })).status).toBe(422);
+    expect((await put(r, { permissions: { ...OFF, allowTasks: true }, confirm: BUILDING })).status).toBe(403);
+    expect(r.applied).toEqual([]);
+    const on = await rig({ permissions: { ...OFF, allowTasks: true } });
+    expect((await put(on, { permissions: OFF })).status).toBe(200);
+    expect(on.applied.map((a) => a.passwordVerified)).toEqual([false]);
   });
 
   it("401 sin sesión; 403 con Origin ajeno o sin X-AC-Client", async () => {
@@ -250,6 +260,16 @@ describe("reglas compartidas", () => {
     expect(permissionsExpand(srv, { ...srv, fileRoots: ["/"] })).toBe(true);
     expect(permissionsExpand(srv, ACTIONS)).toBe(false);
   });
+
+  it("«Tareas» es obligatorio, no depende de las acciones y activarlo cuenta como ampliar", () => {
+    const { allowTasks: _omit, ...sinTareas } = OFF;
+    expect(checkPermissions(sinTareas).ok).toBe(false);
+    expect(checkPermissions({ ...OFF, allowTasks: "si" }).ok).toBe(false);
+    expect(checkPermissions({ ...OFF, allowTasks: true })).toEqual({ ok: true, value: { ...OFF, allowTasks: true } });
+    expect(permissionsExpand(OFF, { ...OFF, allowTasks: true })).toBe(true);
+    expect(permissionsExpand({ ...OFF, allowTasks: true }, OFF)).toBe(false);
+    expect(describePermissions({ ...OFF, allowTasks: true })).toContain("Tareas: sí");
+  });
 });
 
 describe("migración 0013", () => {
@@ -266,5 +286,35 @@ describe("migración 0013", () => {
     expect(audit("permission.update")).not.toThrow();
     expect(audit("otro")).toThrow();
     d1.sql.exec(`INSERT INTO notifications (id, building_id, kind, severity, title, body, created_at) VALUES ('n-2', '${BUILDING}', 'permission.changed', 'warn', 'x', 'y', 't')`);
+  });
+});
+
+describe("migración 0014", () => {
+  it("conserva los datos, añade «Tareas» y runtime, y admite los tipos task.* (y solo esos)", () => {
+    const d1 = createTestD1({ before: "0014_agent_tasks.sql" });
+    d1.sql.exec(`INSERT INTO audit_log (id, building_id, actor, kind, created_at) VALUES ('a-1', '${BUILDING}', 'steve', 'permission.update', 't')`);
+    d1.sql.exec(`INSERT INTO server_capabilities (building_id, allow_actions, clamav, updated_at, managed, allow_pty) VALUES ('${BUILDING}', 1, 0, 't', 1, 1)`);
+    const agentsBefore = d1.sql.prepare("SELECT COUNT(*) AS n FROM agents").all();
+    applyMigration(d1.sql, "0014_agent_tasks.sql");
+    expect(d1.sql.prepare("SELECT id FROM audit_log").all()).toEqual([{ id: "a-1" }]);
+    expect(d1.sql.prepare("SELECT managed, allow_pty, allow_tasks FROM server_capabilities").all()).toEqual([{ managed: 1, allow_pty: 1, allow_tasks: 0 }]);
+    expect(d1.sql.prepare("SELECT COUNT(*) AS n FROM agents").all()).toEqual(agentsBefore);
+    expect(d1.sql.prepare("SELECT DISTINCT runtime FROM agents").all()).toEqual([{ runtime: "hermes" }]);
+    expect(() => d1.sql.exec("UPDATE agents SET runtime = 'otro'")).toThrow();
+    const audit = (kind: string) => () => d1.sql.exec(`INSERT INTO audit_log (id, building_id, actor, kind, created_at) VALUES ('${kind}', 'b', 'a', '${kind}', 't')`);
+    for (const kind of ["task.create", "task.cancel", "task.result", "permission.update"]) expect(audit(kind)).not.toThrow();
+    expect(audit("task.otro")).toThrow();
+  });
+
+  it("agent_tasks: estado cerrado y se borra con su edificio", () => {
+    const d1 = createTestD1();
+    d1.sql.exec("PRAGMA foreign_keys = ON");
+    const building = (d1.sql.prepare("SELECT id FROM buildings LIMIT 1").all()[0] as { id: string }).id;
+    const insert = (id: string, status: string) => () =>
+      d1.sql.exec(`INSERT INTO agent_tasks (id, building_id, profile, status, spec_ciphertext, spec_iv, created_by, created_at, updated_at) VALUES ('${id}', '${building}', 'default', '${status}', 'c', 'i', 'steve', 't', 't')`);
+    expect(insert("k-1", "sending")).not.toThrow();
+    expect(insert("k-2", "pendiente")).toThrow();
+    d1.sql.exec(`DELETE FROM buildings WHERE id = '${building}'`);
+    expect(d1.sql.prepare("SELECT id FROM agent_tasks").all()).toEqual([]);
   });
 });

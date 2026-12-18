@@ -27,6 +27,7 @@
 //
 // HermesSnapshot: {available, gatewayRunning, codeVersion, agents: HermesAgentReport[]}.
 // Módulo PURO: validación de todo lo que llega del connector (nunca se confía en su forma).
+import { isAgentRuntime, type AgentRuntime } from "../../src/lib/tasks-protocol";
 import { AGENT_STATES, type AgentState } from "../../src/lib/types";
 import type { ReadonlyCommand } from "../../src/lib/protocol";
 import type {
@@ -56,7 +57,8 @@ export interface ConnectorMetrics {
   measuredAt: string;
 }
 
-export type HermesAgentKind = "profile" | "subagent";
+/** `profile`/`subagent` son de Hermes; `app` (programa instalado) y `session` (sesión viva), de los demás. */
+export type HermesAgentKind = "profile" | "subagent" | "app" | "session";
 
 export interface HermesAgentReport {
   key: string;
@@ -69,6 +71,8 @@ export interface HermesAgentReport {
   tool: string | null;
   tokensToday: number;
   lastSeenAt: string;
+  /** Programa del agente. Un connector anterior no lo envía: todo lo suyo es de Hermes. */
+  runtime: AgentRuntime;
 }
 
 export interface HermesSnapshot {
@@ -180,7 +184,10 @@ function parseAgentReport(value: unknown, now: number): HermesAgentReport | null
   const kind = value["kind"];
   const name = publicText(value["name"], 64, redactKnownSecrets);
   const state = value["state"];
-  if (key === "" || name === "" || (kind !== "profile" && kind !== "subagent")) return null;
+  const runtime = value["runtime"] === undefined ? "hermes" : value["runtime"];
+  if (key === "" || name === "" || !isAgentRuntime(runtime)) return null;
+  const hermesKind = kind === "profile" || kind === "subagent";
+  if (runtime === "hermes" ? !hermesKind : kind !== "app" && kind !== "session") return null;
   if (typeof state !== "string" || !(AGENT_STATES as readonly string[]).includes(state)) return null;
   const task = value["task"] === null || value["task"] === undefined ? null : publicText(value["task"], 200, redactSecrets) || null;
   const toolRaw = value["tool"];
@@ -189,7 +196,7 @@ function parseAgentReport(value: unknown, now: number): HermesAgentReport | null
   const lastSeen = value["lastSeenAt"];
   return {
     key,
-    kind,
+    kind: kind as HermesAgentKind,
     name,
     profile: cleanText(value["profile"], 64),
     state: state as AgentState,
@@ -199,6 +206,7 @@ function parseAgentReport(value: unknown, now: number): HermesAgentReport | null
     tokensToday: typeof tokens === "number" && Number.isSafeInteger(tokens) && tokens >= 0 ? tokens : 0,
     // Una hora inválida o futura no se cree: se usa la de recepción.
     lastSeenAt: validIsoTimestamp(lastSeen, now) ? new Date(Date.parse(lastSeen)).toISOString() : new Date(now).toISOString(),
+    runtime,
   };
 }
 
@@ -370,10 +378,16 @@ function parseActionResult(data: Obj): ConnectorActionMessage | null {
  * Campos del modo gestionado. Un connector anterior no los envía y se omiten. `managed` solo con `true`
  * estricto; si las carpetas no tienen forma válida se anuncian como ninguna (nunca se muestra lo ilegible).
  */
-function permissionFields(data: Obj): Pick<HelloActionsFields, "managed" | "fileRoots" | "filesWrite"> {
+function permissionFields(data: Obj): Pick<HelloActionsFields, "managed" | "fileRoots" | "filesWrite" | "allowTasks"> {
   if (data["managed"] === undefined) return {};
-  const checked = checkPermissions({ allowActions: true, allowPty: false, fileRoots: data["fileRoots"], filesWrite: false });
-  return { managed: data["managed"] === true, fileRoots: checked.ok ? checked.value.fileRoots : [], filesWrite: data["filesWrite"] === true };
+  const checked = checkPermissions({ allowActions: true, allowPty: false, allowTasks: false, fileRoots: data["fileRoots"], filesWrite: false });
+  return {
+    managed: data["managed"] === true,
+    fileRoots: checked.ok ? checked.value.fileRoots : [],
+    filesWrite: data["filesWrite"] === true,
+    // Solo connector >= TASKS_MIN_VERSION lo envía; si falta, «Tareas» está apagado.
+    allowTasks: data["allowTasks"] === true,
+  };
 }
 
 /** Valida un mensaje del connector; null si no tiene forma conocida. */

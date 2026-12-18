@@ -175,6 +175,7 @@ export type FilesMode = "none" | "list" | "all";
 export interface PermissionsDraft {
   allowActions: boolean;
   allowPty: boolean;
+  allowTasks: boolean;
   filesMode: FilesMode;
   roots: string;
   filesWrite: boolean;
@@ -182,8 +183,8 @@ export interface PermissionsDraft {
 
 /** Permisos que valen ahora: la terminal exige además la llave del servidor (`terminalEnabled`). */
 export function effectivePermissions(capabilities: ServerCapabilities, terminalEnabled: boolean): ConnectorPermissions {
-  const { allowActions, allowPty, fileRoots, filesWrite } = capabilities;
-  return { allowActions, allowPty: allowPty && terminalEnabled, fileRoots, filesWrite };
+  const { allowActions, allowPty, allowTasks, fileRoots, filesWrite } = capabilities;
+  return { allowActions, allowPty: allowPty && terminalEnabled, allowTasks, fileRoots, filesWrite };
 }
 
 export function permissionsToDraft(p: ConnectorPermissions): PermissionsDraft {
@@ -191,6 +192,7 @@ export function permissionsToDraft(p: ConnectorPermissions): PermissionsDraft {
   return {
     allowActions: p.allowActions,
     allowPty: p.allowPty,
+    allowTasks: p.allowTasks,
     filesMode: all ? "all" : p.fileRoots.length > 0 ? "list" : "none",
     roots: all ? "" : p.fileRoots.join("\n"),
     filesWrite: p.filesWrite,
@@ -204,7 +206,7 @@ export function draftToPermissions(draft: PermissionsDraft): PermissionsCheck {
   if (mode === "list" && roots.length === 0) return { ok: false, error: "Escribe al menos una carpeta, o elige «sin ficheros»" };
   // «Todo el sistema» se elige en la lista, para que nadie lo abra con una barra escrita por descuido.
   if (mode === "list" && roots.includes(WHOLE_SYSTEM)) return { ok: false, error: "Para abrir «/» elige «todo el sistema»" };
-  return checkPermissions({ allowActions: draft.allowActions, allowPty: draft.allowPty, fileRoots: roots, filesWrite: mode !== "none" && draft.filesWrite });
+  return checkPermissions({ allowActions: draft.allowActions, allowPty: draft.allowPty, allowTasks: draft.allowTasks, fileRoots: roots, filesWrite: mode !== "none" && draft.filesWrite });
 }
 
 /* ------------------------------------------------------------------ */

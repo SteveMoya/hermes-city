@@ -19,7 +19,7 @@ import {
   tabAfterKey,
 } from "../../src/components/admin/views/model";
 
-const caps = (over: Partial<ServerCapabilities> = {}): ServerCapabilities => ({ managed: false, allowPty: false, fileRoots: [], filesWrite: false, allowActions: true, packageManager: "apt", clamav: true, ...over });
+const caps = (over: Partial<ServerCapabilities> = {}): ServerCapabilities => ({ managed: false, allowPty: false, allowTasks: false, fileRoots: [], filesWrite: false, allowActions: true, packageManager: "apt", clamav: true, ...over });
 
 describe("confirmTypedMatches", () => {
   it("exige el nombre exacto (sin espacios sobrantes ni mayúsculas distintas)", () => {
@@ -137,18 +137,18 @@ describe("pestañas con teclado", () => {
 });
 
 describe("formulario de permisos", () => {
-  const draft = { allowActions: true, allowPty: false, filesMode: "list", roots: " /srv/app \n\n/var/www/\n", filesWrite: true } as const;
+  const draft = { allowActions: true, allowPty: false, allowTasks: false, filesMode: "list", roots: " /srv/app \n\n/var/www/\n", filesWrite: true } as const;
 
   it("una carpeta por línea; ida y vuelta sin cambios", () => {
     const parsed = draftToPermissions(draft);
-    expect(parsed).toEqual({ ok: true, value: { allowActions: true, allowPty: false, fileRoots: ["/srv/app", "/var/www"], filesWrite: true } });
+    expect(parsed).toEqual({ ok: true, value: { allowActions: true, allowPty: false, allowTasks: false, fileRoots: ["/srv/app", "/var/www"], filesWrite: true } });
     if (parsed.ok) expect(draftToPermissions(permissionsToDraft(parsed.value))).toEqual(parsed);
-    const all = { allowActions: true, allowPty: true, fileRoots: ["/"], filesWrite: false };
+    const all = { allowActions: true, allowPty: true, allowTasks: false, fileRoots: ["/"], filesWrite: false };
     expect(draftToPermissions(permissionsToDraft(all))).toEqual({ ok: true, value: all });
   });
 
   it("apagar las acciones apaga ficheros y escritura; sin ficheros no hay escritura", () => {
-    expect(draftToPermissions({ ...draft, allowActions: false })).toEqual({ ok: true, value: { allowActions: false, allowPty: false, fileRoots: [], filesWrite: false } });
+    expect(draftToPermissions({ ...draft, allowActions: false })).toEqual({ ok: true, value: { allowActions: false, allowPty: false, allowTasks: false, fileRoots: [], filesWrite: false } });
     expect(draftToPermissions({ ...draft, filesMode: "none" })).toMatchObject({ ok: true, value: { fileRoots: [], filesWrite: false } });
   });
 

@@ -6,6 +6,9 @@ import { SPRITE_PALETTES } from "../../src/lib/types";
 import { metricsEventBody, parseConnectorMessage, parseHermesSnapshot, type HermesAgentReport } from "../../worker/src/connector-protocol";
 import { hermesAgentId, hermesFloorId, hermesTask, isStructural, offlineUpdates, planHermesUpsert } from "../../worker/src/hermes";
 import { parseMetricsEvent } from "../../worker/src/validation";
+import { D1ConnectorRepository } from "../../worker/src/connector-db";
+import { D1WorldRepository } from "../../worker/src/db";
+import { createTestD1 } from "./auth-d1.test";
 
 const NOW = Date.parse("2026-11-26T22:30:00.000Z");
 
@@ -52,6 +55,7 @@ const profile: HermesAgentReport = {
   tool: "delegate_task",
   tokensToday: 1000,
   lastSeenAt: "2026-11-26T22:29:50.000Z",
+  runtime: "hermes",
 };
 const subagent: HermesAgentReport = { ...profile, key: "subagent:20261126_180625_7a30fb", kind: "subagent", name: "Subagente 7a30fb", state: "thinking", task: "CONTEXT: #7", tool: null, tokensToday: 300 };
 
@@ -167,6 +171,53 @@ describe("parseHermesSnapshot / parseConnectorMessage", () => {
     expect(snap?.agents[0]?.lastSeenAt).toBe(new Date(NOW).toISOString());
     expect(snap?.agents[1]?.tool).toBeNull();
     expect(parseHermesSnapshot({ agents: "no" }, NOW)).toBeNull();
+  });
+
+  it("runtime: falta → hermes (connector anterior); OpenCode y Antigravity solo como app o sesión", () => {
+    const { runtime: _r, ...legacy } = profile;
+    const session = { ...profile, key: "opencode:session:ses_1", kind: "session", name: "OpenCode", runtime: "opencode", task: "Arreglar CI" };
+    const snap = parseHermesSnapshot(
+      {
+        available: true,
+        agents: [
+          legacy,
+          session,
+          { ...session, key: "antigravity:app", kind: "app", runtime: "antigravity", task: null },
+          { ...session, key: "x1", runtime: "otro" },
+          { ...session, key: "x2", runtime: "hermes" }, // una sesión no es de Hermes
+          { ...session, key: "x3", kind: "profile" }, // ni OpenCode tiene perfiles
+          { ...session, key: "x4", runtime: 7 },
+        ],
+      },
+      NOW,
+    );
+    expect(snap?.agents.map((a) => [a.key, a.kind, a.runtime])).toEqual([
+      ["profile:default", "profile", "hermes"],
+      ["opencode:session:ses_1", "session", "opencode"],
+      ["antigravity:app", "app", "antigravity"],
+    ]);
+    const plan = planHermesUpsert(building(), snap?.agents ?? []);
+    expect(plan.inserts.map((a) => [a.role, a.runtime])).toEqual([
+      ["Hermes agent", "hermes"],
+      ["OpenCode session", "opencode"],
+      ["Antigravity", "antigravity"],
+    ]);
+  });
+
+  it("D1 guarda el runtime y el mundo lo devuelve solo en los agentes descubiertos por el connector", async () => {
+    const d1 = createTestD1();
+    const worlds = new D1WorldRepository(d1.db);
+    const before = (await worlds.getWorld("demo"))?.buildings.find((b) => b.id === "hermes-local");
+    if (!before) throw new Error("falta el edificio del seed");
+    const session: HermesAgentReport = { ...profile, key: "opencode:session:ses_1", kind: "session", name: "OpenCode", runtime: "opencode" };
+    await new D1ConnectorRepository(d1.db).applyHermesPlan(planHermesUpsert(before, [profile, session]));
+    const after = (await worlds.getWorld("demo"))?.buildings.find((b) => b.id === "hermes-local");
+    const agents = after?.floors.flatMap((f) => f.agents) ?? [];
+    expect(agents.filter((a) => a.source === "hermes").map((a) => [a.name, a.runtime])).toEqual([
+      ["default", "hermes"],
+      ["OpenCode", "opencode"],
+    ]);
+    expect(agents.filter((a) => a.source !== "hermes").every((a) => a.runtime === undefined)).toBe(true);
   });
 
   it("limita el número de agentes por instantánea", () => {

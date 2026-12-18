@@ -239,6 +239,8 @@ export interface ConnectorPermissions {
   allowActions: boolean;
   /** Terminal completa. Para abrirla hace falta además `terminalEnabled` en el servidor. */
   allowPty: boolean;
+  /** Tareas a los perfiles de Hermes (`hermes kanban`). No depende de las acciones. */
+  allowTasks: boolean;
   /** Carpetas abiertas al almacenamiento; `["/"]` es todo el sistema. Exige `allowActions`. */
   fileRoots: string[];
   /** Escribir dentro de `fileRoots`. */
@@ -313,6 +315,8 @@ export interface HelloActionsFields {
   /** Permisos gestionados. Un connector anterior no los envía: faltan, no valen `false`. */
   managed?: boolean;
   allowPty?: boolean;
+  /** Solo connector >= TASKS_MIN_VERSION. */
+  allowTasks?: boolean;
   fileRoots?: string[];
   filesWrite?: boolean;
 }
@@ -340,8 +344,11 @@ export type ConnectorActionMessage =
 export type WorkerActionMessage =
   | { type: "action"; actionId: string; action: WireAction; args: ActionArgs | StorageRequest | null }
   | { type: "settings"; autoUpdate: boolean; autoUpdateHour: number }
-  /** Solo en modo gestionado. El connector responde `capabilities` y `action.result` con el mismo id. */
-  | { type: "permissions.set"; actionId: string; permissions: ConnectorPermissions }
+  /**
+   * Solo en modo gestionado. El connector responde `capabilities` y `action.result` con el mismo id.
+   * A un connector anterior a TASKS_MIN_VERSION se le envía sin `allowTasks`.
+   */
+  | { type: "permissions.set"; actionId: string; permissions: ConnectorPermissions | Omit<ConnectorPermissions, "allowTasks"> }
   /** Solo SIN modo gestionado (connector >= REINSTALL_MIN_VERSION). Responde `action.result` y se reinicia. */
   | { type: "connector.reinstall"; actionId: string };
 

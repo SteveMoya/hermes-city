@@ -37,14 +37,14 @@ function cleanRoot(raw: unknown): string | null {
   return path.slice(1).split("/").every((part) => part !== "" && part !== "." && part !== "..") ? path : null;
 }
 
-/** Valida los cuatro campos (ninguno se da por supuesto) y devuelve las carpetas limpias y sin repetir. */
+/** Valida los cinco campos (ninguno se da por supuesto) y devuelve las carpetas limpias y sin repetir. */
 export function checkPermissions(input: unknown): PermissionsCheck {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return fail("permissions es obligatorio y debe ser un objeto");
-  const { allowActions, allowPty, fileRoots, filesWrite, ...extra } = input as Record<string, unknown>;
+  const { allowActions, allowPty, allowTasks, fileRoots, filesWrite, ...extra } = input as Record<string, unknown>;
   const unknown = Object.keys(extra)[0];
   if (unknown !== undefined) return fail(`Permiso no admitido: ${unknown}`);
-  if (typeof allowActions !== "boolean" || typeof allowPty !== "boolean" || typeof filesWrite !== "boolean") {
-    return fail("allowActions, allowPty y filesWrite son obligatorios y deben ser true o false");
+  if (typeof allowActions !== "boolean" || typeof allowPty !== "boolean" || typeof allowTasks !== "boolean" || typeof filesWrite !== "boolean") {
+    return fail("allowActions, allowPty, allowTasks y filesWrite son obligatorios y deben ser true o false");
   }
   if (!Array.isArray(fileRoots)) return fail("fileRoots es obligatorio y debe ser una lista de carpetas");
   if (fileRoots.length > MAX_FILE_ROOTS) return fail(`Se admiten como mucho ${MAX_FILE_ROOTS} carpetas`);
@@ -57,7 +57,7 @@ export function checkPermissions(input: unknown): PermissionsCheck {
   if (roots.includes(WHOLE_SYSTEM) && roots.length > 1) return fail("«/» ya es todo el sistema: no se combina con otras carpetas");
   if (roots.length > 0 && !allowActions) return fail("El almacenamiento exige las acciones de administración");
   if (filesWrite && roots.length === 0) return fail("Escribir exige al menos una carpeta");
-  return { ok: true, value: { allowActions, allowPty, fileRoots: roots, filesWrite } };
+  return { ok: true, value: { allowActions, allowPty, allowTasks, fileRoots: roots, filesWrite } };
 }
 
 /**
@@ -66,7 +66,8 @@ export function checkPermissions(input: unknown): PermissionsCheck {
  * sistema abierto, cualquier carpeta es un recorte.
  */
 export function permissionsExpand(from: ConnectorPermissions, to: ConnectorPermissions): boolean {
-  if ((to.allowActions && !from.allowActions) || (to.allowPty && !from.allowPty) || (to.filesWrite && !from.filesWrite)) return true;
+  const opens = (key: "allowActions" | "allowPty" | "allowTasks" | "filesWrite") => to[key] && !from[key];
+  if (opens("allowActions") || opens("allowPty") || opens("allowTasks") || opens("filesWrite")) return true;
   if (from.fileRoots.includes(WHOLE_SYSTEM)) return false;
   return to.fileRoots.some((root) => !from.fileRoots.includes(root));
 }
@@ -74,5 +75,5 @@ export function permissionsExpand(from: ConnectorPermissions, to: ConnectorPermi
 /** Resumen legible para la notificación, sin datos sensibles. */
 export function describePermissions(p: ConnectorPermissions): string {
   const files = p.fileRoots.length === 0 ? "cerrado" : `${p.fileRoots.includes(WHOLE_SYSTEM) ? "todo el sistema" : p.fileRoots.join(", ")} (${p.filesWrite ? "lectura y escritura" : "solo lectura"})`;
-  return `Acciones: ${p.allowActions ? "sí" : "no"} · Terminal completa: ${p.allowPty ? "sí" : "no"} · Ficheros: ${files}`;
+  return `Acciones: ${p.allowActions ? "sí" : "no"} · Terminal completa: ${p.allowPty ? "sí" : "no"} · Tareas: ${p.allowTasks ? "sí" : "no"} · Ficheros: ${files}`;
 }

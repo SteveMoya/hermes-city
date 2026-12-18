@@ -8,6 +8,7 @@
 //   - Cambios de estado/tarea/tokens → ruta de ingesta (difusión inmediata, D1 por lotes);
 //     altas, bajas y cambios de nombre/modelo → escritura en D1 + world.changed.
 import { SPRITE_PALETTES, type Agent, type AgentState, type Building, type SpritePaletteName } from "../../src/lib/types";
+import type { AgentRuntime } from "../../src/lib/tasks-protocol";
 import type { HermesAgentKind, HermesAgentReport } from "./connector-protocol";
 
 export const HERMES_FLOOR_NAME = "Hermes";
@@ -37,8 +38,12 @@ export function hermesAgentId(buildingId: string, key: string): string {
   return `hermes-${hash64Hex(`${buildingId}|${key}`)}`;
 }
 
-export function hermesRole(kind: HermesAgentKind): string {
-  return kind === "profile" ? "Hermes agent" : "Hermes subagent";
+const RUNTIME_LABEL: Readonly<Record<AgentRuntime, string>> = { hermes: "Hermes", opencode: "OpenCode", antigravity: "Antigravity" };
+
+export function hermesRole(kind: HermesAgentKind, runtime: AgentRuntime = "hermes"): string {
+  if (kind === "profile") return "Hermes agent";
+  if (kind === "subagent") return "Hermes subagent";
+  return kind === "session" ? `${RUNTIME_LABEL[runtime]} session` : RUNTIME_LABEL[runtime];
 }
 
 function palette(key: string): SpritePaletteName {
@@ -64,6 +69,7 @@ export interface HermesAgentInsert {
   tokensToday: number;
   lastSeenAt: string;
   palette: SpritePaletteName;
+  runtime: AgentRuntime;
 }
 
 export interface HermesStateUpdate {
@@ -104,7 +110,7 @@ export function planHermesUpsert(building: Building, reports: readonly HermesAge
     const id = hermesAgentId(building.id, report.key);
     if (wanted.has(id)) continue;
     wanted.add(id);
-    const role = hermesRole(report.kind);
+    const role = hermesRole(report.kind, report.runtime);
     const task = hermesTask(report);
     const current = existing.get(id);
     if (!current) {
@@ -119,6 +125,7 @@ export function planHermesUpsert(building: Building, reports: readonly HermesAge
         tokensToday: report.tokensToday,
         lastSeenAt: report.lastSeenAt,
         palette: palette(report.key),
+        runtime: report.runtime,
       });
       continue;
     }

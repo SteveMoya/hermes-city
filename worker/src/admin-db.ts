@@ -125,15 +125,16 @@ export class D1AdminRepository {
 
   async getCapabilities(buildingId: string): Promise<ServerCapabilities> {
     const row = await this.db
-      .prepare("SELECT allow_actions, package_manager, clamav, managed, allow_pty, file_roots, files_write FROM server_capabilities WHERE building_id = ?")
+      .prepare("SELECT allow_actions, package_manager, clamav, managed, allow_pty, allow_tasks, file_roots, files_write FROM server_capabilities WHERE building_id = ?")
       .bind(buildingId)
-      .first<{ allow_actions: number; package_manager: string | null; clamav: number; managed: number; allow_pty: number; file_roots: string; files_write: number }>();
-    if (!row) return { managed: false, allowActions: false, allowPty: false, fileRoots: [], filesWrite: false, packageManager: null, clamav: false };
+      .first<{ allow_actions: number; package_manager: string | null; clamav: number; managed: number; allow_pty: number; allow_tasks: number; file_roots: string; files_write: number }>();
+    if (!row) return { managed: false, allowActions: false, allowPty: false, allowTasks: false, fileRoots: [], filesWrite: false, packageManager: null, clamav: false };
     const manager = row.package_manager === "apt" || row.package_manager === "dnf" || row.package_manager === "pacman" ? (row.package_manager as PackageManager) : null;
     return {
       managed: row.managed === 1,
       allowActions: row.allow_actions === 1,
       allowPty: row.allow_pty === 1,
+      allowTasks: row.allow_tasks === 1,
       fileRoots: parseRoots(row.file_roots),
       filesWrite: row.files_write === 1,
       packageManager: manager,
@@ -155,20 +156,20 @@ export class D1AdminRepository {
     ]);
     return {
       managed: caps.managed,
-      permissions: { allowActions: caps.allowActions, allowPty: caps.allowPty && connector?.terminal_enabled === 1, fileRoots: caps.fileRoots, filesWrite: caps.filesWrite },
+      permissions: { allowActions: caps.allowActions, allowPty: caps.allowPty && connector?.terminal_enabled === 1, allowTasks: caps.allowTasks, fileRoots: caps.fileRoots, filesWrite: caps.filesWrite },
     };
   }
 
   async upsertCapabilities(buildingId: string, caps: ServerCapabilities, at: string): Promise<void> {
     await this.db
       .prepare(
-        `INSERT INTO server_capabilities (building_id, allow_actions, package_manager, clamav, updated_at, managed, allow_pty, file_roots, files_write)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO server_capabilities (building_id, allow_actions, package_manager, clamav, updated_at, managed, allow_pty, allow_tasks, file_roots, files_write)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(building_id) DO UPDATE SET allow_actions = excluded.allow_actions, package_manager = excluded.package_manager,
-           clamav = excluded.clamav, updated_at = excluded.updated_at, managed = excluded.managed, allow_pty = excluded.allow_pty,
+           clamav = excluded.clamav, updated_at = excluded.updated_at, managed = excluded.managed, allow_pty = excluded.allow_pty, allow_tasks = excluded.allow_tasks,
            file_roots = excluded.file_roots, files_write = excluded.files_write`,
       )
-      .bind(buildingId, caps.allowActions ? 1 : 0, caps.packageManager, caps.clamav ? 1 : 0, at, caps.managed ? 1 : 0, caps.allowPty ? 1 : 0, JSON.stringify(caps.fileRoots), caps.filesWrite ? 1 : 0)
+      .bind(buildingId, caps.allowActions ? 1 : 0, caps.packageManager, caps.clamav ? 1 : 0, at, caps.managed ? 1 : 0, caps.allowPty ? 1 : 0, caps.allowTasks ? 1 : 0, JSON.stringify(caps.fileRoots), caps.filesWrite ? 1 : 0)
       .run();
   }
 

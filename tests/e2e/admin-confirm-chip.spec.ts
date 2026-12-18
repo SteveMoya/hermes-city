@@ -83,7 +83,7 @@ test("seguridad: sin ClamAV se ofrece Instalar ClamAV y exige el nombre antes de
     api.admin.bundles.set(
       "srv-1",
       defaultBundle("srv-1", {
-        capabilities: { managed: false, allowPty: false, fileRoots: [], filesWrite: false, allowActions: true, packageManager: "apt", clamav: false },
+        capabilities: { managed: false, allowPty: false, allowTasks: false, fileRoots: [], filesWrite: false, allowActions: true, packageManager: "apt", clamav: false },
         security: { engine: "clamav", available: false, lastScan: null, measuredAt: new Date().toISOString() },
       }),
     );
@@ -126,7 +126,7 @@ test("seguridad: con las acciones desactivadas el botón de instalar queda desha
     api.admin.bundles.set(
       "srv-1",
       defaultBundle("srv-1", {
-        capabilities: { managed: false, allowPty: false, fileRoots: [], filesWrite: false, allowActions: false, packageManager: "apt", clamav: false },
+        capabilities: { managed: false, allowPty: false, allowTasks: false, fileRoots: [], filesWrite: false, allowActions: false, packageManager: "apt", clamav: false },
         security: { engine: "clamav", available: false, lastScan: null, measuredAt: new Date().toISOString() },
       }),
     );

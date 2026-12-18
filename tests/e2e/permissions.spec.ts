@@ -5,7 +5,7 @@ import { defaultBundle, installMockApi, makeBuilding, MOCK_PASSWORD, type MockAp
 // fijados por el host no hay nada que guardar y se da el comando para pasar a gestionarlos desde aquí.
 
 const CAPTURES = "tests/e2e/captures";
-const OFF = { allowActions: false, allowPty: false, fileRoots: [], filesWrite: false, packageManager: "apt" as const, clamav: true };
+const OFF = { allowActions: false, allowPty: false, allowTasks: false, fileRoots: [], filesWrite: false, packageManager: "apt" as const, clamav: true };
 
 async function openPermissions(page: Page, managed: boolean, status: "online" | "offline" = "online", allowActions = false): Promise<MockApi> {
   const mock = await installMockApi(page, { authed: true, buildings: [makeBuilding(1, { connector: { id: "c-1", status } })] });
@@ -45,7 +45,7 @@ test("activar pide nombre y contraseña; una contraseña incorrecta no cierra la
   await expect(page.getByTestId("perm-status")).toHaveText("Permisos aplicados en el servidor");
   await expect(page.getByTestId("readonly-notice")).toHaveCount(0);
   expect(mock.admin.permissionRequests.at(-1)?.body).toEqual({
-    permissions: { allowActions: true, allowPty: false, fileRoots: ["/srv/app", "/var/www"], filesWrite: false },
+    permissions: { allowActions: true, allowPty: false, allowTasks: false, fileRoots: ["/srv/app", "/var/www"], filesWrite: false },
     confirm: "server-1",
     password: MOCK_PASSWORD,
   });
@@ -54,7 +54,7 @@ test("activar pide nombre y contraseña; una contraseña incorrecta no cierra la
   await page.getByTestId("perm-save").click();
   await expect(page.getByTestId("readonly-notice")).toBeVisible();
   await expect(page.getByTestId("typed-confirm")).toHaveCount(0);
-  expect(mock.admin.permissionRequests.at(-1)?.body).toEqual({ permissions: { allowActions: false, allowPty: false, fileRoots: [], filesWrite: false } });
+  expect(mock.admin.permissionRequests.at(-1)?.body).toEqual({ permissions: { allowActions: false, allowPty: false, allowTasks: false, fileRoots: [], filesWrite: false } });
 });
 
 test("bloqueado por el host: controles deshabilitados y comando de reinstalación sin token", async ({ page }) => {

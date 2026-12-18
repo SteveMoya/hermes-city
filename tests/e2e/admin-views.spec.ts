@@ -228,7 +228,7 @@ test("liberar caché (apt): explica la orden, pide el nombre y el historial mues
 test("liberar caché (pacman, Arch/Omarchy): explica paccache y que conserva dos versiones", async ({ page }) => {
   const errors = trackErrors(page);
   const mock = await installMockApi(page, { authed: true, buildings: [makeBuilding(1, { connector: ONLINE })] });
-  mock.admin.bundles.set("srv-1", defaultBundle("srv-1", { capabilities: { managed: false, allowPty: false, fileRoots: [], filesWrite: false, allowActions: true, packageManager: "pacman", clamav: true } }));
+  mock.admin.bundles.set("srv-1", defaultBundle("srv-1", { capabilities: { managed: false, allowPty: false, allowTasks: false, fileRoots: [], filesWrite: false, allowActions: true, packageManager: "pacman", clamav: true } }));
   await page.goto("/?source=api");
   await ready(page);
   await openAdminView(page);
@@ -280,7 +280,7 @@ test("seguridad: sin ClamAV se dice y no se simula resultado", async ({ page }) 
   mock.admin.bundles.set(
     "srv-1",
     defaultBundle("srv-1", {
-      capabilities: { managed: false, allowPty: false, fileRoots: [], filesWrite: false, allowActions: true, packageManager: "apt", clamav: false },
+      capabilities: { managed: false, allowPty: false, allowTasks: false, fileRoots: [], filesWrite: false, allowActions: true, packageManager: "apt", clamav: false },
       security: { engine: "clamav", available: false, lastScan: null, measuredAt: new Date().toISOString() },
     }),
   );
@@ -376,7 +376,7 @@ test("energía: reiniciar pide el nombre, muestra «Reiniciando…» y vuelve al
 test("sin allowActions: solo lectura con la explicación y botones con aria-disabled", async ({ page }) => {
   const errors = trackErrors(page);
   const mock = await installMockApi(page, { authed: true, buildings: [makeBuilding(1, { connector: ONLINE })] });
-  mock.admin.bundles.set("srv-1", defaultBundle("srv-1", { capabilities: { managed: false, allowPty: false, fileRoots: [], filesWrite: false, allowActions: false, packageManager: "apt", clamav: true } }));
+  mock.admin.bundles.set("srv-1", defaultBundle("srv-1", { capabilities: { managed: false, allowPty: false, allowTasks: false, fileRoots: [], filesWrite: false, allowActions: false, packageManager: "apt", clamav: true } }));
   await page.goto("/?source=api");
   await ready(page);
   await openAdminView(page);

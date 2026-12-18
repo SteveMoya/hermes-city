@@ -796,8 +796,8 @@ describe("reinstalar desde el panel", () => {
 });
 
 describe("permisos gestionados desde el panel", () => {
-  const OFF: ConnectorPermissions = { allowActions: false, allowPty: false, fileRoots: [], filesWrite: false };
-  const OPEN: ConnectorPermissions = { allowActions: true, allowPty: true, fileRoots: ["/srv/app"], filesWrite: true };
+  const OFF: ConnectorPermissions = { allowActions: false, allowPty: false, allowTasks: false, fileRoots: [], filesWrite: false };
+  const OPEN: ConnectorPermissions = { allowActions: true, allowPty: true, allowTasks: false, fileRoots: ["/srv/app"], filesWrite: true };
   const managedHello = (extra: Record<string, unknown> = {}) => hello({ managed: true, allowActions: false, fileRoots: [], filesWrite: false, ...extra });
 
   async function ready(message = managedHello()): Promise<{ r: Rig; ws: FakeSocket }> {
@@ -841,6 +841,32 @@ describe("permisos gestionados desde el panel", () => {
     expect(JSON.parse((all(r, "SELECT fingerprint FROM connectors")[0] as { fingerprint: string }).fingerprint)).toMatchObject({ allowPty: true });
     expect(notifications(r).map((n) => [n.kind, n.severity])).toEqual([["permission.changed", "warn"]]);
     expect(notifications(r)[0]?.body).toContain("/srv/app");
+  });
+
+  it("«Tareas»: el hello la declara, se guarda y activarla viaja al connector y se confirma", async () => {
+    const { r, ws } = await ready(managedHello({ allowTasks: true }));
+    expect(all(r, "SELECT allow_tasks FROM server_capabilities")).toEqual([{ allow_tasks: 1 }]);
+    const pending = r.room.applyPermissions(BUILDING, { ...OFF, allowTasks: false }, false);
+    expect((await permissionsSet(ws)).permissions).toEqual(OFF);
+    await confirm(r, ws);
+    expect(await pending).toMatchObject({ ok: true, capabilities: { allowTasks: false } });
+    expect(all(r, "SELECT allow_tasks FROM server_capabilities")).toEqual([{ allow_tasks: 0 }]);
+    const again = r.room.applyPermissions(BUILDING, { ...OFF, allowTasks: true }, true);
+    expect((await permissionsSet(ws)).permissions).toEqual({ ...OFF, allowTasks: true });
+    await confirm(r, ws);
+    expect(await again).toMatchObject({ ok: true, capabilities: { allowTasks: true } });
+    expect(notifications(r).at(-1)?.body).toContain("Tareas: sí");
+  });
+
+  it("un connector anterior a v0.10.0 no puede activar «Tareas» y nunca recibe el campo (lo rechazaría)", async () => {
+    const { r, ws } = await ready(managedHello({ version: "v0.9.0" }));
+    expect(await r.room.applyPermissions(BUILDING, { ...OFF, allowTasks: true }, true)).toMatchObject({ ok: false, status: 409, error: expect.stringContaining("v0.10.0") });
+    expect(ws.sent).toEqual([]);
+    const pending = r.room.applyPermissions(BUILDING, OPEN, true);
+    const sent = await permissionsSet(ws);
+    expect(sent.permissions).not.toHaveProperty("allowTasks");
+    await confirm(r, ws);
+    expect(await pending).toMatchObject({ ok: true, capabilities: { allowTasks: false } });
   });
 
   it("desactivar cierra la terminal ANTES de esperar al connector, y queda cerrada aunque no responda", async () => {
@@ -896,7 +922,7 @@ describe("permisos gestionados desde el panel", () => {
 
   it("ataque: al reconectar no acepta cambios hasta que el connector declara sus permisos", async () => {
     const { r } = await ready(managedHello({ allowActions: true, fileRoots: ["/"], filesWrite: true }));
-    const stale: ConnectorPermissions = { allowActions: true, allowPty: false, fileRoots: ["/"], filesWrite: true };
+    const stale: ConnectorPermissions = { allowActions: true, allowPty: false, allowTasks: false, fileRoots: ["/"], filesWrite: true };
     const ws = await connect(r); // reinstalado con todo apagado; su hello aún no ha llegado
     expect(await r.room.applyPermissions(BUILDING, stale, false)).toMatchObject({ ok: false, status: 409 });
     await send(r, ws, { type: "heartbeat", metrics: null, hermes: null });

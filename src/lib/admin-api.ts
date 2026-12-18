@@ -62,6 +62,7 @@ function parseCapabilities(v: unknown): ServerAdminBundle["capabilities"] | null
     managed: v["managed"] === true,
     allowActions,
     allowPty: v["allowPty"] === true,
+    allowTasks: v["allowTasks"] === true,
     fileRoots: Array.isArray(v["fileRoots"]) ? v["fileRoots"].filter(isString) : [],
     filesWrite: v["filesWrite"] === true,
     packageManager: pm,

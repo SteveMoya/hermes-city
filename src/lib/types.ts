@@ -1,6 +1,8 @@
 // Modelo compartido de agents.city: World → Building → Floor → Agent.
 // Refleja el esquema conceptual de docs/PRD.md §9 y el SQL de docs/IMPLEMENTATION.md §4.
 
+import type { AgentRuntime } from "./tasks-protocol";
+
 export const FLOOR_KINDS = [
   "infra",
   "management",
@@ -60,6 +62,8 @@ export interface Agent {
   lastSeenAt: string; // ISO 8601
   /** Origen del agente: demo, creado a mano o descubierto por el connector en Hermes. */
   source?: AgentSource;
+  /** Programa del agente; solo en los que descubre el connector (`source: "hermes"`). */
+  runtime?: AgentRuntime;
 }
 
 export type AgentSource = "demo" | "manual" | "hermes";

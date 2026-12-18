@@ -26,6 +26,7 @@
     "../src/lib/protocol.ts",
     "../src/lib/admin-protocol.ts",
     "../src/lib/permissions.ts",
+    "../src/lib/tasks-protocol.ts",
     "../src/lib/keys-protocol.ts",
     "../src/lib/key-terminal-protocol.ts",
     "../tests/unit/rules.test.ts",
@@ -68,6 +69,7 @@
     "../tests/unit/key-terminal-revocation.test.ts",
     "../tests/unit/key-terminal-mcp.test.ts",
     "../tests/unit/key-terminal-regression.test.ts",
-    "../tests/unit/permissions-rest.test.ts"
+    "../tests/unit/permissions-rest.test.ts",
+    "../tests/unit/tasks-protocol.test.ts"
   ]
 }
