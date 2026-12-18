@@ -399,3 +399,52 @@ func TestTaskOverWebSocketFollowsPermission(t *testing.T) {
 		t.Fatalf("%+v", cfg)
 	}
 }
+
+// Tras reiniciar (o perder la conexión) el Worker reenvía task.create; si la tarea ya terminó en el
+// tablero, se responde desde él CON su resultado y sin volver a ejecutar hermes.
+func TestTaskResendAfterRestartAnswersFinishedRowWithResult(t *testing.T) {
+	f := newTaskFixture(t, true)
+	f.setRow("t_abc123", "done", "RESULT_X")
+	f.create("research", "Revisar", "cuerpo")
+	if got := f.one(); got.Status != "done" || got.KanbanID != "t_abc123" || got.Result != "RESULT_X" {
+		t.Fatalf("%+v", got)
+	}
+	if len(f.argv()) != 0 {
+		t.Fatalf("no debía ejecutar hermes: %v", f.argv())
+	}
+	if f.m.trackedCount() != 0 {
+		t.Fatal("una tarea terminada no se sigue")
+	}
+}
+
+// kanban solo deduplica contra tareas no archivadas: reenviar la clave de una archivada crearía otra.
+func TestTaskResendOfArchivedTaskDoesNotCreateDuplicate(t *testing.T) {
+	f := newTaskFixture(t, true)
+	f.setRow("t_abc123", "archived", "")
+	f.create("research", "Revisar", "cuerpo")
+	if got := f.one(); got.Status != "cancelled" || got.KanbanID != "t_abc123" {
+		t.Fatalf("%+v", got)
+	}
+	if len(f.argv()) != 0 {
+		t.Fatalf("no debía crear un duplicado: %v", f.argv())
+	}
+}
+
+// Si ya hay dos filas con la misma clave (duplicado de una versión anterior), se sigue siempre la
+// primera: el estado no alterna entre las dos.
+func TestTaskPollPicksOneRowPerKey(t *testing.T) {
+	f := newTaskFixture(t, true)
+	f.create("research", "Revisar", "cuerpo")
+	f.one()
+	f.setRow("t_abc123", "running", "")
+	if _, err := f.db.Exec(`INSERT INTO tasks (id, title, status, result, idempotency_key) VALUES ('t_dup999', 't', 'archived', '', ?)`, testTaskID); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		f.poll()
+	}
+	msgs := f.take()
+	if len(msgs) != 1 || msgs[0].Status != "running" || msgs[0].KanbanID != "t_abc123" {
+		t.Fatalf("%+v", msgs)
+	}
+}

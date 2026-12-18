@@ -296,6 +296,18 @@ func (m *taskManager) runCreate(id, profile, title, body string) {
 		m.mu.Unlock()
 		return
 	}
+	// Si el tablero ya tiene una tarea con esta clave (reenvío tras reiniciar o reconectar), se responde
+	// desde ella: kanban solo deduplica contra las NO archivadas, y su resultado no se perdería.
+	if existing, found := m.existingRow(id); found {
+		<-m.slots
+		m.mu.Lock()
+		delete(m.creating, id)
+		cancelLater := m.cancelAfter[id]
+		delete(m.cancelAfter, id)
+		m.mu.Unlock()
+		m.adopt(id, existing, cancelLater)
+		return
+	}
 	out, errLine, err := m.runHermes(body, "kanban", "create", "--json", "--assignee", profile, "--idempotency-key", id, "--body-file", "-", "--", title)
 	<-m.slots
 	m.mu.Lock()
@@ -328,6 +340,35 @@ func (m *taskManager) runCreate(id, profile, title, body string) {
 	m.emit(u)
 	if cancelLater {
 		m.runCancel(id, kanbanID)
+	}
+}
+
+// existingRow busca en kanban.db una tarea con esta clave, archivadas incluidas. Sin tablero o con uno
+// incompatible responde que no hay ninguna: se crea y el seguimiento informará del problema.
+func (m *taskManager) existingRow(id string) (kanbanRow, bool) {
+	rows, err := m.readKanban(m.ctx, []string{id})
+	if err != nil || len(rows) == 0 || !kanbanIDPattern.MatchString(rows[0].id) || statusFromKanban(rows[0].status) == "" {
+		return kanbanRow{}, false
+	}
+	return rows[0], true
+}
+
+// adopt responde con el estado de una tarea que ya estaba en el tablero y la sigue si aún no terminó.
+func (m *taskManager) adopt(id string, row kanbanRow, cancelLater bool) {
+	status := statusFromKanban(row.status)
+	t := &trackedTask{kanbanID: row.id, status: status, result: cleanTaskText(row.result, taskResultMax)}
+	m.mu.Lock()
+	u := t.update(id)
+	final := status == taskStatusDone || status == taskStatusCancelled
+	if !final {
+		m.tracked[id] = t
+		m.ensurePollerLocked()
+	}
+	m.mu.Unlock()
+	m.log.Info("tarea ya presente en kanban; se retoma", "taskId", id, "kanbanId", row.id, "estado", status)
+	m.emit(u)
+	if cancelLater && !final {
+		m.runCancel(id, row.id)
 	}
 }
 
@@ -652,17 +693,24 @@ func (m *taskManager) readKanban(ctx context.Context, keys []string) ([]kanbanRo
 	for i, k := range keys {
 		args[i], marks[i] = k, "?"
 	}
-	rows, err := db.QueryContext(ctx, "SELECT idempotency_key, id, status, result FROM tasks WHERE idempotency_key IN ("+strings.Join(marks, ",")+")", args...)
+	rows, err := db.QueryContext(ctx, "SELECT idempotency_key, id, status, result FROM tasks WHERE idempotency_key IN ("+strings.Join(marks, ",")+") ORDER BY rowid", args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []kanbanRow
+	// Una fila por clave, siempre la más antigua: con un duplicado de una versión anterior el estado no
+	// alterna entre las dos.
+	seen := map[string]bool{}
 	for rows.Next() {
 		var key, id, status, result sql.NullString
 		if err := rows.Scan(&key, &id, &status, &result); err != nil {
 			return nil, err
 		}
+		if seen[key.String] {
+			continue
+		}
+		seen[key.String] = true
 		out = append(out, kanbanRow{key: key.String, id: id.String, status: status.String, result: result.String})
 	}
 	return out, rows.Err()
