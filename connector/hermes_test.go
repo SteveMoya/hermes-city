@@ -119,7 +119,7 @@ func insertMessage(t *testing.T, db *sql.DB, session string, at time.Time, kind 
 
 func snapshotOf(t *testing.T, home string) (HermesSnapshot, string) {
 	t.Helper()
-	r := NewHermesReader(home)
+	r := newHermesReaderWith(home) // sin lectores de OpenCode ni Antigravity: no leer la máquina real
 	t.Cleanup(r.Close)
 	snap := r.Snapshot(context.Background())
 	data, _ := json.Marshal(snap)
@@ -256,9 +256,57 @@ func TestHermesProfilesDirectory(t *testing.T) {
 }
 
 func TestHermesMissingHome(t *testing.T) {
-	snap := NewHermesReader(filepath.Join(t.TempDir(), "nope")).Snapshot(context.Background())
+	snap := newHermesReaderWith(filepath.Join(t.TempDir(), "nope")).Snapshot(context.Background())
 	if snap.Available || len(snap.Agents) != 0 {
 		t.Fatalf("sin HERMES_HOME no hay agentes: %+v", snap)
+	}
+}
+
+func TestHermesAgentsCarryRuntime(t *testing.T) {
+	home, db := fixtureHome(t, true)
+	now := time.Now()
+	insertSession(t, db, "parent", "local", nil, now.Add(-time.Minute), now, nil, "principal", "running tool terminal", 10)
+	insertSession(t, db, "child", "subagent", "parent", now.Add(-time.Minute), now, nil, "Subagent: algo", "running tool terminal", 10)
+	snap, out := snapshotOf(t, home)
+	if len(snap.Agents) < 2 {
+		t.Fatalf("faltan agentes: %s", out)
+	}
+	for _, a := range snap.Agents {
+		if a.Runtime != "hermes" {
+			t.Fatalf("todo agente de Hermes lleva runtime hermes: %+v", a)
+		}
+	}
+	if !strings.Contains(out, `"runtime":"hermes"`) {
+		t.Fatalf("el JSON no lleva runtime: %s", out)
+	}
+}
+
+func TestSnapshotWithoutHermesKeepsOpenCode(t *testing.T) {
+	path, db := openCodeFixture(t, openCodeSessionSchema)
+	insertOpenCodeSession(t, db, ocSession{id: "ses_solo", title: "t", updated: ocBase})
+	missing := filepath.Join(t.TempDir(), "sin-hermes")
+	r := newHermesReaderWith(missing, newOpenCodeReader(path, fakeProcRoot(t), noBinary, fixedNow(ocBase)))
+	t.Cleanup(r.Close)
+	snap := r.Snapshot(context.Background())
+	if snap.Available {
+		t.Fatalf("Hermes no está: available debe seguir en false: %+v", snap)
+	}
+	if _, ok := findAgent(snap.Agents, "opencode:app"); !ok {
+		t.Fatalf("sin Hermes, OpenCode sigue apareciendo: %+v", snap.Agents)
+	}
+	if _, ok := findAgent(snap.Agents, "opencode:session:ses_solo"); !ok {
+		t.Fatalf("falta la sesión: %+v", snap.Agents)
+	}
+}
+
+func TestSnapshotAppendsOtherRuntimesAfterHermes(t *testing.T) {
+	home, _ := fixtureHome(t, true)
+	agy := newAntigravityReader(nil, fakeProcRoot(t), withBinary("agy"), fixedNow(ocBase))
+	r := newHermesReaderWith(home, agy)
+	t.Cleanup(r.Close)
+	snap := r.Snapshot(context.Background())
+	if len(snap.Agents) != 2 || snap.Agents[0].Key != "profile:default" || snap.Agents[1].Key != "antigravity:app" {
+		t.Fatalf("orden: Hermes primero y después los demás: %+v", snap.Agents)
 	}
 }
 

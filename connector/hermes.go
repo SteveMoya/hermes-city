@@ -21,6 +21,10 @@ package main
 //   - working: hubo actividad hace < 60 s aunque el turno ya terminó.
 //   - idle: el gateway corre y no hay actividad reciente.
 // Los subagentes delegados con turno en curso aparecen como agentes transitorios.
+//
+// Todos los agentes de Hermes llevan runtime "hermes". Tras ellos se añaden los de otros
+// lectores (opencode.go y antigravity.go, cada uno con su propia cabecera de qué lee); que
+// Hermes no esté no oculta a los demás: `available` sigue refiriéndose solo a Hermes.
 
 import (
 	"bufio"
@@ -53,7 +57,7 @@ const (
 // HermesAgent es lo único que sale de esta máquina sobre cada agente.
 type HermesAgent struct {
 	Key         string  `json:"key"`
-	Kind        string  `json:"kind"` // profile | subagent
+	Kind        string  `json:"kind"` // profile | subagent (hermes) · app | session (opencode, antigravity)
 	Name        string  `json:"name"`
 	Profile     string  `json:"profile"`
 	State       string  `json:"state"` // working | thinking | idle | error | offline
@@ -62,6 +66,7 @@ type HermesAgent struct {
 	Tool        *string `json:"tool"`
 	TokensToday int64   `json:"tokensToday"`
 	LastSeenAt  string  `json:"lastSeenAt"`
+	Runtime     string  `json:"runtime"` // hermes | opencode | antigravity
 }
 
 type HermesSnapshot struct {
@@ -80,15 +85,40 @@ type HermesReader struct {
 	now      func() time.Time
 	dbs      map[string]*hermesDB
 	last     map[string]profileFacts
+	sources  []agentSource // otros runtimes, en este orden tras los agentes de Hermes
 }
 
+// agentSource es otro lector de agentes del servidor (OpenCode, Antigravity).
+type agentSource interface {
+	Agents(ctx context.Context) []HermesAgent
+	Close()
+}
+
+// defaultAgentSources: OpenCode y Antigravity en sus rutas reales. Es variable para que las
+// pruebas no lean la máquina en la que corren.
+var defaultAgentSources = func() []agentSource {
+	return []agentSource{
+		newOpenCodeReader(openCodeDBPath(), "/proc", defaultLookPath, time.Now),
+		newAntigravityReader(antigravityDataDirs(), "/proc", defaultLookPath, time.Now),
+	}
+}
+
+// NewHermesReader lee Hermes en `home` y, además, los demás runtimes (defaultAgentSources).
 func NewHermesReader(home string) *HermesReader {
-	return &HermesReader{home: home, procRoot: "/proc", now: time.Now, dbs: map[string]*hermesDB{}, last: map[string]profileFacts{}}
+	return newHermesReaderWith(home, defaultAgentSources()...)
+}
+
+// newHermesReaderWith permite inyectar los demás lectores (las pruebas no leen la máquina real).
+func newHermesReaderWith(home string, sources ...agentSource) *HermesReader {
+	return &HermesReader{home: home, procRoot: "/proc", now: time.Now, dbs: map[string]*hermesDB{}, last: map[string]profileFacts{}, sources: sources}
 }
 
 func (r *HermesReader) Close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	for _, s := range r.sources {
+		s.Close()
+	}
 	for path, h := range r.dbs {
 		_ = h.db.Close()
 		delete(r.dbs, path)
@@ -119,10 +149,19 @@ func (r *HermesReader) profiles() []hermesProfile {
 	return out
 }
 
-// Snapshot lee el estado actual de todos los perfiles y subagentes.
+// Snapshot lee el estado actual de todos los perfiles y subagentes de Hermes y añade después
+// los agentes de los demás lectores.
 func (r *HermesReader) Snapshot(ctx context.Context) HermesSnapshot {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	snap := r.hermesSnapshot(ctx)
+	for _, s := range r.sources {
+		snap.Agents = append(snap.Agents, s.Agents(ctx)...)
+	}
+	return snap
+}
+
+func (r *HermesReader) hermesSnapshot(ctx context.Context) HermesSnapshot {
 	now := r.now()
 	snap := HermesSnapshot{Agents: []HermesAgent{}}
 	info, err := os.Stat(r.home)
@@ -300,8 +339,10 @@ type hermesDB struct {
 	hasLeases  bool
 }
 
-// openReadOnly abre la base SIN permiso de escritura: mode=ro (SQLite) + query_only (pragma).
-func openReadOnly(ctx context.Context, path string) (*hermesDB, error) {
+// openReadOnlySQLite abre una base SQLite SIN permiso de escritura: mode=ro (SQLite) +
+// query_only (pragma) + busy_timeout (WAL en vivo: nada de immutable). Lo comparten Hermes y
+// OpenCode.
+func openReadOnlySQLite(path string) (*sql.DB, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
@@ -316,6 +357,15 @@ func openReadOnly(ctx context.Context, path string) (*hermesDB, error) {
 	}
 	db.SetMaxOpenConns(1)
 	db.SetConnMaxIdleTime(time.Minute)
+	return db, nil
+}
+
+// openReadOnly abre la state.db de Hermes en solo lectura y comprueba su esquema.
+func openReadOnly(ctx context.Context, path string) (*hermesDB, error) {
+	db, err := openReadOnlySQLite(path)
+	if err != nil {
+		return nil, err
+	}
 	h := &hermesDB{db: db}
 	if h.sessionCol, err = tableColumns(ctx, db, "sessions"); err != nil {
 		db.Close()
@@ -649,6 +699,7 @@ func deriveProfileAgent(name string, f profileFacts, now time.Time) HermesAgent 
 	agent := HermesAgent{
 		Key:         "profile:" + name,
 		Kind:        "profile",
+		Runtime:     "hermes",
 		Name:        truncateRunes(name, maxNameRunes),
 		Profile:     name,
 		Model:       truncateRunes(redactKnownSecrets(f.model()), maxNameRunes),
@@ -687,6 +738,7 @@ func deriveSubagent(profile string, s sessionFact, fallbackModel string) HermesA
 	return HermesAgent{
 		Key:         "subagent:" + s.id,
 		Kind:        "subagent",
+		Runtime:     "hermes",
 		Name:        "Subagente " + shortID(s.id),
 		Profile:     profile,
 		State:       state,
