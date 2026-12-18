@@ -83,6 +83,9 @@ const AUDIT_KINDS: readonly AuditEntry["kind"][] = [
   "key.pty.grant",
   "key.pty.revoke",
   "key.reject",
+  "task.create",
+  "task.cancel",
+  "task.result",
 ];
 
 export function parseAuditEntry(value: unknown): AuditEntry | null {

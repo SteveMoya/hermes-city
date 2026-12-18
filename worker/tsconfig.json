@@ -70,6 +70,8 @@
     "../tests/unit/key-terminal-mcp.test.ts",
     "../tests/unit/key-terminal-regression.test.ts",
     "../tests/unit/permissions-rest.test.ts",
-    "../tests/unit/tasks-protocol.test.ts"
+    "../tests/unit/tasks-protocol.test.ts",
+    "../tests/unit/tasks-rest.test.ts",
+    "../tests/unit/tasks-do.test.ts"
   ]
 }

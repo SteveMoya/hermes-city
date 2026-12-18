@@ -9,6 +9,7 @@ import {
   deleteFloor,
   describeHttpError,
   moveAgent,
+  parseAuditEntry,
   patchBuilding,
   patchFloor,
   requestConnectorToken,
@@ -105,5 +106,13 @@ describe("sesión", () => {
     const { fetchImpl, calls } = fakeFetch(201, { token: "t", expiresAt: "2026-11-26T12:10:00.000Z", installCommand: "x" });
     await requestConnectorToken("b-1", { fetchImpl });
     expect(new Headers(calls[0]?.init.headers).get("X-AC-Client")).toBe("web");
+  });
+});
+
+describe("auditoría", () => {
+  it("acepta los tipos de las tareas a agentes y sigue rechazando los desconocidos", () => {
+    const base = { id: "a-1", buildingId: "b", sessionId: null, actor: "steve", mode: null, detail: "perfil=default", createdAt: "2026-12-18T10:00:00.000Z" };
+    for (const kind of ["task.create", "task.cancel", "task.result"]) expect(parseAuditEntry({ ...base, kind }), kind).toEqual({ ...base, kind });
+    expect(parseAuditEntry({ ...base, kind: "task.otro" })).toBeNull();
   });
 });

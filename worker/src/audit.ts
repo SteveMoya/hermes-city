@@ -24,7 +24,10 @@ export type AdminAuditKind = (typeof ADMIN_AUDIT_KINDS)[number];
  */
 export const KEY_AUDIT_KINDS = ["key.create", "key.revoke", "key.pty.grant", "key.pty.revoke", "key.reject"] as const;
 export type KeyAuditKind = (typeof KEY_AUDIT_KINDS)[number];
-export type AuditKind = AuditEntry["kind"] | AdminAuditKind | KeyAuditKind;
+/** Parte A (migración 0014): tareas a agentes. El detalle nunca lleva instrucciones ni resultados. */
+export const TASK_AUDIT_KINDS = ["task.create", "task.cancel", "task.result"] as const;
+export type TaskAuditKind = (typeof TASK_AUDIT_KINDS)[number];
+export type AuditKind = AuditEntry["kind"] | AdminAuditKind | KeyAuditKind | TaskAuditKind;
 /** building_id de los eventos que no pertenecen a ningún servidor (login, logout, bloqueo). */
 export const AUTH_AUDIT_BUILDING = "_auth";
 
@@ -38,6 +41,7 @@ export const AUDIT_KINDS: readonly AuditKind[] = [
   ...AUTH_AUDIT_KINDS,
   ...ADMIN_AUDIT_KINDS,
   ...KEY_AUDIT_KINDS,
+  ...TASK_AUDIT_KINDS,
 ];
 
 /** Lo que el llamador quiere registrar (el detalle va en claro hasta sellarse). */

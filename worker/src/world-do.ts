@@ -59,8 +59,9 @@ import type {
   StorageResponse,
 } from "../../src/lib/admin-protocol";
 import { describePermissions, permissionsExpand, versionAtLeast } from "../../src/lib/permissions";
-import { TASKS_MIN_VERSION } from "../../src/lib/tasks-protocol";
+import { isTerminalTask, nextTaskStatus, TASKS_MIN_VERSION, type TaskUpdate, type WorkerTaskMessage } from "../../src/lib/tasks-protocol";
 import { D1AdminRepository } from "./admin-db";
+import { D1TaskRepository } from "./tasks-db";
 import {
   APPLIED_DEDUPE_MS,
   failureNotification,
@@ -1163,6 +1164,7 @@ export class WorldRoom extends DurableObject<Env> {
         }
         await this.setConnectorStatus(building, "online", nowIso);
         await this.onAdminHello(ws, att.connectorId, building.id, message, nowIso);
+        await this.resendTasks(ws, building.id, building.connector.version);
         return;
       }
       case "state":
@@ -1188,6 +1190,10 @@ export class WorldRoom extends DurableObject<Env> {
       }
       case "agents":
         await this.queueHermes(building.id, message.hermes);
+        return;
+      case "task.update":
+        // El servidor sale del socket, nunca del mensaje: un connector solo toca las tareas de su servidor.
+        await this.onTaskUpdate(att, message.update);
         return;
       default:
         await this.relayToTerminal(att, message);
@@ -1635,6 +1641,7 @@ export class WorldRoom extends DurableObject<Env> {
     await this.admin.upsertCapabilities(buildingId, capabilities, at);
     await this.connectors.setHelloAllowPty(connectorId, permissions.allowPty);
     if (permissions.allowPty) await this.setTerminal(buildingId, true);
+    if (!permissions.allowTasks) await this.failUnsentTasks(buildingId);
     await this.notify(
       buildingId,
       [{ kind: "permission.changed", severity: permissionsExpand(before, permissions) ? "warn" : "info", title: "Permisos del servidor cambiados", body: describePermissions(permissions) }],
@@ -1652,6 +1659,91 @@ export class WorldRoom extends DurableObject<Env> {
   async settingsChanged(buildingId: string, settings: ServerSettings): Promise<void> {
     const socket = this.connectorSocket(buildingId);
     if (socket) this.sendToConnector(socket, { type: "settings", autoUpdate: settings.autoUpdate, autoUpdateHour: settings.autoUpdateHour });
+  }
+
+  // --- Tareas a agentes (parte A) ---
+
+  /** Repositorio de tareas con la clave de cifrado; null (y registro) si falta `AES_KEY`. */
+  private async taskRepository(context: string): Promise<D1TaskRepository | null> {
+    const key = await importAuditKey(this.env.AES_KEY);
+    if (key.ok) return new D1TaskRepository(this.env.DB, key.key);
+    console.error(JSON.stringify({ level: "error", msg: `world-room: sin AES_KEY válida no se procesan tareas (${context})`, reason: key.reason }));
+    return null;
+  }
+
+  /** RPC: entrega `task.create`/`task.cancel` (ya auditados por la ruta). false si no hay connector conectado. */
+  async sendTask(buildingId: string, message: WorkerTaskMessage): Promise<boolean> {
+    const socket = this.connectorSocket(buildingId);
+    if (!socket) return false;
+    this.sendToConnector(socket, message);
+    return true;
+  }
+
+  /** `task.update`: se busca por id Y por el servidor del connector que lo envía. */
+  private async onTaskUpdate(att: ConnectorAttachment, update: TaskUpdate): Promise<void> {
+    try {
+      const tasks = await this.taskRepository("task.update");
+      if (!tasks) return;
+      const row = await tasks.row(att.buildingId, update.taskId);
+      if (!row) return;
+      const status = nextTaskStatus(row.status, update.status);
+      if (status === null) return;
+      const at = new Date().toISOString();
+      const changed = await tasks.change(row, {
+        status,
+        at,
+        ...(update.kanbanId !== undefined ? { kanbanId: update.kanbanId } : {}),
+        ...(update.result !== undefined ? { result: update.result } : {}),
+        ...(update.error !== undefined ? { error: update.error } : {}),
+      });
+      if (!changed || !isTerminalTask(status)) return;
+      await this.audit({ buildingId: att.buildingId, sessionId: null, actor: `connector:${att.connectorId}`, kind: "task.result", mode: null, detail: `tarea=${row.id} estado=${status} perfil=${row.profile}` });
+      await tasks.prune(att.buildingId);
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudo procesar task.update", error: String(error) }));
+    }
+  }
+
+  /**
+   * Tras el hello: reenvía lo que el connector pudo no recibir. `task.create` es idempotente (el id es la
+   * clave de kanban) y `task.cancel` también. Un connector anterior no entiende `task.*`: no recibe nada.
+   * Si se anuncia sin «Tareas», lo no enviado falla en vez de esperar para siempre.
+   */
+  private async resendTasks(ws: WebSocket, buildingId: string, version: string | null): Promise<void> {
+    if (!versionAtLeast(version, TASKS_MIN_VERSION)) return;
+    try {
+      const tasks = await this.taskRepository("reenvío");
+      if (!tasks) return;
+      const allowTasks = (this.capsMemo.get(buildingId) ?? (await this.admin.getCapabilities(buildingId))).allowTasks;
+      if (!allowTasks) await this.failUnsentTasks(buildingId, tasks);
+      const rows = await tasks.inStatus(buildingId, allowTasks ? ["sending", "queued", "running", "attention", "cancelling"] : ["cancelling"]);
+      for (const row of rows) {
+        if (row.status === "cancelling") {
+          this.sendToConnector(ws, { type: "task.cancel", taskId: row.id });
+          continue;
+        }
+        const spec = await tasks.spec(row);
+        if (spec) this.sendToConnector(ws, { type: "task.create", taskId: row.id, profile: row.profile, title: spec.title, body: spec.body });
+      }
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudieron reenviar las tareas", error: String(error) }));
+    }
+  }
+
+  /** «Tareas» apagado: lo que aún no confirmó el connector ya no le llegará. */
+  private async failUnsentTasks(buildingId: string, repository?: D1TaskRepository): Promise<void> {
+    try {
+      const tasks = repository ?? (await this.taskRepository("permiso apagado"));
+      if (!tasks) return;
+      const at = new Date().toISOString();
+      let failed = false;
+      for (const row of await tasks.inStatus(buildingId, ["sending"])) {
+        failed = (await tasks.change(row, { status: "failed", at, error: "El permiso «Tareas» se desactivó antes de enviarla" })) || failed;
+      }
+      if (failed) await tasks.prune(buildingId);
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", msg: "world-room: no se pudieron cerrar las tareas pendientes", error: String(error) }));
+    }
   }
 
   // --- Agentes de Hermes ---
@@ -2247,7 +2339,7 @@ export class WorldRoom extends DurableObject<Env> {
 
   private async onKeyPtyMessage(
     session: KeyPtySession,
-    message: Exclude<ConnectorInbound, { type: "hello" | "capabilities" | "heartbeat" | "agents" | "state" | "action.result" }>,
+    message: Exclude<ConnectorInbound, { type: "hello" | "capabilities" | "heartbeat" | "agents" | "state" | "action.result" | "task.update" }>,
   ): Promise<void> {
     switch (message.type) {
       case "pty.opened":
@@ -2313,7 +2405,7 @@ export class WorldRoom extends DurableObject<Env> {
   /** Mensajes del connector para una sesión: solo a terminales del MISMO servidor. */
   private async relayToTerminal(
     connector: ConnectorAttachment,
-    message: Exclude<ConnectorInbound, { type: "hello" | "capabilities" | "heartbeat" | "agents" | "state" | "action.result" }>,
+    message: Exclude<ConnectorInbound, { type: "hello" | "capabilities" | "heartbeat" | "agents" | "state" | "action.result" | "task.update" }>,
   ): Promise<void> {
     if (message.sessionId === null) return;
     // Sesión de solo lectura de una clave de agente: no hay socket de navegador, la salida se acumula.

@@ -18,16 +18,18 @@
 //   exec.output {sessionId, b64} · exec.exit {sessionId, code, reason}
 //   pty.opened  {sessionId} · pty.data {sessionId, b64} · pty.exit {sessionId, code, reason}
 //   error       {sessionId?, message}
+//   task.update {taskId, status, kanbanId?, result?, error?, at}   (parte A; solo al cambiar)
 // Worker → connector:
 //   exec {sessionId, command ∈ READONLY_COMMANDS} · pty.open {sessionId, cols, rows}
 //   pty.data {sessionId, b64} · pty.resize {sessionId, cols, rows} · session.close {sessionId}
 //   permissions.set {actionId, permissions}   (solo connectors con `managed`; responde capabilities y action.result)
 //   connector.reinstall {actionId}            (solo connectors SIN `managed`; responde action.result y se reinicia)
 //   action {actionId, action, args} · settings {autoUpdate, autoUpdateHour}      (Fase 5)
+//   task.create {taskId, profile, title, body} · task.cancel {taskId}   (parte A; src/lib/tasks-protocol.ts)
 //
 // HermesSnapshot: {available, gatewayRunning, codeVersion, agents: HermesAgentReport[]}.
 // Módulo PURO: validación de todo lo que llega del connector (nunca se confía en su forma).
-import { isAgentRuntime, type AgentRuntime } from "../../src/lib/tasks-protocol";
+import { isAgentRuntime, parseTaskUpdate, type AgentRuntime, type TaskUpdate, type WorkerTaskMessage } from "../../src/lib/tasks-protocol";
 import { AGENT_STATES, type AgentState } from "../../src/lib/types";
 import type { ReadonlyCommand } from "../../src/lib/protocol";
 import type {
@@ -94,10 +96,13 @@ export type ConnectorInbound =
   | { type: "pty.data"; sessionId: string; b64: string }
   | { type: "pty.exit"; sessionId: string; code: number | null; reason: string }
   | { type: "error"; sessionId: string | null; message: string }
+  /** Parte A: cambio de una tarea a agentes. El Worker la busca por id Y por el servidor de ESTE connector. */
+  | { type: "task.update"; update: TaskUpdate }
   | ConnectorActionMessage;
 
 export type ConnectorOutbound =
   | WorkerActionMessage
+  | WorkerTaskMessage
   | { type: "exec"; sessionId: string; command: ReadonlyCommand }
   | { type: "pty.open"; sessionId: string; cols: number; rows: number }
   | { type: "pty.data"; sessionId: string; b64: string }
@@ -458,6 +463,10 @@ export function parseConnectorMessage(raw: string, now: number): ConnectorInboun
     }
     case "error":
       return { type: "error", sessionId: sessionId(data["sessionId"]), message: cleanText(data["message"], 300) || "Error del connector" };
+    case "task.update": {
+      const update = parseTaskUpdate(data);
+      return update ? { type: "task.update", update } : null;
+    }
     default:
       return null;
   }

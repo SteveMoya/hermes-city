@@ -177,7 +177,11 @@ export interface AuditEntry {
     | "key.revoke"
     | "key.pty.grant"
     | "key.pty.revoke"
-    | "key.reject";
+    | "key.reject"
+    // Parte A: tareas a agentes (el detalle nunca lleva instrucciones ni resultados).
+    | "task.create"
+    | "task.cancel"
+    | "task.result";
   mode: TerminalMode | null;
   /** Comando o línea enviada (descifrado al servirse; en D1 se guarda cifrado con AES-GCM). */
   detail: string | null;
