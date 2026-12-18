@@ -70,8 +70,18 @@ export function nextTaskStatus(current: TaskStatus, incoming: TaskStatus): TaskS
 }
 
 /* ------------------------------------------------------------------ */
-/* REST: POST /api/buildings/:id/tasks                                  */
+/* REST (solo sesión humana; una clave de agente recibe 403)            */
+/*   GET  /api/buildings/:id/tasks               → 200 TaskListResponse  */
+/*   POST /api/buildings/:id/tasks               → 201 TaskResponse      */
+/*        400 cuerpo · 404 · 409 sin conexión, «Tareas» apagado,         */
+/*        connector anterior a TASKS_MIN_VERSION o tope de vivas ·       */
+/*        503 sin AES_KEY                                                */
+/*   POST /api/buildings/:id/tasks/:taskId/cancel → 200 TaskResponse     */
+/*        409 si ya terminó o sin conexión                               */
 /* ------------------------------------------------------------------ */
+
+/** Tareas que devuelve el listado, las más recientes primero. */
+export const TASK_LIST_LIMIT = 50;
 
 export interface TaskCreateRequest {
   /** Perfil de Hermes que recibe la tarea (`default` es el HERMES_HOME raíz). */
@@ -175,4 +185,12 @@ export function parseTaskUpdate(data: Record<string, unknown>): TaskUpdate | nul
     ...(cleanError !== undefined ? { error: cleanError } : {}),
     at,
   };
+}
+
+export interface TaskListResponse {
+  tasks: AgentTask[];
+}
+
+export interface TaskResponse {
+  task: AgentTask;
 }
