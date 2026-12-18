@@ -353,8 +353,8 @@ func TestOpenCodeDatabasePathFollowsXDG(t *testing.T) {
 		t.Fatalf("con XDG_DATA_HOME: %s", got)
 	}
 	t.Setenv("XDG_DATA_HOME", "")
-	t.Setenv("HOME", "/home/demo")
-	if got := openCodeDBPath(); got != "/home/demo/.local/share/opencode/opencode.db" {
+	t.Setenv("HOME", "/srv/demo")
+	if got := openCodeDBPath(); got != "/srv/demo/.local/share/opencode/opencode.db" {
 		t.Fatalf("por defecto: %s", got)
 	}
 }

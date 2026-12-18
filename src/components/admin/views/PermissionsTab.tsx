@@ -9,7 +9,7 @@ import { labelClass, secondaryButton } from "../../ConnectorPanel";
 import { reinstallCommand } from "../model";
 import { REINSTALL_STEP_TEXT, reinstallServer, type ReinstallStep } from "../reinstall";
 import { ConfirmNameChip, ErrorLine, inputClass, useAction } from "../parts";
-import { draftToPermissions, effectivePermissions, permissionsToDraft, type FilesMode, type PermissionsDraft } from "./model";
+import { draftToPermissions, effectivePermissions, permissionsToDraft, tasksToggleBlock, type FilesMode, type PermissionsDraft } from "./model";
 import { ActionButton, TypedConfirm } from "./parts";
 
 function Toggle({ label, hint, checked, disabled, testId, onChange }: { label: string; hint: string; checked: boolean; disabled: boolean; testId: string; onChange: (checked: boolean) => void }) {
@@ -154,6 +154,8 @@ export default function PermissionsTab({ building, capabilities, onSaved }: { bu
   }, [currentKey]);
 
   const online = building.connector?.status === "online";
+  // Un connector anterior a TASKS_MIN_VERSION no entiende las tareas: el interruptor queda deshabilitado.
+  const tasksBlock = tasksToggleBlock(building.connector?.version ?? null);
   const editable = capabilities.managed && online && !action.pending;
   const next = draftToPermissions(draft);
   const changed = !next.ok || JSON.stringify(next.value) !== currentKey;
@@ -199,6 +201,14 @@ export default function PermissionsTab({ building, capabilities, onSaved }: { bu
         checked={draft.allowPty}
         disabled={!editable}
         onChange={(allowPty) => edit({ allowPty })}
+      />
+      <Toggle
+        testId="perm-tasks"
+        label="Tareas"
+        hint={tasksBlock ?? "Permite enviar tareas a los agentes de Hermes de este servidor. Equivale a ejecutar código como su usuario."}
+        checked={draft.allowTasks}
+        disabled={!editable || tasksBlock !== null}
+        onChange={(allowTasks) => edit({ allowTasks })}
       />
 
       <fieldset className="space-y-2 border border-line px-3 py-2" disabled={!editable || !draft.allowActions}>

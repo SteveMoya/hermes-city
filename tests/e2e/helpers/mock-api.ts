@@ -2,6 +2,7 @@
 // Guarda todo lo que el navegador pide (rutas y cuerpos) para comprobar qué toca cada rol.
 import type { Page, Route, WebSocketRoute } from "@playwright/test";
 import type { PermissionsUpdateRequest, ReinstallRequest, ActionRecord, AppNotification, ServerAdminBundle, ServerSettings, StorageAudit, StorageEntry, StorageListing, StorageRequest } from "../../../src/lib/admin-protocol";
+import { checkTaskRequest, isTerminalTask, type AgentRuntime, type AgentTask } from "../../../src/lib/tasks-protocol";
 
 const AT = "2026-11-26T12:00:00.000Z";
 
@@ -17,6 +18,19 @@ export interface MockBuilding {
   floors: Array<{ id: string; name: string; kind: string; position: number }>;
   /** `version` es opcional: sin ella el mundo sirve «0.4.0»; con `null`, el connector no la declara. */
   connector: { id: string; status: "online" | "pending" | "offline" | "revoked"; version?: string | null } | null;
+  /** Agentes descubiertos por el connector (`source: "hermes"`), en el segundo piso (o el primero si solo hay uno). */
+  agents?: MockAgent[];
+}
+
+/** Agente descubierto por el connector, como lo sirve el Worker. */
+export interface MockAgent {
+  id: string;
+  name: string;
+  role: string;
+  runtime: AgentRuntime;
+  state: "working" | "thinking" | "idle" | "error" | "offline";
+  model: string;
+  task: string | null;
 }
 
 export interface MockSkin {
@@ -47,6 +61,11 @@ export interface MockApi {
   admin: MockAdmin;
   /** Fase 7: canal de almacenamiento simulado (auditoría, explorador, editor). */
   storage: MockStorage;
+  /**
+   * Tareas a agentes por id de edificio, las más recientes primero. Cada GET avanza una consulta:
+   * «Enviando» pasa a «En cola» y «Cancelando…» a «Cancelada», como cuando confirma el connector.
+   */
+  tasks: Map<string, AgentTask[]>;
 }
 
 /** POST /api/buildings/:id/storage simulado: datos plausibles y escrituras que se pueden comprobar. */
@@ -272,8 +291,11 @@ function fullBuilding(b: MockBuilding, index: number) {
       kind: f.kind,
       position: f.position,
       capacity: 4,
-      agents:
-        i === 0
+      agents: [
+        ...(i === Math.min(1, b.floors.length - 1)
+          ? (b.agents ?? []).map((a) => ({ ...a, sprite: { pack: "office-worker", palette: "teal" }, tokensToday: 0, lastSeenAt: AT, source: "hermes" }))
+          : []),
+        ...(i === 0
           ? [
               {
                 id: `${f.id}-a0`,
@@ -288,7 +310,8 @@ function fullBuilding(b: MockBuilding, index: number) {
                 source: "manual",
               },
             ]
-          : [],
+          : []),
+      ],
     })),
   };
 }
@@ -324,6 +347,7 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
     storageLimited: false,
     admin: { bundles: new Map(), notifications: [], actionRequests: [], settingsSaved: [], permissionRequests: [], runningPolls: 1 },
     storage: defaultStorage(),
+    tasks: new Map(),
     pushToAdminSockets: (message) => {
       for (const s of api.sockets) if (s.path === "/ws/world") s.ws.send(JSON.stringify(message));
     },
@@ -587,6 +611,38 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
           });
         }
       }
+    }
+    // --- Tareas a agentes (pestaña «Agentes») ---
+    const tasksPath = /^\/api\/buildings\/([^/]+)\/tasks$/.exec(path);
+    const cancelPath = /^\/api\/buildings\/([^/]+)\/tasks\/([^/]+)\/cancel$/.exec(path);
+    if ((tasksPath || cancelPath) && (method === "GET" || method === "POST")) {
+      const id = decodeURIComponent((tasksPath ?? cancelPath)?.[1] ?? "");
+      const building = api.buildings.find((b) => b.id === id);
+      if (!building) return json(route, 404, { error: "No encontrado" });
+      const list = api.tasks.get(id) ?? [];
+      api.tasks.set(id, list);
+      if (tasksPath && method === "GET") {
+        for (const t of list) {
+          const next = t.status === "sending" ? "queued" : t.status === "cancelling" ? "cancelled" : null;
+          if (next) Object.assign(t, { status: next, updatedAt: new Date().toISOString(), ...(next === "cancelled" ? { finishedAt: new Date().toISOString() } : {}) });
+        }
+        return json(route, 200, { tasks: list });
+      }
+      if (building.connector?.status !== "online") return json(route, 409, { error: "El connector de este servidor no está conectado" });
+      if (tasksPath) {
+        const check = checkTaskRequest(body);
+        if (!check.ok) return json(route, 400, { error: check.error });
+        if (!bundleOf(id).capabilities.allowTasks) return json(route, 409, { error: "El permiso «Tareas» está apagado en este servidor" });
+        const at = new Date().toISOString();
+        const created: AgentTask = { id: `00000000-0000-4000-8000-${String(++counter).padStart(12, "0")}`, buildingId: id, ...check.value, status: "sending", result: null, error: null, kanbanId: null, createdAt: at, updatedAt: at, finishedAt: null };
+        list.unshift(created);
+        return json(route, 201, { task: created });
+      }
+      const target = list.find((t) => t.id === decodeURIComponent(cancelPath?.[2] ?? ""));
+      if (!target) return json(route, 404, { error: "No encontrado" });
+      if (isTerminalTask(target.status)) return json(route, 409, { error: "La tarea ya terminó" });
+      Object.assign(target, { status: "cancelling", updatedAt: new Date().toISOString() });
+      return json(route, 200, { task: target });
     }
     if (path === "/api/notifications" && method === "GET") {
       const onlyUnread = url.searchParams.get("unread") === "1";

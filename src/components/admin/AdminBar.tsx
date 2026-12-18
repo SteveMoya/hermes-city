@@ -1,5 +1,5 @@
 // Barra de administración (Fase 4): compacta, arriba, usable en móvil. Servidores, Conectores,
-// Claves, Auditoría, usuario y Cerrar sesión, más el aviso de caducidad de la sesión a 5 min.
+// Claves, Agentes, Auditoría, usuario y Cerrar sesión, más el aviso de caducidad de la sesión a 5 min.
 import { useEffect, useState } from "react";
 import DayNightSelect from "../DayNightSelect";
 import NotificationBell from "../NotificationBell";
@@ -17,18 +17,35 @@ export interface AdminBarProps {
   onOpenConnectors: () => void;
   /** Abre la vista de claves de agente (API y MCP). */
   onOpenKeys: () => void;
+  /** Abre la pestaña «Agentes»: agentes de cada servidor y sus tareas. */
+  onOpenAgents: () => void;
   onOpenAudit: () => void;
   /** Abre la vista de administración de un servidor (desde una notificación). */
   onOpenServerAdmin: (buildingId: string) => void;
   onLogout: () => void;
 }
 
-// Por debajo de 480 px la barra se comprime (relleno, separación y tracking) para que sus cuatro
+// Por debajo de 480 px la barra se comprime (relleno, separación y tracking) para que sus cinco
 // botones de gestión, el selector, la campanita y «Salir» sigan cabiendo en 414 px sin desplazarla.
 const barButton =
   "inline-flex h-8 shrink-0 items-center border border-line bg-panel px-1 text-[10px] uppercase tracking-normal min-[480px]:px-2.5 min-[480px]:text-[11px] min-[480px]:tracking-[0.12em] text-ink hover:border-accent hover:text-accent motion-safe:transition-colors";
 
-export default function AdminBar({ username, expiresAt, demo, dayNight, onDayNight, onOpenServers, onOpenConnectors, onOpenKeys, onOpenAudit, onOpenServerAdmin, onLogout }: AdminBarProps) {
+/**
+ * Rótulo de un botón de la barra: por debajo de 480 px se ve abreviado para que quepan los cinco botones en
+ * 414 px; el nombre accesible es siempre el completo (como «Salir» / «Cerrar sesión»).
+ */
+function BarLabel({ short, full }: { short: string; full: string }) {
+  return (
+    <>
+      <span aria-hidden="true" className="min-[480px]:hidden">
+        {short}
+      </span>
+      <span className="sr-only min-[480px]:not-sr-only">{full}</span>
+    </>
+  );
+}
+
+export default function AdminBar({ username, expiresAt, demo, dayNight, onDayNight, onOpenServers, onOpenConnectors, onOpenKeys, onOpenAgents, onOpenAudit, onOpenServerAdmin, onLogout }: AdminBarProps) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!expiresAt) return;
@@ -45,16 +62,19 @@ export default function AdminBar({ username, expiresAt, demo, dayNight, onDayNig
     >
       <span className="hidden shrink-0 pr-1 text-[10px] uppercase tracking-[0.2em] text-accent min-[480px]:inline">Admin</span>
       <button type="button" data-testid="admin-servers" className={barButton} onClick={onOpenServers}>
-        Servidores
+        <BarLabel short="Serv." full="Servidores" />
       </button>
       <button type="button" data-testid="admin-connectors" className={barButton} onClick={onOpenConnectors}>
-        Conectores
+        <BarLabel short="Conect." full="Conectores" />
       </button>
       <button type="button" data-testid="admin-keys" className={barButton} onClick={onOpenKeys}>
         Claves
       </button>
       <button type="button" data-testid="admin-audit" className={barButton} onClick={onOpenAudit}>
-        Auditoría
+        <BarLabel short="Audit." full="Auditoría" />
+      </button>
+      <button type="button" data-testid="admin-agents" className={barButton} onClick={onOpenAgents}>
+        Agentes
       </button>
       <span className="ml-auto flex shrink-0 items-center gap-1.5">
         {expiry?.state === "soon" && (

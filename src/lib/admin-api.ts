@@ -34,6 +34,7 @@ import {
   type UpdatesState,
 } from "./admin-protocol";
 import { ApiError, requestJson, type ApiOptions } from "./api-client";
+import { TASK_STATUSES, type AgentTask, type TaskCreateRequest } from "./tasks-protocol";
 
 const UNEXPECTED = "Respuesta inesperada del servidor";
 const enc = encodeURIComponent;
@@ -473,4 +474,57 @@ export async function pollAction(buildingId: string, actionId: string, options: 
     if (api.signal?.aborted) throw new DOMException("Sondeo cancelado", "AbortError");
   }
   throw new ApiError("La acción sigue sin terminar: revisa el historial más tarde", 0);
+}
+
+/* ------------------------------------------------------------------ */
+/* Tareas a los agentes (pestaña «Agentes», contrato: tasks-protocol.ts) */
+/* ------------------------------------------------------------------ */
+// Los errores llegan con el mensaje del Worker (409 sin conexión o sin permiso «Tareas», 400 cuerpo,
+// 503 sin AES_KEY) y se muestran tal cual: dicen qué falta.
+
+export function parseTask(v: unknown): AgentTask | null {
+  if (!isRecord(v)) return null;
+  const { id, buildingId, profile, title, body, status, result, error, kanbanId, createdAt, updatedAt, finishedAt } = v;
+  const knownStatus = TASK_STATUSES.find((s) => s === status);
+  const res = strOrNull(result);
+  const err = strOrNull(error);
+  const kanban = strOrNull(kanbanId);
+  const finished = finishedAt === null ? null : isIso(finishedAt) ? finishedAt : undefined;
+  if (!isString(id) || !isString(buildingId) || !isString(profile) || !isString(title) || !isString(body) || !knownStatus) return null;
+  if (res === undefined || err === undefined || kanban === undefined || !isIso(createdAt) || !isIso(updatedAt) || finished === undefined) return null;
+  return { id, buildingId, profile, title, body, status: knownStatus, result: res, error: err, kanbanId: kanban, createdAt, updatedAt, finishedAt: finished };
+}
+
+/** Lista de tareas; las filas que no cuadran se descartan. null si la forma general no cuadra. */
+export function parseTaskList(v: unknown): AgentTask[] | null {
+  if (!isRecord(v) || !Array.isArray(v["tasks"])) return null;
+  const tasks: AgentTask[] = [];
+  for (const raw of v["tasks"]) {
+    const parsed = parseTask(raw);
+    if (parsed) tasks.push(parsed);
+  }
+  return tasks;
+}
+
+function taskOf(data: unknown): AgentTask {
+  const parsed = isRecord(data) ? parseTask(data["task"]) : null;
+  if (!parsed) throw new ApiError(UNEXPECTED, 200);
+  return parsed;
+}
+
+/** GET /api/buildings/:id/tasks → tareas del servidor, las más recientes primero. */
+export async function listTasks(buildingId: string, options: ApiOptions = {}): Promise<AgentTask[]> {
+  const parsed = parseTaskList(await requestJson("GET", `/api/buildings/${enc(buildingId)}/tasks`, undefined, options));
+  if (!parsed) throw new ApiError(UNEXPECTED, 200);
+  return parsed;
+}
+
+/** POST /api/buildings/:id/tasks → 201 con la tarea creada (en «Enviando»). */
+export async function createTask(buildingId: string, request: TaskCreateRequest, options: ApiOptions = {}): Promise<AgentTask> {
+  return taskOf(await requestJson("POST", `/api/buildings/${enc(buildingId)}/tasks`, request, options));
+}
+
+/** POST /api/buildings/:id/tasks/:taskId/cancel → la tarea en «Cancelando…». */
+export async function cancelTask(buildingId: string, taskId: string, options: ApiOptions = {}): Promise<AgentTask> {
+  return taskOf(await requestJson("POST", `/api/buildings/${enc(buildingId)}/tasks/${enc(taskId)}/cancel`, undefined, options));
 }

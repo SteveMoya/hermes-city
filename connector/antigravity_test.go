@@ -15,7 +15,7 @@ func antigravityAgents(t *testing.T, r *AntigravityReader) []HermesAgent {
 }
 
 func TestAntigravityInstalledAndRunningIsWorking(t *testing.T) {
-	proc := fakeProcRoot(t, fakeProcess{pid: 900, comm: "agy", cmdline: []string{"/home/demo/.local/bin/agy"}, start: ocBase.Add(-time.Hour)})
+	proc := fakeProcRoot(t, fakeProcess{pid: 900, comm: "agy", cmdline: []string{"/srv/demo/.local/bin/agy"}, start: ocBase.Add(-time.Hour)})
 	agents := antigravityAgents(t, newAntigravityReader(nil, proc, withBinary("agy"), fixedNow(ocBase)))
 	if len(agents) != 1 {
 		t.Fatalf("solo la ficha de la app: %+v", agents)

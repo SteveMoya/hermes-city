@@ -1,6 +1,7 @@
 // Lógica pura de las vistas de administración por servidor (sin React ni red).
 import type { ActionRecord, ActionStatus, ConnectorPermissions, PackageManager, ProcessInfo, ServerAction, ServerCapabilities } from "../../../lib/admin-protocol";
-import { WHOLE_SYSTEM, checkPermissions, type PermissionsCheck } from "../../../lib/permissions";
+import { WHOLE_SYSTEM, checkPermissions, versionAtLeast, type PermissionsCheck } from "../../../lib/permissions";
+import { TASKS_MIN_VERSION } from "../../../lib/tasks-protocol";
 import type { ConnectorStatus } from "../../../lib/types";
 
 /** Confirmar escribiendo el nombre exacto del servidor (sin recortar ni ignorar mayúsculas). */
@@ -207,6 +208,11 @@ export function draftToPermissions(draft: PermissionsDraft): PermissionsCheck {
   // «Todo el sistema» se elige en la lista, para que nadie lo abra con una barra escrita por descuido.
   if (mode === "list" && roots.includes(WHOLE_SYSTEM)) return { ok: false, error: "Para abrir «/» elige «todo el sistema»" };
   return checkPermissions({ allowActions: draft.allowActions, allowPty: draft.allowPty, allowTasks: draft.allowTasks, fileRoots: roots, filesWrite: mode !== "none" && draft.filesWrite });
+}
+
+/** Motivo por el que el interruptor «Tareas» no se puede usar: un connector anterior no entiende `task.*`. */
+export function tasksToggleBlock(connectorVersion: string | null): string | null {
+  return versionAtLeast(connectorVersion, TASKS_MIN_VERSION) ? null : `Actualiza el connector a ${TASKS_MIN_VERSION} para usar tareas`;
 }
 
 /* ------------------------------------------------------------------ */

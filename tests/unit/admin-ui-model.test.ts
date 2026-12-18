@@ -17,6 +17,7 @@ import {
   isFinalStatus,
   sortProcesses,
   tabAfterKey,
+  tasksToggleBlock,
 } from "../../src/components/admin/views/model";
 
 const caps = (over: Partial<ServerCapabilities> = {}): ServerCapabilities => ({ managed: false, allowPty: false, allowTasks: false, fileRoots: [], filesWrite: false, allowActions: true, packageManager: "apt", clamav: true, ...over });
@@ -159,5 +160,18 @@ describe("formulario de permisos", () => {
   it("la terminal solo cuenta como activa con las dos llaves", () => {
     expect(effectivePermissions(caps({ allowPty: true }), false).allowPty).toBe(false);
     expect(effectivePermissions(caps({ allowPty: true }), true).allowPty).toBe(true);
+  });
+});
+
+describe("tasksToggleBlock", () => {
+  it("un connector anterior a v0.10.0 no puede activar «Tareas»", () => {
+    expect(tasksToggleBlock("v0.9.9")).toBe("Actualiza el connector a v0.10.0 para usar tareas");
+    expect(tasksToggleBlock("0.4.0")).toBe("Actualiza el connector a v0.10.0 para usar tareas");
+  });
+
+  it("v0.10.0 o posterior, o una versión sin esa forma, no se bloquea (decide el connector)", () => {
+    expect(tasksToggleBlock("v0.10.0")).toBeNull();
+    expect(tasksToggleBlock("v1.2.3")).toBeNull();
+    expect(tasksToggleBlock("dev")).toBeNull();
   });
 });

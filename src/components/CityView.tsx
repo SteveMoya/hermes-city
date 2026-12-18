@@ -503,6 +503,7 @@ export default function CityView({ source, role, auth = null, demo = false, onRe
         onOpenServers={() => setManager({ kind: "list" })}
         onOpenConnectors={() => setManager({ kind: "connectors" })}
         onOpenKeys={() => setManager({ kind: "keys" })}
+        onOpenAgents={() => setManager({ kind: "agents" })}
         onOpenAudit={() => setManager({ kind: "audit" })}
         onOpenServerAdmin={(buildingId) => setManager({ kind: "admin", buildingId })}
         onLogout={() => onLogout?.()}

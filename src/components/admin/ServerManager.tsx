@@ -5,16 +5,23 @@ import { deleteBuilding, fetchAuditLog } from "../../lib/api-client";
 import type { AuditEntry, TerminalMode, WorldSourceKind } from "../../lib/protocol";
 import { DEPARTMENTS, SERVER_STATE_INFO, type Building, type ConnectorInfo, type World } from "../../lib/types";
 import { CONNECTOR_STATUS_INFO, ConfirmDialog, StatusChip, errorText, labelClass, primaryButton, secondaryButton, useModalDialog } from "../ConnectorPanel";
+import AgentsView from "./AgentsView";
 import ConnectorsView from "./ConnectorsView";
 import EditServer from "./EditServer";
 import InstallStep from "./InstallStep";
 import KeysView from "./KeysView";
 import Wizard from "./Wizard";
 import ServerAdminView from "./views/ServerAdminView";
+import type { ViewTabId } from "./views/model";
 import { ConfirmNameChip, ErrorLine, inputClass, useAction } from "./parts";
 import { deleteConfirmMatches } from "./model";
 
-export type ManagerView = { kind: "list" } | { kind: "connectors" } | { kind: "keys" } | { kind: "wizard" } | { kind: "edit"; buildingId: string } | { kind: "install"; buildingId: string } | { kind: "audit" } | { kind: "admin"; buildingId: string };
+export type ManagerView =
+  | { kind: "list" }
+  | { kind: "connectors" }
+  | { kind: "keys" }
+  | { kind: "agents" }
+  | { kind: "wizard" } | { kind: "edit"; buildingId: string } | { kind: "install"; buildingId: string } | { kind: "audit" } | { kind: "admin"; buildingId: string; tab?: ViewTabId };
 
 export interface ServerManagerProps {
   world: World;
@@ -30,7 +37,7 @@ export interface ServerManagerProps {
  * Vistas de primer nivel: las que la barra abre directamente y a las que «volver» y Escape
  * regresan. Cualquier otra vista (asistente, editar, instalar, auditoría…) vuelve a «Servidores».
  */
-const HOME_TITLES = { list: "Servidores", connectors: "Conectores", keys: "Claves" } as const;
+const HOME_TITLES = { list: "Servidores", connectors: "Conectores", keys: "Claves", agents: "Agentes" } as const;
 type HomeKind = keyof typeof HOME_TITLES;
 
 function isHomeKind(kind: ManagerView["kind"]): kind is HomeKind {
@@ -146,7 +153,7 @@ export default function ServerManager({ world, sourceKind, initialView = { kind:
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const isApi = sourceKind === "api";
-  // Vista de primer nivel a la que se vuelve: la que abrió el panel («Servidores», «Conectores» o «Claves»).
+  // Vista de primer nivel a la que se vuelve: la que abrió el panel («Servidores», «Conectores», «Claves» o «Agentes»).
   const home = homeViewOf(initialView);
   const atHome = view.kind === home.kind;
 
@@ -275,6 +282,8 @@ export default function ServerManager({ world, sourceKind, initialView = { kind:
 
           {view.kind === "keys" && <KeysView world={world} isApi={isApi} />}
 
+          {view.kind === "agents" && <AgentsView world={world} isApi={isApi} onOpenPermissions={(buildingId) => setView({ kind: "admin", buildingId, tab: "permissions" })} />}
+
           {view.kind === "wizard" && (
             <Wizard
               connectorOf={(id) => find(id)?.connector}
@@ -301,7 +310,7 @@ export default function ServerManager({ world, sourceKind, initialView = { kind:
 
           {view.kind === "audit" && <AuditView world={world} />}
 
-          {view.kind === "admin" && editing && <ServerAdminView key={editing.id} building={editing} />}
+          {view.kind === "admin" && editing && <ServerAdminView key={editing.id} building={editing} {...(view.tab ? { initialTab: view.tab } : {})} />}
         </div>
       </div>
 

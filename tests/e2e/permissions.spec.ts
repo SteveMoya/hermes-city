@@ -7,8 +7,8 @@ import { defaultBundle, installMockApi, makeBuilding, MOCK_PASSWORD, type MockAp
 const CAPTURES = "tests/e2e/captures";
 const OFF = { allowActions: false, allowPty: false, allowTasks: false, fileRoots: [], filesWrite: false, packageManager: "apt" as const, clamav: true };
 
-async function openPermissions(page: Page, managed: boolean, status: "online" | "offline" = "online", allowActions = false): Promise<MockApi> {
-  const mock = await installMockApi(page, { authed: true, buildings: [makeBuilding(1, { connector: { id: "c-1", status } })] });
+async function openPermissions(page: Page, managed: boolean, status: "online" | "offline" = "online", allowActions = false, version?: string): Promise<MockApi> {
+  const mock = await installMockApi(page, { authed: true, buildings: [makeBuilding(1, { connector: { id: "c-1", status, ...(version ? { version } : {}) } })] });
   mock.admin.bundles.set("srv-1", defaultBundle("srv-1", { capabilities: { ...OFF, allowActions, managed } }));
   await page.goto("/?source=api");
   await expect(page.locator("[data-ready='true']")).toHaveCount(1, { timeout: 30_000 });
@@ -92,4 +92,39 @@ test("sin conexión se ven los últimos permisos confirmados, sin poder cambiarl
   await openPermissions(page, true, "offline");
   await expect(page.getByTestId("permissions-offline")).toBeVisible();
   await expect(page.getByTestId("perm-pty")).toBeDisabled();
+});
+
+test("«Tareas»: activarlo pide nombre y contraseña; apagarlo es directo", async ({ page }) => {
+  const mock = await openPermissions(page, true, "online", false, "v0.10.0");
+  const toggle = page.getByTestId("perm-tasks");
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).not.toBeChecked();
+  await expect(page.getByTestId("permissions-tab")).toContainText("Permite enviar tareas a los agentes de Hermes de este servidor. Equivale a ejecutar código como su usuario.");
+
+  await toggle.check();
+  await page.getByTestId("perm-save").click();
+  await expect(page.getByTestId("typed-confirm")).toBeVisible();
+  await page.getByTestId("typed-confirm-input").fill("server-1");
+  await page.getByTestId("perm-password").fill(MOCK_PASSWORD);
+  await page.getByTestId("typed-confirm-confirm").click();
+  await expect(page.getByTestId("typed-confirm")).toHaveCount(0);
+  await expect(page.getByTestId("perm-status")).toHaveText("Permisos aplicados en el servidor");
+  expect(mock.admin.permissionRequests.at(-1)?.body).toEqual({
+    permissions: { allowActions: false, allowPty: false, allowTasks: true, fileRoots: [], filesWrite: false },
+    confirm: "server-1",
+    password: MOCK_PASSWORD,
+  });
+
+  await toggle.uncheck();
+  await page.getByTestId("perm-save").click();
+  await expect(page.getByTestId("typed-confirm")).toHaveCount(0);
+  expect(mock.admin.permissionRequests.at(-1)?.body).toEqual({ permissions: { allowActions: false, allowPty: false, allowTasks: false, fileRoots: [], filesWrite: false } });
+});
+
+test("«Tareas» con un connector anterior a v0.10.0: deshabilitado y con el motivo", async ({ page }) => {
+  await openPermissions(page, true, "online", false, "v0.9.4");
+  await expect(page.getByTestId("perm-tasks")).toBeDisabled();
+  await expect(page.getByTestId("permissions-tab")).toContainText("Actualiza el connector a v0.10.0 para usar tareas");
+  // Los demás permisos siguen editables.
+  await expect(page.getByTestId("perm-actions")).toBeEnabled();
 });
