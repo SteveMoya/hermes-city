@@ -27,6 +27,10 @@
 //	{"type":"pty.data","sessionId","b64"}
 //	{"type":"pty.exit","sessionId","code":int|null,"reason"}
 //	{"type":"error","sessionId"?,"message"}
+//	{"type":"task.update","taskId","status","kanbanId"?,"result"?,"error"?,"at"}
+//	  status ∈ queued|running|attention|done|cancelled|failed; `at` RFC 3339 UTC. Solo al cambiar
+//	  estado, resultado o kanbanId, salvo que un `task.create` (también reenviado) siempre contesta
+//	  con el estado actual. `result` va redactado y acotado (src/lib/tasks-protocol.ts, tasks.go).
 //
 // Worker → Connector:
 //
@@ -35,8 +39,13 @@
 //	{"type":"pty.data","sessionId","b64"}
 //	{"type":"pty.resize","sessionId","cols","rows"}
 //	{"type":"session.close","sessionId"}          corta exec y PTY de esa sesión
-//	{"type":"permissions.set","actionId","permissions":{"allowActions","allowPty","fileRoots","filesWrite"}}
-//	  solo con --managed; responde `capabilities` y después `action.result` con el mismo actionId
+//	{"type":"permissions.set","actionId","permissions":{"allowActions","allowPty","fileRoots","filesWrite","allowTasks"}}
+//	  solo con --managed; los cinco campos son obligatorios; responde `capabilities` y después
+//	  `action.result` con el mismo actionId. `hello` y `capabilities` anuncian también `allowTasks`.
+//	{"type":"task.create","taskId","profile","title","body"}
+//	  exige allowTasks (solo modo gestionado); ejecuta `hermes kanban create` sin shell, con las
+//	  instrucciones por stdin y el taskId como clave de idempotencia (reenviar no duplica)
+//	{"type":"task.cancel","taskId"}               `hermes kanban archive`; vale con allowTasks apagado
 //	{"type":"connector.reinstall","actionId"}     sin --managed: pasa el servidor a gestionado (reinstall.go)
 //
 // Metrics: {"cpu","ram","disk" (%),"load" (1 min),"uptimeSec","measuredAt" (ISO 8601 UTC)}.
@@ -118,6 +127,11 @@ type inboundMessage struct {
 	AutoUpdateHour *int            `json:"autoUpdateHour"`
 	// `permissions.set` ({actionId, permissions}): solo en modo gestionado (permissions.go).
 	Permissions json.RawMessage `json:"permissions"`
+	// `task.create` ({taskId, profile, title, body}) y `task.cancel` ({taskId}): tasks.go.
+	TaskID  string `json:"taskId"`
+	Profile string `json:"profile"`
+	Title   string `json:"title"`
+	Body    string `json:"body"`
 }
 
 var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)

@@ -47,6 +47,7 @@ type connector struct {
 	hermes  *HermesReader
 	actions *ActionManager
 	perms   *permissionStore
+	tasks   *taskManager
 
 	// intervalos configurables solo para pruebas
 	heartbeatEvery time.Duration
@@ -68,6 +69,7 @@ func newConnector(cfg Config, opts runOptions, logger *slog.Logger) *connector {
 		hermes:         NewHermesReader(opts.hermesHome),
 		actions:        actions,
 		perms:          perms,
+		tasks:          newTaskManager(opts.hermesHome, opts.allowTasks, logger),
 		heartbeatEvery: heartbeatInterval,
 		hermesEvery:    hermesInterval,
 		pingEvery:      pingInterval,
@@ -75,8 +77,9 @@ func newConnector(cfg Config, opts runOptions, logger *slog.Logger) *connector {
 	}
 }
 
-// Close libera los manejadores de SQLite del lector de Hermes.
+// Close detiene el seguimiento de tareas y libera los manejadores de SQLite del lector de Hermes.
 func (c *connector) Close() {
+	c.tasks.close()
 	c.hermes.Close()
 }
 
@@ -148,7 +151,7 @@ func (c *connector) session(parent context.Context) error {
 
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	s := &wsSession{ctx: ctx, conn: conn, log: c.log, actions: c.actions, perms: c.perms}
+	s := &wsSession{ctx: ctx, conn: conn, log: c.log, actions: c.actions, perms: c.perms, tasks: c.tasks}
 	s.execs = NewExecManager(s.send)
 	// Los permisos vigentes, no los del arranque: pueden haber cambiado en una conexión anterior.
 	allowPty, announced := c.perms.announce()
@@ -157,6 +160,9 @@ func (c *connector) session(parent context.Context) error {
 	defer s.execs.CancelAll()
 	c.actions.attach(s.send)
 	defer c.actions.detach()
+	// Las tareas viven en el connector, no en la sesión: siguen entre reconexiones y solo cambia el envío.
+	c.tasks.attach(s.send)
+	defer c.tasks.detach()
 
 	host, _ := os.Hostname()
 	if err := s.send(helloMessage{Type: "hello", Version: version, Hostname: host, OS: osName(), Arch: runtime.GOARCH, AllowPty: allowPty, permissionFields: announced,
@@ -278,6 +284,7 @@ type wsSession struct {
 
 	actions *ActionManager
 	perms   *permissionStore
+	tasks   *taskManager
 
 	mu         sync.Mutex
 	hermesLast HermesSnapshot
@@ -357,6 +364,12 @@ func (s *wsSession) dispatch(msg inboundMessage) {
 		return
 	case "connector.reinstall":
 		s.reinstall(msg)
+		return
+	case "task.create":
+		s.tasks.handleCreate(msg)
+		return
+	case "task.cancel":
+		s.tasks.handleCancel(msg)
 		return
 	case "settings":
 		if msg.AutoUpdate == nil || msg.AutoUpdateHour == nil {

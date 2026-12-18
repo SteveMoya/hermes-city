@@ -13,6 +13,7 @@ package main
 // servidor la rechaza si no se arrancó con la bandera (defensa en profundidad).
 // --allow-actions (Fase 5) sigue el mismo patrón: sin él, toda acción de administración
 // (actualizar, reiniciar, escanear, señalar procesos) se rechaza con action.result «rejected».
+// El permiso «Tareas» (task.create) no tiene flag: solo lo activa el panel con run --managed.
 
 import (
 	"bufio"
@@ -104,6 +105,8 @@ comando: leer todo funciona, escribir sigue limitado por el usuario del connecto
 escribe en /etc ni en /usr, y el panel lo dice con el error real del sistema).
 --managed deja esos permisos en manos del panel de administración: todo empieza apagado, se activa
 desde agents.city y no se combina con los --allow-* de run. Sin --managed mandan los flags.
+El permiso «Tareas» (enviar tareas a los perfiles de Hermes) no tiene flag: solo se activa desde el
+panel en modo gestionado; con --locked está siempre apagado. permissions --keep lo conserva.
 `)
 }
 
@@ -302,6 +305,7 @@ type runOptions struct {
 	allowActions    bool
 	allowFiles      []string
 	allowFilesWrite bool
+	allowTasks      bool
 	// managed: los permisos los fija el panel (permissions.go) y se guardan en configPath.
 	managed    bool
 	configPath string
@@ -371,7 +375,7 @@ func cmdRun(args []string, stderr io.Writer) int {
 	}
 	c := newConnector(cfg, opts, logger)
 	defer c.Close()
-	logger.Info("connector arrancando", "version", version, "connector", cfg.ConnectorID, "hermesHome", c.opts.hermesHome, "managed", opts.managed, "allowPty", opts.allowPty, "allowActions", c.opts.allowActions, "allowFiles", len(c.opts.allowFiles), "allowFilesWrite", c.opts.allowFilesWrite)
+	logger.Info("connector arrancando", "version", version, "connector", cfg.ConnectorID, "hermesHome", c.opts.hermesHome, "managed", opts.managed, "allowPty", opts.allowPty, "allowActions", c.opts.allowActions, "allowFiles", len(c.opts.allowFiles), "allowFilesWrite", c.opts.allowFilesWrite, "allowTasks", c.opts.allowTasks)
 	err = c.Run(ctx)
 	switch {
 	case errors.Is(err, errRevoked):

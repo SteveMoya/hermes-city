@@ -34,6 +34,8 @@ type Config struct {
 	// Managed recuerda que estos permisos los fijó el modo gestionado. NO concede nada: quien decide el
 	// modo es el flag --managed de la unidad de systemd, que es de root.
 	Managed bool `json:"managed,omitempty"`
+	// AllowTasks (permiso «Tareas») solo existe en modo gestionado: lo activa el panel, nunca un flag.
+	AllowTasks bool `json:"allowTasks,omitempty"`
 }
 
 // parseAllowFiles valida la lista de --allow-files (rutas absolutas separadas por comas): nada de

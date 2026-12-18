@@ -28,6 +28,7 @@ type Permissions struct {
 	AllowPty     bool
 	FileRoots    []string
 	FilesWrite   bool
+	AllowTasks   bool
 }
 
 // permissionFields son los campos que `hello` y `capabilities` añaden a los de siempre.
@@ -35,6 +36,7 @@ type permissionFields struct {
 	Managed    bool     `json:"managed"`
 	FileRoots  []string `json:"fileRoots"`
 	FilesWrite bool     `json:"filesWrite"`
+	AllowTasks bool     `json:"allowTasks"`
 }
 
 // normalizePermissions valida la combinación y deja las rutas limpias y sin duplicados.
@@ -63,13 +65,14 @@ func normalizePermissions(p Permissions) (Permissions, error) {
 	return p, nil
 }
 
-// decodePermissions exige los cuatro campos: un permiso ausente es un error, no un «false» supuesto.
+// decodePermissions exige los cinco campos: un permiso ausente es un error, no un «false» supuesto.
 func decodePermissions(raw json.RawMessage) (Permissions, error) {
 	var in struct {
 		AllowActions *bool     `json:"allowActions"`
 		AllowPty     *bool     `json:"allowPty"`
 		FileRoots    *[]string `json:"fileRoots"`
 		FilesWrite   *bool     `json:"filesWrite"`
+		AllowTasks   *bool     `json:"allowTasks"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -79,15 +82,15 @@ func decodePermissions(raw json.RawMessage) (Permissions, error) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return Permissions{}, errors.New("permisos no válidos")
 	}
-	if in.AllowActions == nil || in.AllowPty == nil || in.FileRoots == nil || in.FilesWrite == nil {
+	if in.AllowActions == nil || in.AllowPty == nil || in.FileRoots == nil || in.FilesWrite == nil || in.AllowTasks == nil {
 		return Permissions{}, errors.New("permisos incompletos")
 	}
-	return normalizePermissions(Permissions{AllowActions: *in.AllowActions, AllowPty: *in.AllowPty, FileRoots: *in.FileRoots, FilesWrite: *in.FilesWrite})
+	return normalizePermissions(Permissions{AllowActions: *in.AllowActions, AllowPty: *in.AllowPty, FileRoots: *in.FileRoots, FilesWrite: *in.FilesWrite, AllowTasks: *in.AllowTasks})
 }
 
 // withPermissions devuelve la configuración con esos permisos; el resto (URL, secreto…) no cambia.
 func (c Config) withPermissions(p Permissions, managed bool) Config {
-	c.Managed, c.AllowActions, c.AllowPty, c.AllowFilesWrite = managed, p.AllowActions, p.AllowPty, p.FilesWrite
+	c.Managed, c.AllowActions, c.AllowPty, c.AllowFilesWrite, c.AllowTasks = managed, p.AllowActions, p.AllowPty, p.FilesWrite, p.AllowTasks
 	c.AllowFilesAll = len(p.FileRoots) == 1 && p.FileRoots[0] == "/"
 	c.AllowFiles = nil
 	if !c.AllowFilesAll {
@@ -103,7 +106,7 @@ func managedOptions(cfg Config, opts runOptions, path string, logger *slog.Logge
 	if !cfg.Managed {
 		return opts
 	}
-	stored := Permissions{AllowActions: cfg.AllowActions, AllowPty: cfg.AllowPty, FileRoots: cfg.AllowFiles, FilesWrite: cfg.AllowFilesWrite}
+	stored := Permissions{AllowActions: cfg.AllowActions, AllowPty: cfg.AllowPty, FileRoots: cfg.AllowFiles, FilesWrite: cfg.AllowFilesWrite, AllowTasks: cfg.AllowTasks}
 	if cfg.AllowFilesAll {
 		stored.FileRoots = append([]string{"/"}, cfg.AllowFiles...)
 	}
@@ -112,7 +115,7 @@ func managedOptions(cfg Config, opts runOptions, path string, logger *slog.Logge
 		logger.Warn("permisos guardados no válidos; se arranca con todo apagado", "error", err)
 		return opts
 	}
-	opts.allowActions, opts.allowPty, opts.allowFiles, opts.allowFilesWrite = p.AllowActions, p.AllowPty, p.FileRoots, p.FilesWrite
+	opts.allowActions, opts.allowPty, opts.allowFiles, opts.allowFilesWrite, opts.allowTasks = p.AllowActions, p.AllowPty, p.FileRoots, p.FilesWrite, p.AllowTasks
 	return opts
 }
 
@@ -128,14 +131,14 @@ type permissionStore struct {
 
 func newPermissionStore(cfg Config, opts runOptions) *permissionStore {
 	return &permissionStore{managed: opts.managed, path: opts.configPath, cfg: cfg,
-		current: Permissions{AllowActions: opts.allowActions, AllowPty: opts.allowPty, FileRoots: opts.allowFiles, FilesWrite: opts.allowFilesWrite}}
+		current: Permissions{AllowActions: opts.allowActions, AllowPty: opts.allowPty, FileRoots: opts.allowFiles, FilesWrite: opts.allowFilesWrite, AllowTasks: opts.allowTasks}}
 }
 
 // announce devuelve lo que se publica en `hello` y `capabilities`.
 func (s *permissionStore) announce() (allowPty bool, fields permissionFields) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.current.AllowPty, permissionFields{Managed: s.managed, FileRoots: append([]string{}, s.current.FileRoots...), FilesWrite: s.current.FilesWrite}
+	return s.current.AllowPty, permissionFields{Managed: s.managed, FileRoots: append([]string{}, s.current.FileRoots...), FilesWrite: s.current.FilesWrite, AllowTasks: s.current.AllowTasks}
 }
 
 // save persiste ANTES de aplicar: lo que el panel ve confirmado sobrevive a un reinicio.
@@ -182,7 +185,8 @@ func (s *wsSession) setPermissions(msg inboundMessage) {
 	s.actions.setAllowed(p.AllowActions)
 	s.actions.setFileAccess(p.FileRoots, p.FilesWrite)
 	s.ptys.setAllowed(p.AllowPty)
-	s.log.Info("permisos cambiados desde el panel", "allowActions", p.AllowActions, "allowPty", p.AllowPty, "carpetas", len(p.FileRoots), "escritura", p.FilesWrite)
+	s.tasks.setAllowed(p.AllowTasks)
+	s.log.Info("permisos cambiados desde el panel", "allowActions", p.AllowActions, "allowPty", p.AllowPty, "carpetas", len(p.FileRoots), "escritura", p.FilesWrite, "allowTasks", p.AllowTasks)
 	s.actions.emitCapabilities()
 	s.actions.emitResult(msg.ActionID, "ok", "Permisos aplicados")
 }
@@ -201,8 +205,9 @@ func permissionFlagsSet(fs *flag.FlagSet) bool {
 }
 
 // cmdPermissions fija los permisos guardados; lo usa el instalador. Los que se pasan son el estado
-// COMPLETO (lo que falta queda apagado). Única excepción: un servidor que ya era gestionado y se
-// reinstala sin flags conserva lo que se fijó desde el panel.
+// COMPLETO (lo que falta queda apagado; el permiso «Tareas» no tiene flag y queda apagado). Excepciones:
+// un servidor que ya era gestionado y se reinstala sin flags conserva lo que se fijó desde el panel, y
+// --keep conserva las carpetas y el permiso «Tareas» guardados.
 func cmdPermissions(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("permissions", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -214,7 +219,7 @@ func cmdPermissions(args []string, stdout, stderr io.Writer) int {
 	allowFiles := fs.String("allow-files", "", "directorios absolutos del almacenamiento, separados por comas")
 	allowFilesAll := fs.Bool("allow-files-all", false, "abre el almacenamiento en TODO el sistema de ficheros")
 	allowFilesWrite := fs.Bool("allow-files-write", false, "permite escribir en el almacenamiento")
-	keep := fs.Bool("keep", false, "con --managed: conserva las carpetas guardadas; --allow-actions y --allow-pty dicen el resto")
+	keep := fs.Bool("keep", false, "con --managed: conserva las carpetas y el permiso «Tareas» guardados; --allow-actions y --allow-pty dicen el resto")
 	allowRoot := fs.Bool("allow-root", false, "permite ejecutar como root (desaconsejado)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -265,6 +270,8 @@ func cmdPermissions(args []string, stdout, stderr io.Writer) int {
 			}
 			p.FilesWrite = p.FilesWrite && len(p.FileRoots) > 0
 		}
+		// «Tareas» solo se activa desde el panel (modo gestionado): se conserva tal cual estaba.
+		p.AllowTasks = cfg.AllowTasks
 		if p, err = normalizePermissions(p); err != nil {
 			fmt.Fprintln(stderr, err)
 			return exitError
