@@ -116,6 +116,10 @@ edificio) y confirmarla en cada sesión. Todo queda auditado (AES-GCM) y se pued
   credenciales por variables de entorno del Worker (`ADMIN_USERNAME` y `ADMIN_PASSWORD_HASH` o
   `ADMIN_PASSWORD`, más `SESSION_SECRET`). Sin ellas el login queda desactivado (503) y la vista
   pública sigue funcionando. Sesión de 12 h en cookie firmada, 5 intentos fallidos por IP cada 15 min.
+- **Agentes:** la pestaña «Agentes» muestra, por servidor, los agentes que descubre el connector
+  (perfiles y subagentes de Hermes, OpenCode y Antigravity) y qué hacen ahora. A los perfiles de Hermes
+  se les envían tareas y se sigue su resultado; exige connector v0.10.0 o posterior y el permiso
+  «Tareas» en la pestaña «Permisos» del servidor. OpenCode y Antigravity solo se muestran.
 - **Servidores:** desde la barra de administración, «Nuevo servidor» crea el edificio y genera el
   token de un solo uso (10 min) con el comando para instalar el connector; también se editan y
   eliminan (eliminar revoca el connector y borra sus pisos, agentes y métricas; la auditoría se

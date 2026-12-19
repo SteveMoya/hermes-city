@@ -165,6 +165,10 @@ Prioridad MoSCoW (M = debe, S = debería, C = podría, W = no en esta versión).
 | RF-22 | Asignar agente a un departamento | M | Cambiar de piso persiste y se refleja en la ciudad |
 | RF-23 | Crear/editar agentes desde la UI | S | Formulario con validación |
 | RF-24 | Contar tokens y tareas por agente y por día | C | Se muestra en la ficha y en el HUD. **Parcial:** la ficha muestra «Tokens hoy»; no se cuentan tareas por día ni hay tokens en el HUD |
+| RF-25 | Pestaña «Agentes» (solo administrador): elegir un servidor y ver sus agentes descubiertos y qué hacen ahora | S | Se listan los perfiles y subagentes de Hermes, OpenCode y Antigravity con su programa; los agentes manuales y de demo no aparecen; nada de esto llega a la vista pública |
+| RF-26 | Ver OpenCode y Antigravity (solo visibles, no reciben tareas) | S | OpenCode: estado, título y modelo de sus sesiones leídos de `session_v2` en solo lectura, nunca de las tablas de credenciales ni de mensajes. Antigravity: instalado y proceso vivo; en marcha se muestra «En ejecución, sin detalle» |
+| RF-27 | Enviar tareas a un perfil de Hermes y seguir su resultado | S | La tarea llega a `hermes kanban` sin shell (instrucciones por stdin) y exige connector v0.10.0 o posterior y el permiso «Tareas» (RF-68); estados Enviando, En cola, En curso, Necesita atención, Terminada, Cancelando…, Cancelada y Fallida; el resultado se muestra siempre; se puede cancelar una tarea viva; como mucho 20 sin terminar por servidor |
+| RF-28 | Tareas cifradas, auditadas y que sobreviven a una reconexión | M | Título, instrucciones y resultado cifrados con AES-GCM (sin `AES_KEY`, 503); auditoría `task.create`, `task.cancel` y `task.result` sin instrucciones ni resultado; al reconectar se reenvía lo no confirmado sin duplicar; se conservan las 200 terminadas más recientes por servidor; una clave de agente recibe 403 |
 
 ### Servidores y connector
 
@@ -210,7 +214,7 @@ cerrada (`SERVER_ACTIONS` en `src/lib/admin-protocol.ts`) y las ejecuta el conne
 | RF-65 | Almacenamiento: auditoría de espacio, explorador, descarga, subida y editor rápido con copia `.bak` | S | Solo dentro de las carpetas permitidas (RF-68); escribir y borrar exige además el permiso de escritura; leer contenido y escribir se auditan antes de despachar |
 | RF-66 | Energía: reiniciar el servidor | S | Confirmación por nombre y estado «Reiniciando…» hasta que el connector vuelve |
 | RF-67 | Liberar la caché de paquetes (`cache.clean`) | C | Orden fija del gestor presente ejecutada por el helper root; el espacio liberado se mide, no se estima. Botón «Liberar caché» en la pestaña Actualizaciones (confirmación por nombre), además de API y MCP (`run_action`). En pacman exige `pacman-contrib` (`paccache`) |
-| RF-68 | Permisos del connector desde el panel (pestaña «Permisos») | M | Acciones, terminal completa, carpetas y escritura se activan y desactivan sin reinstalar y empiezan apagados; activar exige sesión humana, nombre del servidor y contraseña; desactivar es inmediato y corta las terminales abiertas; una clave de agente nunca puede cambiarlos; el panel muestra lo confirmado por el connector; con `--locked` responde 409. Un servidor instalado con una versión anterior se pasa a este modo con «Reinstalar», conservando sus permisos |
+| RF-68 | Permisos del connector desde el panel (pestaña «Permisos») | M | Acciones, terminal completa, carpetas y escritura se activan y desactivan sin reinstalar y empiezan apagados; activar exige sesión humana, nombre del servidor y contraseña; desactivar es inmediato y corta las terminales abiertas; una clave de agente nunca puede cambiarlos; el panel muestra lo confirmado por el connector; con `--locked` responde 409. Un servidor instalado con una versión anterior se pasa a este modo con «Reinstalar», conservando sus permisos. El permiso «Tareas» (RF-27) sigue las mismas reglas: apagado por defecto, sin flag de instalación (con `--locked` queda apagado) y solo en connectors v0.10.0 o posteriores |
 
 ### Notificaciones (fase 5)
 
@@ -347,8 +351,9 @@ La UI explica cómo hacerlo y muestra el estado del heartbeat.
 6. **Ajustes** — *pendiente, no entregado*: una vista única con skins, packs de sprites, reglas de
    alerta y connectores. Hoy el aspecto se edita en la edición de cada servidor, las reglas de
    alerta son fijas (`worker/src/rules.ts`) y los connectores tienen su propia vista.
-7. **Administración** (barra del administrador): Servidores, Conectores, Claves y Auditoría, más la
-   campana de notificaciones y la vista de administración de cada servidor (RF-60 a RF-92).
+7. **Administración** (barra del administrador): Servidores, Conectores, Claves, Auditoría y Agentes
+   (RF-25 a RF-28), más la campana de notificaciones y la vista de administración de cada servidor
+   (RF-60 a RF-92).
 
 Flujo principal: *abrir la ciudad → ver una alerta → click en el edificio → click en el piso
 → abrir el agente → actuar*.

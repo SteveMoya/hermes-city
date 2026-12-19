@@ -238,7 +238,8 @@ El modelo completo está en [IMPLEMENTATION.md](IMPLEMENTATION.md) §12 y en [SE
 En resumen: una clave MCP no puede hacer por MCP nada que una clave de API con los mismos alcances no
 pueda hacer por REST, y nunca puede gestionar claves, emitir tokens de connector, crear o borrar
 servidores, habilitar la terminal de un servidor, concederse la terminal completa ni abrir un
-WebSocket. Una clave con `terminal:pty` y el permiso de una persona en un servidor **es un shell en ese
+WebSocket. Tampoco ve, envía ni cancela las tareas a agentes de la pestaña «Agentes»: esas rutas son
+solo de una persona (`403` con cualquier alcance) y no hay herramienta MCP para ellas. Una clave con `terminal:pty` y el permiso de una persona en un servidor **es un shell en ese
 servidor** hasta que caduque o se revoque: dale caducidad corta (7 días recomendados). Escribir y borrar ficheros tiene alcance propio,
 `files:write` (`actions` solo lee contenido): en un servidor cuyo connector permite escribir ficheros,
 `storage_write` equivale en la práctica a poder ejecutar código allí como el usuario del servicio.

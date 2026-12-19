@@ -176,7 +176,7 @@ sin cumplirlo.
 
 ## 4. Esquema de datos (D1)
 
-Esquema efectivo tras las migraciones `0001`–`0013` de `worker/migrations/`, que son la fuente de
+Esquema efectivo tras las migraciones `0001`–`0014` de `worker/migrations/`, que son la fuente de
 verdad (`0001_init.sql` copió la primera versión de esta sección). `0002` solo carga el mundo demo,
 `0004` añade `audit_log.aad_version` y `0008` elimina `building_metrics`: las métricas viven en
 memoria del Durable Object (§12, 2026-11-27).
@@ -237,7 +237,9 @@ CREATE TABLE agents (
   sprite_palette TEXT NOT NULL DEFAULT 'cobalt',
   tokens_today   INTEGER NOT NULL DEFAULT 0,
   last_seen_at   TEXT,
-  source         TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('demo','manual','hermes')) -- 0003
+  source         TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('demo','manual','hermes')), -- 0003
+  runtime        TEXT NOT NULL DEFAULT 'hermes'
+                 CHECK (runtime IN ('hermes','opencode','antigravity'))                    -- 0014
 );
 
 CREATE TABLE connectors (
@@ -289,20 +291,21 @@ Resto de tablas (columnas en el orden de la migración; todas las que apuntan a 
 | Tabla | Migración | Columnas y restricciones |
 |-------|-----------|--------------------------|
 | `connector_tokens` | 0003 | `token_hash` PK, `building_id`, `expires_at`, `used_at`, `created_at`, `created_by`. Token de instalación de un uso (10 min), consumido con `UPDATE … RETURNING` |
-| `audit_log` | 0003; reconstruida en 0005, 0007, 0011 y 0013 | `id`, `building_id` (sin FK: sobrevive al borrado; `_auth` para sesiones y claves), `session_id`, `actor`, `kind`, `mode` (`readonly`\|`pty`\|NULL), `detail_ciphertext`, `detail_iv` (AES-GCM), `created_at`, `aad_version` (0004, DEFAULT 1). `kind` es un CHECK cerrado: `terminal.open`, `terminal.close`, `command`, `connector.register`, `connector.revoke`, `terminal.toggle`, `auth.login`, `auth.fail`, `auth.logout`, `auth.lockout`, `building.delete`, `action.request`, `action.result`, `settings.update`, `key.create`, `key.revoke`, `key.pty.grant`, `key.pty.revoke`, `key.reject`, `permission.update`. Índice `idx_audit_building` |
+| `audit_log` | 0003; reconstruida en 0005, 0007, 0011, 0013 y 0014 | `id`, `building_id` (sin FK: sobrevive al borrado; `_auth` para sesiones y claves), `session_id`, `actor`, `kind`, `mode` (`readonly`\|`pty`\|NULL), `detail_ciphertext`, `detail_iv` (AES-GCM), `created_at`, `aad_version` (0004, DEFAULT 1). `kind` es un CHECK cerrado: `terminal.open`, `terminal.close`, `command`, `connector.register`, `connector.revoke`, `terminal.toggle`, `auth.login`, `auth.fail`, `auth.logout`, `auth.lockout`, `building.delete`, `action.request`, `action.result`, `settings.update`, `key.create`, `key.revoke`, `key.pty.grant`, `key.pty.revoke`, `key.reject`, `permission.update`, `task.create`, `task.cancel`, `task.result` (0014). Índice `idx_audit_building` |
 | `login_attempts` | 0005 | `ip_hash` PK (HMAC de la IP, nunca la IP), `window_start` (ms), `failures` ≥ 0 |
 | `revoked_sessions` | 0006 | `sid` PK, `exp` (s Unix). Cookies cerradas hasta su caducidad |
 | `server_state` | 0007 | PK (`building_id`, `kind`); `kind` ∈ `updates`, `security`, `processes`; `data` (JSON validado), `measured_at`. Hoy solo se escriben `updates` y `security`: los procesos viven en memoria del objeto |
 | `server_actions` | 0007; reconstruida en 0009, 0010 y 0012 | `id` PK, `building_id`, `action`, `args` (JSON o NULL), `status` ∈ `pending`, `running`, `ok`, `failed`, `timeout`, `rejected`; `requested_at`, `finished_at`, `summary` (≤ 300). `action` es un CHECK cerrado: `updates.check`, `updates.apply`, `av.scan`, `reboot`, `proc.list`, `proc.signal`, `connector.update` (0009), `clamav.install` (0010), `cache.clean` (0012). Índices `idx_server_actions_building` y `idx_server_actions_live` (parcial, `pending`/`running`: una acción viva por servidor) |
 | `server_settings` | 0007 | `building_id` PK, `auto_update` 0\|1 (DEFAULT 0), `auto_update_hour` 0–23 (DEFAULT 4). Sin fila = valores por defecto |
-| `server_capabilities` | 0007; ampliada en 0013 | `building_id` PK, `allow_actions` 0\|1, `package_manager` (`apt`\|`dnf`\|`pacman`\|NULL), `clamav` 0\|1, `updated_at`, `managed` 0\|1, `allow_pty` 0\|1, `file_roots` (array JSON de rutas; `["/"]` = todo el sistema), `files_write` 0\|1. Es lo último que anunció el connector; el panel nunca escribe aquí directamente |
+| `server_capabilities` | 0007; ampliada en 0013 y 0014 | `building_id` PK, `allow_actions` 0\|1, `package_manager` (`apt`\|`dnf`\|`pacman`\|NULL), `clamav` 0\|1, `updated_at`, `managed` 0\|1, `allow_pty` 0\|1, `file_roots` (array JSON de rutas; `["/"]` = todo el sistema), `files_write` 0\|1, `allow_tasks` 0\|1 (0014, DEFAULT 0). Es lo último que anunció el connector; el panel nunca escribe aquí directamente |
 | `notifications` | 0007; reconstruida en 0013 | `id` PK, `building_id`, `kind` (CHECK con `NOTIFICATION_KINDS`, ver «Administración de servidores» en §5), `severity` ∈ `info`, `warn`, `critical`; `title`, `body`, `created_at`, `read_at`. Índices por lectura, fecha y servidor |
 | `agent_keys` | 0011 | `id` PK, `world_id` (FK a `worlds`), `name`, `kind` ∈ `api`, `mcp`; `secret_hash` (SHA-256, único), `prefix`, `scopes` (JSON), `building_ids` (JSON o NULL = todos), `created_by`, `created_at`, `expires_at`, `revoked_at`, `last_used_at` |
 | `agent_key_pty_grants` | 0011 | PK (`key_id`, `building_id`), `granted_by`, `granted_at`. Concesión humana de la PTY por (clave, servidor) |
+| `agent_tasks` | 0014 | `id` PK (UUID; también la clave de idempotencia de kanban), `building_id` (FK), `profile`, `status` ∈ `sending`, `queued`, `running`, `attention`, `done`, `cancelling`, `cancelled`, `failed`; `kanban_id`, `spec_ciphertext`, `spec_iv` (JSON `{title, body}` cifrado), `result_ciphertext`, `result_iv` (JSON `{result, error}` cifrado), `created_by`, `created_at`, `updated_at`, `finished_at`. Cifrado AES-GCM con AAD `agents-city/task/v1\|<columna>\|<id>\|<buildingId>` (`spec` o `result`). Índices `idx_agent_tasks_building` y `idx_agent_tasks_status`. Se conservan las 200 terminadas más recientes por servidor (`TASK_LIMITS.keepFinished`) |
 
 **Los CHECK cerrados obligan a migrar.** SQLite no altera un CHECK: añadir una acción a
 `server_actions`, un tipo a `audit_log` o una notificación nueva exige una migración que reconstruya
-la tabla copiando las filas (como 0009, 0010, 0012 y 0013) y aplicarla en D1 ANTES del deploy; si no, el
+la tabla copiando las filas (como 0009, 0010, 0012, 0013 y 0014) y aplicarla en D1 ANTES del deploy; si no, el
 Worker responde 500 al guardar (§12, 2026-12-06 y 2026-12-14).
 
 Fuera de D1, el SQLite propio del Durable Object guarda `pending` (ingesta por volcar),
@@ -335,8 +338,8 @@ sigue funcionando.
 
 Acceso: **Pub** = pública, **Máq** = máquina, **Adm** = sesión de administrador (o Access/bypass),
 **Clave** = clave `api` con el alcance indicado. «Solo humano» = sesión de administrador; una clave
-recibe 403. Contratos de cuerpo y respuesta en `src/lib/protocol.ts`, `src/lib/admin-protocol.ts` y
-`src/lib/keys-protocol.ts`.
+recibe 403. Contratos de cuerpo y respuesta en `src/lib/protocol.ts`, `src/lib/admin-protocol.ts`,
+`src/lib/keys-protocol.ts` y `src/lib/tasks-protocol.ts`.
 
 | Método y ruta | Acceso | Uso |
 |---------------|--------|-----|
@@ -353,12 +356,13 @@ recibe 403. Contratos de cuerpo y respuesta en `src/lib/protocol.ts`, `src/lib/a
 | `POST /api/connectors/register` | Máq | `{token, fingerprint:{hostname, os, arch, version}}` → `{connectorId, secret, buildingId}` (401 token desconocido, 410 usado o caducado) |
 | `POST /api/connectors/:id/revoke` | Adm | Revocación inmediata del connector |
 | `PATCH /api/buildings/:id/terminal` | Adm | `{enabled}`: terminal completa del servidor (auditado; 503 sin `AES_KEY`). En un servidor gestionado, `enabled: true` es 409: se activa en `/permissions` |
-| `PUT /api/buildings/:id/permissions` | Solo humano | `{permissions: {allowActions, allowPty, fileRoots, filesWrite}, confirm?, password?}` → `{capabilities}` (ver «Permisos del connector») |
+| `PUT /api/buildings/:id/permissions` | Solo humano | `{permissions: {allowActions, allowPty, allowTasks, fileRoots, filesWrite}, confirm?, password?}` → `{capabilities}` (ver «Permisos del connector») |
 | `GET /api/buildings/:id/admin` | Adm · Clave `read` | `ServerAdminBundle`: capacidades, ajustes, estado medido y últimas 20 acciones |
 | `POST /api/buildings/:id/actions` | Adm · Clave `read` (`proc.list`) o `actions` (resto) | Acción de la lista cerrada → 202 (ver «Administración de servidores») |
 | `GET /api/buildings/:id/actions/:actionId` | Adm · Clave `read` | Estado de una acción |
 | `POST /api/buildings/:id/storage` | Adm · Clave `read` (`audit`, `list`), `actions` (`read`, `text`) o `files:write` (`write`, `remove`) | Canal síncrono de almacenamiento (cuerpo ≤ 6 MB) |
 | `PUT /api/buildings/:id/settings` | Adm | `{autoUpdate, autoUpdateHour}` |
+| `GET /api/buildings/:id/tasks` · `POST /api/buildings/:id/tasks` · `POST …/tasks/:taskId/cancel` | Solo humano | Tareas a los perfiles de Hermes: `{tasks}` (las 50 más recientes, descifradas), `{profile, title, body}` → 201 `{task}`, cancelar → `{task}` (ver «Tareas a agentes») |
 | `GET /api/notifications?unread=1&limit=50` | Adm · Clave `read` | Campana: `{notifications, unreadCount}` |
 | `POST /api/notifications/read` | Adm | `{ids}` o `{all:true}` |
 | `GET /api/audit?buildingId=…&limit=…` | Adm · Clave `audit` | Auditoría descifrada, más reciente primero |
@@ -431,7 +435,7 @@ Fase 5 (migración 0007) y ampliaciones posteriores. Contrato en `src/lib/admin-
   se ignora) y `processes` solo en memoria del objeto. Con las acciones activadas lanza `updates.check` a
   los 30 s de arrancar y después cada 6 h.
 - **Capacidades.** `hello` y `capabilities` declaran `allowActions`, `packageManager` (`apt`\|`dnf`\|
-  `pacman`), `clamav`, `managed`, `allowPty`, `fileRoots` y `filesWrite`; se guardan en `server_capabilities`. Tras `clamav.install` el connector se
+  `pacman`), `clamav`, `managed`, `allowPty`, `fileRoots`, `filesWrite` y, desde v0.10.0, `allowTasks`; se guardan en `server_capabilities`. Tras `clamav.install` el connector se
   reanuncia sin reconectar.
 - **Permisos del connector.** `PUT /api/buildings/:id/permissions` (`worker/src/permissions-route.ts`) recibe el
   estado completo, sin campos opcionales. Orden: clave de agente (403) → forma (400) → servidor (404) →
@@ -455,6 +459,34 @@ Fase 5 (migración 0007) y ampliaciones posteriores. Contrato en `src/lib/admin-
 - **Almacenamiento.** `POST /api/buildings/:id/storage` reutiliza el cable de acciones
   (`storage.audit|list|read|text|write|remove` como `action`, respuesta en `action.result.data`), pero
   es síncrono y no crea filas en `server_actions`; auditoría y límites en §12 (fases 7 y 8).
+- **Tareas a agentes (pestaña «Agentes», migración 0014).** Contrato en `src/lib/tasks-protocol.ts`, rutas en
+  `worker/src/tasks-route.ts`, filas en `worker/src/tasks-db.ts`, envío y seguimiento en `WorldRoom` y
+  ejecución en `connector/tasks.go`. Solo los perfiles de Hermes reciben tareas; OpenCode y Antigravity se
+  listan pero no reciben nada. Flujo de `POST /api/buildings/:id/tasks`: clave de agente (403) → forma (400:
+  perfil que empieza por letra o número, título de una línea ≤ 200, instrucciones ≤ 8000 sin caracteres de
+  control) → servidor (404) → `AES_KEY` (503) → connector en línea, permiso «Tareas», connector ≥
+  `TASKS_MIN_VERSION` (`v0.10.0`) y como mucho 20 tareas sin terminar (409) → auditoría `task.create` (si
+  falla, 500 y no se guarda ni se envía nada) → fila `sending` → `task.create` al connector. Cancelar audita
+  `task.cancel`, deja la tarea en `cancelling` (o `cancelled` si aún estaba `sending`) y envía `task.cancel`.
+  Cada `task.update` se busca por id Y por el servidor del socket; `nextTaskStatus` decide si cambia (una
+  terminada no cambia; una `cancelling` solo pasa a un estado final) y al terminar se audita `task.result`
+  (actor `connector:<id>`). Estados del panel: Enviando, En cola, En curso, Necesita atención, Terminada,
+  Cancelando…, Cancelada y Fallida; el resultado se muestra siempre y el panel sondea cada 4 s.
+  - **Cifrado.** Título e instrucciones (`spec_*`) y resultado y error (`result_*`) se guardan con AES-GCM y
+    AAD `agents-city/task/v1|<columna>|<id>|<buildingId>`; un cifrado que no se abre se sirve como ilegible.
+    La auditoría lleva perfil, título y estado, nunca instrucciones ni resultado.
+  - **Retención.** Se conservan las 200 tareas terminadas más recientes por servidor
+    (`TASK_LIMITS.keepFinished`); se poda al terminar cada una.
+  - **Reenvío al reconectar.** Tras cada `hello` de un connector ≥ v0.10.0, el objeto reenvía `task.create` de
+    las tareas `sending`, `queued`, `running` y `attention` (el id es la clave de idempotencia de kanban: no se
+    duplica) y `task.cancel` de las `cancelling`. Si el connector se anuncia sin «Tareas», las `sending`
+    pasan a `failed` y solo se reenvían las cancelaciones; lo mismo al apagar el permiso desde «Permisos».
+    Un connector anterior no recibe `task.*`.
+  - **En el host.** El connector ejecuta, sin shell, `hermes kanban create --json --assignee <perfil>
+    --idempotency-key <taskId> --body-file - -- <título>` con las instrucciones por stdin y
+    `HERMES_KANBAN_BOARD=default`; sigue la tarea leyendo `<HERMES_HOME>/kanban.db` en solo lectura cada 5 s
+    y envía `task.update` solo cuando algo cambia. Cancelar ejecuta `hermes kanban archive -- <id>`. El
+    despachador de kanban corre en el gateway de Hermes: sin gateway, la tarea se queda «En cola».
 - **Nueva acción = migración.** `server_actions.action` es un CHECK cerrado (§4): una acción nueva
   exige reconstruir la tabla en una migración aplicada ANTES del deploy, además de añadirla a
   `SERVER_ACTIONS`, `ACTION_TIMEOUT_MS` y `actionNames` del connector.
@@ -507,8 +539,8 @@ la escena.
 
 ## 7. Protocolo del connector
 
-Contrato: `ConnectorInbound`/`ConnectorOutbound` en `worker/src/connector-protocol.ts` y los mensajes
-de administración de `src/lib/admin-protocol.ts`; el connector Go replica esas formas. JSON por
+Contrato: `ConnectorInbound`/`ConnectorOutbound` en `worker/src/connector-protocol.ts`, los mensajes
+de administración de `src/lib/admin-protocol.ts` y los de tareas de `src/lib/tasks-protocol.ts`; el connector Go replica esas formas. JSON por
 WebSocket; un mensaje que no pasa el parser se descarta sin aviso.
 
 1. **Alta:** el administrador pide un token de un solo uso (`POST /api/connectors/token`, válido
@@ -526,15 +558,16 @@ Connector → Worker:
 
 | Mensaje | Campos | Uso |
 |---------|--------|-----|
-| `hello` | `version`, `hostname`, `os`, `arch`, `allowPty`, `allowActions`, `packageManager`, `clamav`, `managed`, `fileRoots`, `filesWrite` | Al conectar; el Worker responde con `settings` |
-| `capabilities` | `data: {allowActions, allowPty, packageManager, clamav, managed, fileRoots, filesWrite}` | Reanuncio sin reconectar (tras `clamav.install` o `permissions.set`) |
+| `hello` | `version`, `hostname`, `os`, `arch`, `allowPty`, `allowActions`, `packageManager`, `clamav`, `managed`, `fileRoots`, `filesWrite`, `allowTasks` (≥ v0.10.0) | Al conectar; el Worker responde con `settings` |
+| `capabilities` | `data: {allowActions, allowPty, packageManager, clamav, managed, fileRoots, filesWrite, allowTasks}` | Reanuncio sin reconectar (tras `clamav.install` o `permissions.set`) |
 | `heartbeat` | `metrics: {cpu, ram, disk, load, uptimeSec, measuredAt} \| null`, `hermes: HermesSnapshot \| null` | Cada 30 s; sin latido 90 s → `offline`. Métricas sin `uptimeSec` o `measuredAt` se descartan (`metrics: null`) |
-| `agents` | `hermes: {available, gatewayRunning, codeVersion, agents[]}` | Cambios de agentes de Hermes entre latidos (≤ 40 agentes) |
+| `agents` | `hermes: {available, gatewayRunning, codeVersion, agents[]}` | Cambios de agentes de Hermes entre latidos (≤ 40 agentes). Desde v0.10.0 cada agente lleva `runtime` (`hermes`\|`opencode`\|`antigravity`; sin él, `hermes`): los de Hermes son `profile`\|`subagent` y los demás `app`\|`session` |
 | `exec.output` · `exec.exit` | `sessionId`, `b64` · `sessionId`, `code`, `reason` | Comando de solo lectura |
 | `pty.opened` · `pty.data` · `pty.exit` | `sessionId` (+ `b64` · `code`, `reason`) | PTY |
 | `error` | `sessionId \| null`, `message` | Fallo de una sesión |
 | `state` | `kind` (`updates`\|`security`\|`processes`), `data` con `measuredAt` | Estado medido (§5, «Administración de servidores») |
 | `action.result` | `actionId`, `status` (`ok`\|`failed`\|`rejected`), `summary`, `data?` | Resultado de una acción o del canal de almacenamiento |
+| `task.update` | `taskId`, `status` (`queued`\|`running`\|`attention`\|`done`\|`cancelled`\|`failed`), `kanbanId?`, `result?` (≤ 16000), `error?` (≤ 500), `at` | Cambio de una tarea, solo cuando cambia. El Worker la busca por id y por el servidor de ESE socket |
 
 Worker → connector:
 
@@ -545,7 +578,8 @@ Worker → connector:
 | `session.close` | `sessionId` | Cierra una sesión de exec o PTY |
 | `action` | `actionId`, `action`, `args` | Acción de la lista cerrada o del canal de almacenamiento |
 | `settings` | `autoUpdate`, `autoUpdateHour` | Ajustes de actualización automática |
-| `permissions.set` | `actionId`, `permissions: {allowActions, allowPty, fileRoots, filesWrite}` | Cambia los permisos. El connector valida, guarda en `connector.json`, aplica, envía `capabilities` y después `action.result`; sin `--managed` responde `rejected` |
+| `permissions.set` | `actionId`, `permissions: {allowActions, allowPty, allowTasks, fileRoots, filesWrite}` | Cambia los permisos. El connector valida, guarda en `connector.json`, aplica, envía `capabilities` y después `action.result`; sin `--managed` responde `rejected`. A un connector anterior a v0.10.0 se le envía sin `allowTasks` |
+| `task.create` · `task.cancel` | `taskId`, `profile`, `title`, `body` · `taskId` | Tareas a un perfil de Hermes (solo connector ≥ v0.10.0). `task.create` exige el permiso «Tareas» y es idempotente; `task.cancel` vale aunque el permiso esté apagado |
 
 Límites del Worker: 1 MiB por mensaje (8 MiB para `action.result`) y tope de mensajes por ventana;
 una inundación cierra el socket (4008). No hay mensajes de logs: la Fase 3 los preveía, pero no se
@@ -556,7 +590,8 @@ usuario que ejecutó `sudo` al instalar (§12, 2026-12-07). Solo métricas y est
 se active. Con `run --managed` (lo que instala `install.sh` por defecto) los permisos los fija el panel, se
 guardan en `connector.json` y empiezan apagados; unos permisos guardados incoherentes arrancan apagados. Sin
 `--managed` (instalación con `--locked`) mandan `--allow-pty`, `--allow-actions` y
-`--allow-files`/`--allow-files-all`/`--allow-files-write`, y `permissions.set` se rechaza siempre.
+`--allow-files`/`--allow-files-all`/`--allow-files-write`, y `permissions.set` se rechaza siempre. El permiso
+«Tareas» no tiene flag: solo existe en modo gestionado, así que con `--locked` está siempre apagado.
 
 ---
 
@@ -796,3 +831,6 @@ autenticación es la sesión propia de §12.
 | 2026-12-18 | Se audita ANTES de guardar la fila y de enviar: si la auditoría falla (500) no queda tarea «Enviando» que reenviar | Con la fila primero, un fallo de auditoría dejaría una tarea sin rastro que se reenviaría al reconectar. Prueba: «si la auditoría falla» en `tasks-rest.test.ts` |
 | 2026-12-18 | Un `task.update` se busca por id Y por el servidor del socket que lo envía (nunca del mensaje), y solo cambia el estado lo que permite `nextTaskStatus` | Un connector comprometido no puede cerrar, ni rellenar con texto, las tareas de otro servidor. Prueba: «ataque: el connector de otro servidor» en `tasks-do.test.ts` |
 | 2026-12-18 | Al apagar «Tareas», las tareas aún «Enviando» pasan a «Fallida» («El permiso «Tareas» se desactivó antes de enviarla») y no se reenvían; lo mismo si el connector se anuncia sin el permiso. Un connector anterior a v0.10.0 no recibe `task.*` | Apagar el permiso tiene que cortar también lo que estaba en camino: reenviarlo al reconectar lo ejecutaría sin permiso. Prueba: ««Tareas» apagado» en `tasks-do.test.ts` |
+| 2026-12-18 | El connector rechaza `task.create` sin el permiso «Tareas» aunque el Worker lo pida («El permiso «Tareas» está apagado en este servidor»). El permiso no tiene flag: solo lo activa el panel en modo gestionado, se guarda en `connector.json` y `permissions --keep` lo conserva; con `--locked` está siempre apagado | La decisión final es del host, no del Worker: un Worker comprometido no puede enviar trabajo a un servidor que no lo permitió. Prueba: `TestTaskCreateRejectedWhenPermissionOff` y `TestTaskOverWebSocketFollowsPermission` |
+| 2026-12-18 | `hermes kanban create` se ejecuta sin shell, con el título después de `--` y las instrucciones por stdin (`--body-file -`); el perfil se valida en el Worker y en el connector (empieza por letra o número). Un título o perfil con forma de opción nunca se interpreta como opción | Ni el título ni el perfil pueden inyectar opciones ni órdenes. Prueba: `TestTaskCreateRejectsOptionShapedAndUnknownProfiles` y `TestTaskCreateTitleAfterDashDashAndBodyOnStdin` |
+| 2026-12-18 | Lectores de OpenCode y Antigravity en solo lectura. OpenCode: `opencode.db` con `mode=ro` + `query_only`, solo la tabla `session_v2` y solo las columnas `id`, `title`, `model`, `agent`, `time_busy`, `time_idle` y `time_updated`; nunca las tablas de credenciales ni de mensajes, ni `auth.json`. Antigravity: solo se comprueba que existan binario, directorio de datos y proceso; nunca se abre nada dentro. Títulos y modelos se redactan y recortan. Ninguno de los dos recibe tareas | Las bases de esos programas guardan credenciales y conversaciones: mostrar qué hacen no justifica leerlas. Prueba: `TestOpenCodeCanaryNeverInSnapshot`, `TestOpenCodeDatabaseIsReadOnly` y `TestOpenCodeRedactsSecretTitle` |

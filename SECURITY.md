@@ -87,6 +87,16 @@ Interesa especialmente lo que permita, sin ser administrador:
   (`docs/MCP.md`); cruzarlas responde 403. `/mcp` solo acepta `Authorization: Bearer`: ni la cookie de
   sesión, ni el modo de desarrollo, ni Access lo autentican. Las herramientas MCP pasan por la misma
   lista blanca, la misma validación y la misma auditoría que las rutas REST; no añaden permisos.
+- **Tareas a agentes (pestaña «Agentes»).** Enviar una tarea a un perfil de Hermes equivale a ejecutar
+  código como el usuario del servicio: el agente actúa en el host con sus herramientas. Por eso exige el
+  permiso «Tareas» del connector, apagado por defecto, que solo una persona activa en la pestaña
+  «Permisos» con el nombre del servidor y su contraseña; no tiene flag de instalación y con `--locked`
+  queda siempre apagado. El connector rechaza la tarea sin ese permiso aunque el Worker la envíe. Las
+  rutas de tareas son solo de una persona: una clave de agente recibe 403 con cualquier alcance.
+  Título, instrucciones y resultado se guardan cifrados (AES-GCM; sin `AES_KEY`, 503) y la auditoría
+  (`task.create`, `task.cancel`, `task.result`) no lleva instrucciones ni resultado. Un connector solo
+  puede actualizar las tareas de su propio servidor. OpenCode y Antigravity solo se muestran: sus datos
+  se leen en solo lectura y nunca se abren sus credenciales ni sus conversaciones.
 - El connector solo abre conexiones salientes; cada comando de la terminal se audita (cifrado
   AES-GCM) **antes** de ejecutarse.
 - Los secretos solo viven en secretos de Wrangler; ningún valor de cuenta está en el repositorio.

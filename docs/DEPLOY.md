@@ -105,6 +105,20 @@ pnpm cf:deploy      # build con PUBLIC_WORLD_SOURCE=api + wrangler deploy
 del connector (§4), `pnpm cf:migrate` y `pnpm cf:deploy`. El Worker sirve `install.sh`, y ese script se niega a
 instalar un binario que no admite `--managed`; sin la migración 0013, además, cambiar permisos responde 500.
 
+**Pestaña «Agentes» y tareas (connector v0.10.0, migración 0014):** el mismo orden.
+
+1. Publica la Release `v0.10.0` del connector (§4).
+2. Haz la copia de seguridad de D1 (arriba) y aplica la migración 0014 con `pnpm cf:migrate`. Añade la tabla
+   `agent_tasks`, las columnas `server_capabilities.allow_tasks` y `agents.runtime`, y reconstruye `audit_log`
+   para admitir `task.create`, `task.cancel` y `task.result` (copia las filas tal cual). Sin ella, el Worker
+   nuevo falla (500) al leer las capacidades de un servidor, sincronizar sus agentes o guardar tareas.
+3. `pnpm cf:deploy`.
+
+Después, en cada servidor existente: **actualiza el connector** a v0.10.0 (no hace falta reinstalar, ver
+«Actualizar desde el panel» en §4) y activa **«Tareas»** en su pestaña **Permisos**. Hasta entonces la pestaña
+«Agentes» muestra los agentes pero no deja enviar tareas. Un servidor que no esté en modo gestionado (los
+permisos los fija el host) no puede activar «Tareas»: pásalo antes con «Reinstalar».
+
 **Desde otra cuenta:** antes de `pnpm cf:deploy`, cambia o quita el bloque `routes` de
 `worker/wrangler.toml` ([§6](#6-dominio-propio)). `scripts/deploy.mjs` solo sustituye `database_id`
 y copia el dominio del mantenedor tal cual, así que `wrangler deploy` falla al añadirlo a una cuenta
@@ -165,6 +179,11 @@ sin reinstalar ni reiniciar.
 - Una clave de agente no puede cambiar permisos, tenga el alcance que tenga.
 - Los flags `--allow-pty`, `--allow-actions`, `--allow-files=<dirs>`, `--allow-files-all` y `--allow-files-write`
   siguen existiendo: en este modo son solo el **estado inicial**, y el que no se pasa queda apagado.
+- **«Tareas»** (enviar tareas a los perfiles de Hermes desde la pestaña «Agentes») exige connector v0.10.0 o
+  posterior y **no tiene flag**: solo se activa desde el panel. Con `--locked` queda siempre apagado. Equivale a
+  ejecutar código como el usuario del servicio: actívalo solo donde haga falta.
+- Las tareas las reparte el despachador de `hermes kanban`, que corre en el **gateway de Hermes**: si el gateway
+  no está en marcha en el servidor, la tarea se crea pero se queda «En cola».
 
 **Coste de seguridad, léelo antes de instalar:** para poder activar acciones más tarde, la instalación deja siempre
 el helper de root y su regla de sudoers, y la unidad corre sin `NoNewPrivileges` ni `ProtectSystem`, aunque todo
