@@ -85,6 +85,7 @@ function task(id: string, status: TaskStatus, over: Partial<AgentTask> = {}): Ag
     createdAt: AT,
     updatedAt: AT,
     finishedAt: null,
+    originBuildingId: null,
     ...over,
   };
 }

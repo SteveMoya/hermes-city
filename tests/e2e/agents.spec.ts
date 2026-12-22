@@ -22,9 +22,9 @@ async function openAgents(page: Page, opts: { allowTasks?: boolean; second?: boo
   const mock = await installMockApi(page, { authed: true, buildings });
   mock.admin.bundles.set("srv-2", defaultBundle("srv-2", { capabilities: { ...CAPS, allowTasks: opts.allowTasks ?? true } }));
   mock.tasks.set("srv-2", [
-    { id: "00000000-0000-4000-8000-000000000001", buildingId: "srv-2", profile: "default", title: "Resumen de ayer", body: "x", status: "done", result: "Todo en orden: 3 avisos revisados.", error: null, kanbanId: "k1", createdAt: AT, updatedAt: AT, finishedAt: AT },
-    { id: "00000000-0000-4000-8000-000000000002", buildingId: "srv-2", profile: "default", title: "Borrar caché", body: "x", status: "failed", result: "Empecé pero no pude seguir.", error: "sin permisos", kanbanId: null, createdAt: AT, updatedAt: AT, finishedAt: AT },
-    { id: "00000000-0000-4000-8000-000000000003", buildingId: "srv-2", profile: "otro", title: "De otro perfil", body: "x", status: "queued", result: null, error: null, kanbanId: null, createdAt: AT, updatedAt: AT, finishedAt: null },
+    { id: "00000000-0000-4000-8000-000000000001", buildingId: "srv-2", profile: "default", title: "Resumen de ayer", body: "x", status: "done", result: "Todo en orden: 3 avisos revisados.", error: null, kanbanId: "k1", createdAt: AT, updatedAt: AT, finishedAt: AT, originBuildingId: null },
+    { id: "00000000-0000-4000-8000-000000000002", buildingId: "srv-2", profile: "default", title: "Borrar caché", body: "x", status: "failed", result: "Empecé pero no pude seguir.", error: "sin permisos", kanbanId: null, createdAt: AT, updatedAt: AT, finishedAt: AT, originBuildingId: null },
+    { id: "00000000-0000-4000-8000-000000000003", buildingId: "srv-2", profile: "otro", title: "De otro perfil", body: "x", status: "queued", result: null, error: null, kanbanId: null, createdAt: AT, updatedAt: AT, finishedAt: null, originBuildingId: null },
   ]);
   await page.goto("/?source=api");
   await expect(page.locator("[data-ready='true']")).toHaveCount(1, { timeout: 30_000 });

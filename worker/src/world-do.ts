@@ -1671,6 +1671,14 @@ export class WorldRoom extends DurableObject<Env> {
     return null;
   }
 
+  /**
+   * RPC (parte B): última medida de cada servidor. Solo vive en memoria (D1 ya no guarda métricas, migración
+   * 0008): tras despertar, un servidor no tiene medida hasta su siguiente latido y cuenta como sin métricas.
+   */
+  async latestMetrics(): Promise<Record<string, BuildingMetrics>> {
+    return Object.fromEntries([...this.metricsMemo].map(([id, m]) => [id, { ...m }]));
+  }
+
   /** RPC: entrega `task.create`/`task.cancel` (ya auditados por la ruta). false si no hay connector conectado. */
   async sendTask(buildingId: string, message: WorkerTaskMessage): Promise<boolean> {
     const socket = this.connectorSocket(buildingId);

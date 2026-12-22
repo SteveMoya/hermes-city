@@ -23,6 +23,7 @@ import { actionScope } from "./key-scopes";
 import { createMcpRoutes } from "./mcp";
 import { permissionsRoutes } from "./permissions-route";
 import { tasksRoutes } from "./tasks-route";
+import { delegationRoutes } from "./delegation-route";
 import { keyTerminalRoutes } from "./key-terminal-route";
 import { storageRoutes } from "./storage-route";
 import {
@@ -558,6 +559,8 @@ app.route("/", permissionsRoutes);
 
 // Tareas a agentes de la pestaña «Agentes» (tasks-route.ts): solo una persona, nunca una clave.
 app.route("/", tasksRoutes);
+// Parte B: interruptor «Colaboración» (persona) y delegación entre servidores (clave con tasks:delegate).
+app.route("/", delegationRoutes);
 
 /** Ajustes del servidor (actualización automática). Se audita ANTES de guardar y se empujan al connector. */
 app.put("/api/buildings/:id/settings", async (c) => {

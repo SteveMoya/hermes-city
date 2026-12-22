@@ -134,6 +134,8 @@ export interface AgentTask {
   createdAt: string;
   updatedAt: string;
   finishedAt: string | null;
+  /** Servidor desde el que la delegó un agente (parte B); null si la envió una persona. */
+  originBuildingId: string | null;
 }
 
 /* ------------------------------------------------------------------ */

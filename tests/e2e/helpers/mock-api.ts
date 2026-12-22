@@ -634,7 +634,7 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
         if (!check.ok) return json(route, 400, { error: check.error });
         if (!bundleOf(id).capabilities.allowTasks) return json(route, 409, { error: "El permiso «Tareas» está apagado en este servidor" });
         const at = new Date().toISOString();
-        const created: AgentTask = { id: `00000000-0000-4000-8000-${String(++counter).padStart(12, "0")}`, buildingId: id, ...check.value, status: "sending", result: null, error: null, kanbanId: null, createdAt: at, updatedAt: at, finishedAt: null };
+        const created: AgentTask = { id: `00000000-0000-4000-8000-${String(++counter).padStart(12, "0")}`, buildingId: id, ...check.value, status: "sending", result: null, error: null, kanbanId: null, createdAt: at, updatedAt: at, finishedAt: null, originBuildingId: null };
         list.unshift(created);
         return json(route, 201, { task: created });
       }

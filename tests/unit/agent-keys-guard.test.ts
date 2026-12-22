@@ -143,6 +143,12 @@ const CASES: Case[] = [
   { route: "GET /api/buildings/:id/tasks", path: `/api/buildings/${B}/tasks`, scope: null },
   { route: "POST /api/buildings/:id/tasks", path: `/api/buildings/${B}/tasks`, body: { profile: "default", title: "T", body: "B" }, scope: null },
   { route: "POST /api/buildings/:id/tasks/:taskId/cancel", path: `/api/buildings/${B}/tasks/4b6f0c2e-1d2a-4c3b-9e8f-0a1b2c3d4e5f/cancel`, body: {}, scope: null },
+  // Parte B: el interruptor «Colaboración» es solo de personas; delegar, solo con tasks:delegate.
+  { route: "GET /api/buildings/:id/collaboration", path: `/api/buildings/${B}/collaboration`, scope: null },
+  { route: "PUT /api/buildings/:id/collaboration", path: `/api/buildings/${B}/collaboration`, body: { enabled: true }, scope: null },
+  { route: "GET /api/delegation/targets", path: "/api/delegation/targets", scope: "tasks:delegate" },
+  { route: "POST /api/delegation/tasks", path: "/api/delegation/tasks", body: { target: "auto", title: "T", body: "B" }, scope: "tasks:delegate" },
+  { route: "GET /api/delegation/tasks/:taskId", path: "/api/delegation/tasks/4b6f0c2e-1d2a-4c3b-9e8f-0a1b2c3d4e5f", scope: "tasks:delegate" },
   { route: "GET /api/notifications", path: "/api/notifications", scope: "read" },
   { route: "POST /api/notifications/read", path: "/api/notifications/read", body: { all: true }, scope: null },
   { route: "GET /api/audit", path: "/api/audit", scope: "audit" },

@@ -29,6 +29,8 @@ export interface TaskRow {
   created_at: string;
   updated_at: string;
   finished_at: string | null;
+  origin_building_id: string | null;
+  origin_key_id: string | null;
 }
 
 export interface NewTask {
@@ -39,6 +41,8 @@ export interface NewTask {
   body: string;
   createdBy: string;
   at: string;
+  /** Delegada por un agente (parte B): servidor y clave de origen. */
+  origin?: { buildingId: string; keyId: string };
 }
 
 export interface TaskSpec {
@@ -57,7 +61,8 @@ export interface TaskChange {
 
 const LIVE_EXCLUDED = TASK_STATUSES.filter((s) => isTerminalTask(s));
 const TERMINAL_SQL = LIVE_EXCLUDED.map((s) => `'${s}'`).join(",");
-const COLUMNS = "id, building_id, profile, status, kanban_id, spec_ciphertext, spec_iv, result_ciphertext, result_iv, created_by, created_at, updated_at, finished_at";
+const COLUMNS =
+  "id, building_id, profile, status, kanban_id, spec_ciphertext, spec_iv, result_ciphertext, result_iv, created_by, created_at, updated_at, finished_at, origin_building_id, origin_key_id";
 
 function parseJsonObject(text: string | null): Record<string, unknown> | null {
   if (text === null) return null;
@@ -80,8 +85,11 @@ export class D1TaskRepository {
   async insert(task: NewTask): Promise<AgentTask> {
     const sealed = await sealText(this.key, JSON.stringify({ title: task.title, body: task.body }), taskAad("spec", task.id, task.buildingId));
     await this.db
-      .prepare(`INSERT INTO agent_tasks (id, building_id, profile, status, spec_ciphertext, spec_iv, created_by, created_at, updated_at) VALUES (?, ?, ?, 'sending', ?, ?, ?, ?, ?)`)
-      .bind(task.id, task.buildingId, task.profile, sealed.ciphertext, sealed.iv, task.createdBy, task.at, task.at)
+      .prepare(
+        `INSERT INTO agent_tasks (id, building_id, profile, status, spec_ciphertext, spec_iv, created_by, created_at, updated_at, origin_building_id, origin_key_id)
+         VALUES (?, ?, ?, 'sending', ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(task.id, task.buildingId, task.profile, sealed.ciphertext, sealed.iv, task.createdBy, task.at, task.at, task.origin?.buildingId ?? null, task.origin?.keyId ?? null)
       .run();
     return {
       id: task.id,
@@ -96,6 +104,7 @@ export class D1TaskRepository {
       createdAt: task.at,
       updatedAt: task.at,
       finishedAt: null,
+      originBuildingId: task.origin?.buildingId ?? null,
     };
   }
 
@@ -120,6 +129,32 @@ export class D1TaskRepository {
   async countLive(buildingId: string): Promise<number> {
     const found = await this.db.prepare(`SELECT COUNT(*) AS n FROM agent_tasks WHERE building_id = ? AND status NOT IN (${TERMINAL_SQL})`).bind(buildingId).first<{ n: number }>();
     return found?.n ?? 0;
+  }
+
+  /** Tarea delegada desde `originId`, en cualquier destino (parte B): el origen solo ve las suyas. */
+  async rowFromOrigin(originId: string, id: string): Promise<TaskRow | null> {
+    return (await this.db.prepare(`SELECT ${COLUMNS} FROM agent_tasks WHERE id = ? AND origin_building_id = ?`).bind(id, originId).first<TaskRow>()) ?? null;
+  }
+
+  /** Delegaciones sin terminar que salieron de `originId`. */
+  async countLiveFromOrigin(originId: string): Promise<number> {
+    const found = await this.db.prepare(`SELECT COUNT(*) AS n FROM agent_tasks WHERE origin_building_id = ? AND status NOT IN (${TERMINAL_SQL})`).bind(originId).first<{ n: number }>();
+    return found?.n ?? 0;
+  }
+
+  /** Delegaciones que salieron de `originId` desde `sinceIso` (terminadas o no). */
+  async countFromOriginSince(originId: string, sinceIso: string): Promise<number> {
+    const found = await this.db.prepare("SELECT COUNT(*) AS n FROM agent_tasks WHERE origin_building_id = ? AND created_at >= ?").bind(originId, sinceIso).first<{ n: number }>();
+    return found?.n ?? 0;
+  }
+
+  /** Delegaciones aún sin confirmar por el connector que salen de o llegan a `buildingId` (al apagar «Colaboración»). */
+  async unsentDelegations(buildingId: string): Promise<TaskRow[]> {
+    const result = await this.db
+      .prepare(`SELECT ${COLUMNS} FROM agent_tasks WHERE status = 'sending' AND origin_building_id IS NOT NULL AND (building_id = ? OR origin_building_id = ?) ORDER BY created_at, rowid`)
+      .bind(buildingId, buildingId)
+      .all<TaskRow>();
+    return result.results;
   }
 
   /** Filas en los estados dados (reenvío al reconectar, fallo al apagar «Tareas»). */
@@ -203,6 +238,7 @@ export class D1TaskRepository {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       finishedAt: row.finished_at,
+      originBuildingId: row.origin_building_id,
     };
   }
 }

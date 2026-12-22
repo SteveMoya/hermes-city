@@ -27,6 +27,7 @@
     "../src/lib/admin-protocol.ts",
     "../src/lib/permissions.ts",
     "../src/lib/tasks-protocol.ts",
+    "../src/lib/delegation-protocol.ts",
     "../src/lib/keys-protocol.ts",
     "../src/lib/key-terminal-protocol.ts",
     "../tests/unit/rules.test.ts",
@@ -73,6 +74,8 @@
     "../tests/unit/tasks-protocol.test.ts",
     "../tests/unit/tasks-rest.test.ts",
     "../tests/unit/delegation-keys.test.ts",
+    "../tests/unit/delegation-protocol.test.ts",
+    "../tests/unit/delegation-rest.test.ts",
     "../tests/unit/tasks-do.test.ts"
   ]
 }

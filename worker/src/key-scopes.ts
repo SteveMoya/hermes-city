@@ -46,6 +46,11 @@ export const KEY_ROUTE_RULES: readonly KeyRouteRule[] = [
   { method: "POST", template: "/api/buildings/:id/terminal/sessions/:sessionId/input", pattern: new RegExp(`^/api/buildings/${SEGMENT}/terminal/sessions/${SESSION}/input$`), scopes: ["terminal:pty"], building: true },
   { method: "GET", template: "/api/buildings/:id/terminal/sessions/:sessionId/output", pattern: new RegExp(`^/api/buildings/${SEGMENT}/terminal/sessions/${SESSION}/output$`), scopes: ["terminal:pty"], building: true },
   { method: "POST", template: "/api/buildings/:id/terminal/sessions/:sessionId/close", pattern: new RegExp(`^/api/buildings/${SEGMENT}/terminal/sessions/${SESSION}/close$`), scopes: ["terminal:pty"], building: true },
+  // Parte B: delegar en otros servidores. Sin servidor en la ruta: el origen es el de la clave y el destino lo
+  // valida el manejador (delegation-route.ts) contra «Colaboración», no contra `buildingIds`.
+  { method: "GET", template: "/api/delegation/targets", pattern: /^\/api\/delegation\/targets$/, scopes: ["tasks:delegate"], building: false },
+  { method: "POST", template: "/api/delegation/tasks", pattern: /^\/api\/delegation\/tasks$/, scopes: ["tasks:delegate"], building: false },
+  { method: "GET", template: "/api/delegation/tasks/:taskId", pattern: /^\/api\/delegation\/tasks\/[^/]+$/, scopes: ["tasks:delegate"], building: false },
 ];
 
 export interface KeyRouteMatch {

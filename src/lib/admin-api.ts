@@ -484,15 +484,16 @@ export async function pollAction(buildingId: string, actionId: string, options: 
 
 export function parseTask(v: unknown): AgentTask | null {
   if (!isRecord(v)) return null;
-  const { id, buildingId, profile, title, body, status, result, error, kanbanId, createdAt, updatedAt, finishedAt } = v;
+  const { id, buildingId, profile, title, body, status, result, error, kanbanId, createdAt, updatedAt, finishedAt, originBuildingId } = v;
   const knownStatus = TASK_STATUSES.find((s) => s === status);
   const res = strOrNull(result);
   const err = strOrNull(error);
   const kanban = strOrNull(kanbanId);
+  const origin = strOrNull(originBuildingId);
   const finished = finishedAt === null ? null : isIso(finishedAt) ? finishedAt : undefined;
   if (!isString(id) || !isString(buildingId) || !isString(profile) || !isString(title) || !isString(body) || !knownStatus) return null;
-  if (res === undefined || err === undefined || kanban === undefined || !isIso(createdAt) || !isIso(updatedAt) || finished === undefined) return null;
-  return { id, buildingId, profile, title, body, status: knownStatus, result: res, error: err, kanbanId: kanban, createdAt, updatedAt, finishedAt: finished };
+  if (res === undefined || err === undefined || kanban === undefined || origin === undefined || !isIso(createdAt) || !isIso(updatedAt) || finished === undefined) return null;
+  return { id, buildingId, profile, title, body, status: knownStatus, result: res, error: err, kanbanId: kanban, createdAt, updatedAt, finishedAt: finished, originBuildingId: origin };
 }
 
 /** Lista de tareas; las filas que no cuadran se descartan. null si la forma general no cuadra. */
