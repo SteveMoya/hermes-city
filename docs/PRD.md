@@ -169,6 +169,7 @@ Prioridad MoSCoW (M = debe, S = debería, C = podría, W = no en esta versión).
 | RF-26 | Ver OpenCode y Antigravity (solo visibles, no reciben tareas) | S | OpenCode: estado, título y modelo de sus sesiones leídos de `session_v2` en solo lectura, nunca de las tablas de credenciales ni de mensajes. Antigravity: instalado y proceso vivo; en marcha se muestra «En ejecución, sin detalle» |
 | RF-27 | Enviar tareas a un perfil de Hermes y seguir su resultado | S | La tarea llega a `hermes kanban` sin shell (instrucciones por stdin) y exige connector v0.10.0 o posterior y el permiso «Tareas» (RF-68); estados Enviando, En cola, En curso, Necesita atención, Terminada, Cancelando…, Cancelada y Fallida; el resultado se muestra siempre; se puede cancelar una tarea viva; como mucho 20 sin terminar por servidor |
 | RF-28 | Tareas cifradas, auditadas y que sobreviven a una reconexión | M | Título, instrucciones y resultado cifrados con AES-GCM (sin `AES_KEY`, 503); auditoría `task.create`, `task.cancel` y `task.result` sin instrucciones ni resultado; al reconectar se reenvía lo no confirmado sin duplicar; se conservan las 200 terminadas más recientes por servidor; una clave de agente recibe 403 |
+| RF-29 | Colaboración entre servidores: un agente encarga tareas a un perfil de Hermes de otro servidor | M | Interruptor «Colaboración» por servidor en la pestaña «Agentes», apagado por defecto y solo para personas; origen y destino deben tenerlo activo (409 si no); clave MCP con el alcance `tasks:delegate` vinculada a su servidor de origen, que nunca sale de la petición; herramientas `list_delegation_targets`, `delegate_task` (destino concreto o `auto`: sano, métricas de menos de 90 s, menos tareas vivas y luego menor `max(cpu, ram)`, nunca el origen) y `get_delegated_task`; límites de 3 vivas por destino, 5 por origen y 50 al día por origen; instrucciones marcadas como contenido de terceros; la tarea se ve en el destino como «Delegada por <servidor>»; apagar el interruptor cancela lo no enviado |
 
 ### Servidores y connector
 
@@ -352,7 +353,7 @@ La UI explica cómo hacerlo y muestra el estado del heartbeat.
    alerta y connectores. Hoy el aspecto se edita en la edición de cada servidor, las reglas de
    alerta son fijas (`worker/src/rules.ts`) y los connectores tienen su propia vista.
 7. **Administración** (barra del administrador): Servidores, Conectores, Claves, Auditoría y Agentes
-   (RF-25 a RF-28), más la campana de notificaciones y la vista de administración de cada servidor
+   (RF-25 a RF-29), más la campana de notificaciones y la vista de administración de cada servidor
    (RF-60 a RF-92).
 
 Flujo principal: *abrir la ciudad → ver una alerta → click en el edificio → click en el piso

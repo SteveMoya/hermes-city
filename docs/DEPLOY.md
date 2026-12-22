@@ -119,6 +119,18 @@ Después, en cada servidor existente: **actualiza el connector** a v0.10.0 (no h
 «Agentes» muestra los agentes pero no deja enviar tareas. Un servidor que no esté en modo gestionado (los
 permisos los fija el host) no puede activar «Tareas»: pásalo antes con «Reinstalar».
 
+**Colaboración entre servidores (migración 0015, sin Release del connector):**
+
+1. Haz la copia de seguridad de D1 y aplica la migración 0015 con `pnpm cf:migrate`. Añade la tabla
+   `building_collaboration` y las columnas `agent_keys.origin_building_id`, `agent_tasks.origin_building_id` y
+   `agent_tasks.origin_key_id`; no reconstruye ninguna tabla ni toca filas existentes. Sin ella, el Worker nuevo
+   falla (500) al listar o crear claves y al leer o guardar tareas.
+2. `pnpm cf:deploy`.
+
+Después: activa **«Colaboración»** en la pestaña «Agentes» de cada servidor que deba repartir o recibir trabajo
+y crea en «Claves» una clave MCP con «Delegar tareas a otros servidores» y su servidor de origen. Guía del cron
+en [MCP.md](MCP.md) («Delegar en otros servidores»).
+
 **Desde otra cuenta:** antes de `pnpm cf:deploy`, cambia o quita el bloque `routes` de
 `worker/wrangler.toml` ([§6](#6-dominio-propio)). `scripts/deploy.mjs` solo sustituye `database_id`
 y copia el dominio del mantenedor tal cual, así que `wrangler deploy` falla al añadirlo a una cuenta
@@ -184,6 +196,8 @@ sin reinstalar ni reiniciar.
   ejecutar código como el usuario del servicio: actívalo solo donde haga falta.
 - Las tareas las reparte el despachador de `hermes kanban`, que corre en el **gateway de Hermes**: si el gateway
   no está en marcha en el servidor, la tarea se crea pero se queda «En cola».
+- **«Colaboración»** (que otros servidores le encarguen tareas por MCP y que los suyos deleguen) es un interruptor
+  del Worker en la pestaña «Agentes», apagado por defecto. No toca el connector: recibir exige además «Tareas».
 
 **Coste de seguridad, léelo antes de instalar:** para poder activar acciones más tarde, la instalación deja siempre
 el helper de root y su regla de sudoers, y la unidad corre sin `NoNewPrivileges` ni `ProtectSystem`, aunque todo

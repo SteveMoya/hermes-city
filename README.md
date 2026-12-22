@@ -120,6 +120,10 @@ edificio) y confirmarla en cada sesión. Todo queda auditado (AES-GCM) y se pued
   (perfiles y subagentes de Hermes, OpenCode y Antigravity) y qué hacen ahora. A los perfiles de Hermes
   se les envían tareas y se sigue su resultado; exige connector v0.10.0 o posterior y el permiso
   «Tareas» en la pestaña «Permisos» del servidor. OpenCode y Antigravity solo se muestran.
+- **Colaboración entre servidores:** con el interruptor «Colaboración» activo en dos servidores, un agente
+  de uno encarga tareas a un perfil de Hermes del otro por MCP (`delegate_task`, con destino concreto o
+  `auto`), por ejemplo desde un `hermes cron`, para no saturar una sola máquina. Ver
+  [docs/MCP.md](docs/MCP.md) («Delegar en otros servidores»).
 - **Servidores:** desde la barra de administración, «Nuevo servidor» crea el edificio y genera el
   token de un solo uso (10 min) con el comando para instalar el connector; también se editan y
   eliminan (eliminar revoca el connector y borra sus pisos, agentes y métricas; la auditoría se

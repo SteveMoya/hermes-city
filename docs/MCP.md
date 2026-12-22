@@ -52,6 +52,9 @@ auditoría (actor `key:<id>`).
 | `pty_write` | `terminal:pty` | `POST …/terminal/sessions/:sessionId/input` | Teclea en el shell |
 | `pty_read` | `terminal:pty` | `GET …/terminal/sessions/:sessionId/output` | Lee la salida desde un cursor |
 | `pty_close` | `terminal:pty` | `POST …/terminal/sessions/:sessionId/close` | Cierra el shell |
+| `list_delegation_targets` | `tasks:delegate` | `GET /api/delegation/targets` | Servidores con «Colaboración» a los que delegar, sus perfiles y su carga |
+| `delegate_task` | `tasks:delegate` | `POST /api/delegation/tasks` | Encarga una tarea a un perfil de Hermes de otro servidor (`target` = id o `auto`) |
+| `get_delegated_task` | `tasks:delegate` | `GET /api/delegation/tasks/:taskId` | Estado y resultado de una tarea delegada por esta clave |
 
 ### Terminal
 
@@ -124,6 +127,44 @@ Detalles de uso:
   un objeto y la cabecera HTTP `MCP-Protocol-Version` es `2025-06-18` o posterior. Cuenta la cabecera,
   no la versión negociada en `initialize`: sin ella se asume `2025-03-26` y no se emite.
 
+### Delegar en otros servidores
+
+Con `tasks:delegate` un agente de un servidor encarga trabajo a un perfil de Hermes de **otro** servidor, para
+no saturar una sola máquina. La clave se crea **vinculada a su servidor de origen** (campo «Servidor de
+origen» del alta, `originBuildingId` en la API): las tareas salen siempre de ahí y ningún argumento lo cambia.
+
+Requisitos:
+
+- **«Colaboración»** activa en el origen y en el destino (pestaña «Agentes», un interruptor por servidor,
+  apagado por defecto). Apagarla rechaza delegaciones nuevas desde y hacia ese servidor y cancela las que
+  aún no llegaron al connector; las que ya corren terminan.
+- En el destino, lo mismo que una tarea enviada desde el panel: connector v0.10.0 o posterior en línea, el
+  permiso «Tareas», el perfil pedido y el gateway de Hermes en marcha.
+
+`target: "auto"` elige entre los servidores con «Colaboración» que cumplen lo anterior, están sanos y tienen
+métricas de menos de 90 s: gana el que tenga menos tareas sin terminar y, si empatan, el de menor
+`max(cpu, ram)`. Nunca elige el origen. Si no hay ninguno, el error explica el motivo de cada servidor.
+
+Las instrucciones llegan al agente de destino precedidas de una marca que dice de qué servidor vienen y que
+son contenido de terceros. Eso reduce el riesgo de inyección, pero no lo elimina: el límite real son los
+permisos del perfil de destino. En la pestaña «Agentes» del destino la tarea aparece como «Delegada por
+<servidor>».
+
+**Trabajo programado.** El reloj sigue siendo `hermes cron` en el servidor de origen; lo que cambia es el
+prompt del trabajo, que pide delegar. El planificador de Hermes añade a cada trabajo los servidores MCP
+habilitados (salvo los marcados `no_mcp`), así que basta con tener agents.city configurado como en «Hermes»
+(§4) con esta clave. Por ejemplo:
+
+```bash
+hermes cron create "0 3 * * *" --name informe-nocturno \
+  "Usa la herramienta delegate_task de agents.city con target auto, título «Informe nocturno» e
+   instrucciones: revisa los registros de nginx de las últimas 24 h y resume los errores 5xx.
+   Después consulta get_delegated_task cada minuto hasta que termine y resume su resultado."
+```
+
+Los trabajos que ya existen no se reparten solos: edita los que quieras mover con
+`hermes cron edit <job_id> --prompt "…"`.
+
 ## 3. Límites
 
 - **120 peticiones por minuto y clave.** Por encima, `429` con `Retry-After`. Una llamada a una
@@ -131,6 +172,10 @@ Detalles de uso:
   agente en bucle, no es una cuota exacta.
 - **64 KB por petición.** Con `storage_write` eso son unos 45 KB de contenido. Para ficheros mayores
   usa el panel o la ruta REST con una clave de API (hasta 4 MiB).
+- **Delegación.** Como mucho 3 tareas delegadas sin terminar por destino, 5 por origen y 50 al día por
+  origen (`409` con el motivo); instrucciones de hasta 7000 caracteres. Los límites se cuentan antes de
+  guardar: dos delegaciones simultáneas pueden pasarse por una. Son los que frenan un bucle entre dos
+  servidores que se delegan mutuamente.
 - **Plan gratuito de Cloudflare.** Cada petición MCP es una petición al Worker y una lectura de D1
   para comprobar la clave. Además escriben en D1: las lecturas de contenido (una fila de auditoría),
   `run_action` (la acción, su actualización y su auditoría), `readonly_exec` (tres filas: apertura,
@@ -239,7 +284,10 @@ En resumen: una clave MCP no puede hacer por MCP nada que una clave de API con l
 pueda hacer por REST, y nunca puede gestionar claves, emitir tokens de connector, crear o borrar
 servidores, habilitar la terminal de un servidor, concederse la terminal completa ni abrir un
 WebSocket. Tampoco ve, envía ni cancela las tareas a agentes de la pestaña «Agentes»: esas rutas son
-solo de una persona (`403` con cualquier alcance) y no hay herramienta MCP para ellas. Una clave con `terminal:pty` y el permiso de una persona en un servidor **es un shell en ese
+solo de una persona (`403` con cualquier alcance). La única forma de que una clave cree una tarea es
+`delegate_task`, con el alcance `tasks:delegate`, desde el servidor de origen que una persona fijó al crear
+la clave y hacia un servidor con «Colaboración» activa; no puede encender «Colaboración» ni elegir otro
+origen, y solo consulta las tareas que delegó desde su origen. Una clave con `terminal:pty` y el permiso de una persona en un servidor **es un shell en ese
 servidor** hasta que caduque o se revoque: dale caducidad corta (7 días recomendados). Escribir y borrar ficheros tiene alcance propio,
 `files:write` (`actions` solo lee contenido): en un servidor cuyo connector permite escribir ficheros,
 `storage_write` equivale en la práctica a poder ejecutar código allí como el usuario del servicio.

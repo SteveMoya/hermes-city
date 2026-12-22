@@ -97,6 +97,14 @@ Interesa especialmente lo que permita, sin ser administrador:
   (`task.create`, `task.cancel`, `task.result`) no lleva instrucciones ni resultado. Un connector solo
   puede actualizar las tareas de su propio servidor. OpenCode y Antigravity solo se muestran: sus datos
   se leen en solo lectura y nunca se abren sus credenciales ni sus conversaciones.
+- **Colaboración entre servidores.** Una clave con `tasks:delegate` crea tareas en otro servidor, así que
+  equivale a ejecutar código allí como el usuario del servicio del destino. Por eso: el origen es el
+  servidor que una persona fijó al crear la clave (nunca un campo de la petición); origen y destino
+  necesitan el interruptor «Colaboración», apagado por defecto y que solo una persona cambia; el destino
+  necesita además el permiso «Tareas». Las instrucciones llegan marcadas como contenido de terceros, lo
+  que reduce pero no elimina la inyección: el límite real son los permisos del perfil de destino. Límites
+  de 3 delegaciones vivas por destino, 5 por origen y 50 al día por origen frenan un bucle entre dos
+  servidores. Cada delegación queda auditada en el destino (`task.create`, actor `key:<id>`, con el origen).
 - El connector solo abre conexiones salientes; cada comando de la terminal se audita (cifrado
   AES-GCM) **antes** de ejecutarse.
 - Los secretos solo viven en secretos de Wrangler; ningún valor de cuenta está en el repositorio.
