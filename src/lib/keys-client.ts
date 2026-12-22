@@ -61,6 +61,7 @@ export function parseAgentKeyInfo(value: unknown): AgentKeyInfo | null {
   const scopes = scopeList(value["scopes"]);
   const buildingIds = value["buildingIds"] === null ? null : stringList(value["buildingIds"]);
   const ptyBuildingIds = stringList(value["ptyBuildingIds"]);
+  const originBuildingId = value["originBuildingId"];
   if (
     !isString(id) ||
     id.length === 0 ||
@@ -70,6 +71,7 @@ export function parseAgentKeyInfo(value: unknown): AgentKeyInfo | null {
     scopes === null ||
     (value["buildingIds"] !== null && buildingIds === null) ||
     ptyBuildingIds === null ||
+    !(originBuildingId === null || isString(originBuildingId)) ||
     status === undefined ||
     !isIsoDate(createdAt) ||
     !isString(createdBy) ||
@@ -79,7 +81,7 @@ export function parseAgentKeyInfo(value: unknown): AgentKeyInfo | null {
   ) {
     return null;
   }
-  return { id, name, kind, prefix, scopes, buildingIds, ptyBuildingIds, status, createdAt, createdBy, expiresAt, revokedAt, lastUsedAt };
+  return { id, name, kind, prefix, scopes, buildingIds, ptyBuildingIds, originBuildingId, status, createdAt, createdBy, expiresAt, revokedAt, lastUsedAt };
 }
 
 /** `{ keys: [...] }`; una sola clave mal formada invalida la lista entera. */

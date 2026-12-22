@@ -83,7 +83,7 @@ describe("POST /api/keys: alta", () => {
       revokedAt: null,
       lastUsedAt: null,
     });
-    expect(Object.keys(key).sort()).toEqual(["buildingIds", "createdAt", "createdBy", "expiresAt", "id", "kind", "lastUsedAt", "name", "prefix", "ptyBuildingIds", "revokedAt", "scopes", "status"]);
+    expect(Object.keys(key).sort()).toEqual(["buildingIds", "createdAt", "createdBy", "expiresAt", "id", "kind", "lastUsedAt", "name", "originBuildingId", "prefix", "ptyBuildingIds", "revokedAt", "scopes", "status"]);
     const lifetime = Date.parse(key.expiresAt) - Date.parse(key.createdAt);
     expect(lifetime).toBe(7 * DAY);
     expect(Date.parse(key.createdAt)).toBeGreaterThanOrEqual(before);
@@ -337,7 +337,7 @@ describe("PUT /api/keys/:id/pty/:buildingId: concesión humana de la terminal co
 describe("ataques: una clave contra la gestión de claves", () => {
   it("con todos los alcances no puede listar, crear, revocar ni concederse la terminal completa", async () => {
     const r = await rig();
-    const attacker = await create(r, { ...VALID, scopes: [...AGENT_KEY_SCOPES] });
+    const attacker = await create(r, { ...VALID, scopes: [...AGENT_KEY_SCOPES], originBuildingId: B });
     const victim = await create(r, { ...VALID, name: "otra", scopes: ["read"] });
     const before = JSON.stringify(rows(r.h, "SELECT * FROM agent_keys ORDER BY id"));
     const auditBefore = count(r.h, "audit_log", "kind IN ('key.create','key.revoke','key.pty.grant','key.pty.revoke')");

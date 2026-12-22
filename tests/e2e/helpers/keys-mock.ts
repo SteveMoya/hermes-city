@@ -42,6 +42,7 @@ export function makeKey(index: number, over: Partial<AgentKeyInfo> = {}): AgentK
     scopes: ["read"],
     buildingIds: null,
     ptyBuildingIds: [],
+    originBuildingId: null,
     status: "active",
     createdAt: at(-index * DAY),
     createdBy: "steve",

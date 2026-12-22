@@ -38,6 +38,7 @@ function key(id: string, over: Partial<AgentKeyInfo> = {}): AgentKeyInfo {
     scopes: ["read"],
     buildingIds: null,
     ptyBuildingIds: [],
+    originBuildingId: null,
     status: "active",
     createdAt: iso(-10 * DAY),
     createdBy: "steve",

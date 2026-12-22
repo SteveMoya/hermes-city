@@ -37,6 +37,7 @@ export const KEY_SCOPE_HINTS: Record<AgentKeyScope, string> = {
   "terminal:readonly": "Los comandos de la lista cerrada de solo lectura.",
   "terminal:pty": "Un shell en el servidor, solo donde lo permitas servidor a servidor.",
   audit: "El registro de auditoría.",
+  "tasks:delegate": "Encargar tareas a agentes de otros servidores con «Colaboración» activa, desde el servidor de origen que elijas.",
 };
 
 /**

@@ -701,6 +701,8 @@ export interface AgentKeyCreateInput {
   kind: AgentKeyKind;
   scopes: AgentKeyScope[];
   buildingIds: string[] | null;
+  /** Solo con `tasks:delegate` (y entonces obligatorio). */
+  originBuildingId: string | null;
   expiresInDays: number;
 }
 
@@ -741,9 +743,21 @@ export function parseAgentKeyCreate(body: unknown): Result<AgentKeyCreateInput> 
     }
   }
 
+  // Parte B: el origen de una delegación lo fija aquí una persona; nunca lo elige el agente al delegar.
+  const rawOrigin = body["originBuildingId"];
+  const hasOrigin = rawOrigin !== undefined && rawOrigin !== null && rawOrigin !== "";
+  let originBuildingId: string | null = null;
+  if (scopes.includes("tasks:delegate")) {
+    if (!hasOrigin) return fail("tasks:delegate exige originBuildingId: el servidor desde el que delega la clave");
+    if (!isValidId(rawOrigin)) return fail("originBuildingId debe ser un identificador de servidor válido");
+    originBuildingId = rawOrigin;
+  } else if (hasOrigin) {
+    return fail("originBuildingId solo se admite con el alcance tasks:delegate");
+  }
+
   const days = num(body, "expiresInDays", 1, AGENT_KEY_MAX_EXPIRY_DAYS, { integer: true });
   if (!days.ok) return fail(days.error);
-  return ok({ name: name.value, kind: kind.value, scopes, buildingIds, expiresInDays: days.value ?? AGENT_KEY_DEFAULT_EXPIRY_DAYS });
+  return ok({ name: name.value, kind: kind.value, scopes, buildingIds, originBuildingId, expiresInDays: days.value ?? AGENT_KEY_DEFAULT_EXPIRY_DAYS });
 }
 
 /** PUT /api/keys/:id/pty/:buildingId { enabled }. */

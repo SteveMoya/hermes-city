@@ -39,6 +39,8 @@ export interface AgentKeyRow {
   scopes: AgentKeyScope[];
   /** `null` = todos los servidores. */
   buildingIds: string[] | null;
+  /** Servidor desde el que delega (alcance `tasks:delegate`); `null` si no tiene. */
+  originBuildingId: string | null;
   createdBy: string;
   createdAt: string;
   expiresAt: string;
@@ -71,6 +73,8 @@ export interface NewAgentKey {
   kind: AgentKeyKind;
   scopes: AgentKeyScope[];
   buildingIds: string[] | null;
+  /** Solo con `tasks:delegate`; por omisión, ninguno. */
+  originBuildingId?: string | null;
   expiresInDays: number;
   createdBy: string;
 }
@@ -94,6 +98,7 @@ export async function mintAgentKey(input: NewAgentKey, now: number, deps: MintDe
     prefix: secret.slice(0, AGENT_KEY_DISPLAY_PREFIX_LENGTH),
     scopes: [...input.scopes],
     buildingIds: input.buildingIds === null ? null : [...input.buildingIds],
+    originBuildingId: input.originBuildingId ?? null,
     createdBy: input.createdBy,
     createdAt: new Date(now).toISOString(),
     expiresAt: new Date(now + input.expiresInDays * DAY_MS).toISOString(),
@@ -122,6 +127,7 @@ export function toAgentKeyInfo(record: AgentKeyRecord, now: number): AgentKeyInf
     scopes: [...record.scopes],
     buildingIds: record.buildingIds === null ? null : [...record.buildingIds],
     ptyBuildingIds: [...record.ptyBuildingIds],
+    originBuildingId: record.originBuildingId,
     status: agentKeyStatus(record, now),
     createdAt: record.createdAt,
     createdBy: record.createdBy,

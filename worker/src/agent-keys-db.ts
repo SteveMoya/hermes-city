@@ -12,6 +12,7 @@ interface KeyRow {
   prefix: string;
   scopes: string;
   building_ids: string | null;
+  origin_building_id: string | null;
   created_by: string;
   created_at: string;
   expires_at: string;
@@ -19,7 +20,7 @@ interface KeyRow {
   last_used_at: string | null;
 }
 
-const COLUMNS = "id, world_id, name, kind, secret_hash, prefix, scopes, building_ids, created_by, created_at, expires_at, revoked_at, last_used_at";
+const COLUMNS = "id, world_id, name, kind, secret_hash, prefix, scopes, building_ids, created_by, created_at, expires_at, revoked_at, last_used_at, origin_building_id";
 
 function stringArray(text: string): string[] | null {
   try {
@@ -54,6 +55,7 @@ function toRow(row: KeyRow): AgentKeyRow {
     prefix: row.prefix,
     scopes: parseScopes(row.scopes),
     buildingIds: parseBuildingIds(row.building_ids),
+    originBuildingId: row.origin_building_id,
     createdBy: row.created_by,
     createdAt: row.created_at,
     expiresAt: row.expires_at,
@@ -70,7 +72,7 @@ export class D1AgentKeyRepository implements AgentKeyStore {
     const result = await this.db
       .prepare(
         `INSERT INTO agent_keys (${COLUMNS})
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, NULL
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, NULL, ?14
           WHERE (SELECT COUNT(*) FROM agent_keys WHERE world_id = ?2 AND revoked_at IS NULL AND expires_at > ?12) < ?13`,
       )
       .bind(
@@ -87,6 +89,7 @@ export class D1AgentKeyRepository implements AgentKeyStore {
         row.expiresAt,
         nowIso,
         maxActive,
+        row.originBuildingId,
       )
       .run();
     return result.meta.changes > 0;

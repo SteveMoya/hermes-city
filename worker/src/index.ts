@@ -649,6 +649,10 @@ app.post("/api/keys", async (c) => {
     const missing = parsed.value.buildingIds.find((id) => !existing.includes(id));
     if (missing !== undefined) return c.json({ error: `No existe el servidor ${missing}` }, 422);
   }
+  const origin = parsed.value.originBuildingId;
+  if (origin !== null && (await store.existingBuildingIds(c.env.WORLD_ID, [origin])).length === 0) {
+    return c.json({ error: `No existe el servidor ${origin}` }, 422);
+  }
   const now = Date.now();
   const { row, secret } = await mintAgentKey({ ...parsed.value, worldId: c.env.WORLD_ID, createdBy: actorOf(c) }, now);
   if (!(await store.insertIfBelowLimit(row, new Date(now).toISOString(), AGENT_KEY_MAX_ACTIVE))) {
@@ -661,7 +665,7 @@ app.post("/api/keys", async (c) => {
       actor: actorOf(c),
       kind: "key.create",
       mode: null,
-      detail: `clave=${row.id} nombre=${row.name} tipo=${row.kind} prefijo=${row.prefix} alcances=${row.scopes.join(",")} servidores=${row.buildingIds === null ? "todos" : row.buildingIds.join(",")} caduca=${row.expiresAt}`,
+      detail: `clave=${row.id} nombre=${row.name} tipo=${row.kind} prefijo=${row.prefix} alcances=${row.scopes.join(",")} servidores=${row.buildingIds === null ? "todos" : row.buildingIds.join(",")}${row.originBuildingId === null ? "" : ` origen=${row.originBuildingId}`} caduca=${row.expiresAt}`,
     });
   } catch (error) {
     // Sin rastro no se entrega ninguna clave: queda revocada (el lado seguro).

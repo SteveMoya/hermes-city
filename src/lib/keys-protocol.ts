@@ -23,8 +23,10 @@ export type AgentKeyKind = (typeof AGENT_KEY_KINDS)[number];
  * - `terminal:readonly`: comandos de la lista cerrada de solo lectura.
  * - `terminal:pty`: terminal completa, solo en servidores con concesión humana (`ptyBuildingIds`).
  * - `audit`: lectura del registro de auditoría.
+ * - `tasks:delegate`: encargar tareas a agentes de otros servidores con «Colaboración» activa. Exige que la
+ *   clave esté vinculada a su servidor de origen (`originBuildingId`), que es el único origen que vale.
  */
-export const AGENT_KEY_SCOPES = ["read", "actions", "files:write", "terminal:readonly", "terminal:pty", "audit"] as const;
+export const AGENT_KEY_SCOPES = ["read", "actions", "files:write", "terminal:readonly", "terminal:pty", "audit", "tasks:delegate"] as const;
 export type AgentKeyScope = (typeof AGENT_KEY_SCOPES)[number];
 
 export const AGENT_KEY_SCOPE_LABELS: Record<AgentKeyScope, string> = {
@@ -34,6 +36,7 @@ export const AGENT_KEY_SCOPE_LABELS: Record<AgentKeyScope, string> = {
   "terminal:readonly": "Terminal de solo lectura",
   "terminal:pty": "Terminal completa",
   audit: "Leer auditoría",
+  "tasks:delegate": "Delegar tareas a otros servidores",
 };
 
 /* ------------------------------------------------------------------ */
@@ -81,6 +84,8 @@ export interface AgentKeyInfo {
   buildingIds: string[] | null;
   /** Servidores donde una persona permitió a esta clave la terminal completa. */
   ptyBuildingIds: string[];
+  /** Servidor desde el que delega (solo con `tasks:delegate`); `null` si no tiene o si ese servidor se borró. */
+  originBuildingId: string | null;
   status: AgentKeyStatus;
   createdAt: string;
   createdBy: string;
@@ -96,6 +101,8 @@ export interface AgentKeyCreateRequest {
   kind: AgentKeyKind;
   scopes: AgentKeyScope[];
   buildingIds: string[] | null;
+  /** Obligatorio con `tasks:delegate` y prohibido sin él: el servidor desde el que delega la clave. */
+  originBuildingId?: string | null;
   /** Entero entre 1 y `AGENT_KEY_MAX_EXPIRY_DAYS`; por omisión `AGENT_KEY_DEFAULT_EXPIRY_DAYS`. */
   expiresInDays?: number;
 }

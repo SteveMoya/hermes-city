@@ -106,6 +106,7 @@ describe("alta de una clave (lógica pura)", () => {
       scopes: ["terminal:pty"],
       buildingIds: ["dokploy-01"],
       ptyBuildingIds: ["dokploy-01"],
+      originBuildingId: null,
       status: "active",
       createdAt: row.createdAt,
       createdBy: "steve",
