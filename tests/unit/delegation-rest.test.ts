@@ -56,13 +56,13 @@ async function rig(opts: { collaboration?: boolean } = {}): Promise<Rig> {
   return { h, human: { Cookie: `${SESSION_COOKIE}=${cookie}`, "X-AC-Client": "web", Origin: ORIGIN, "Content-Type": "application/json" }, sent, metrics };
 }
 
-async function key(r: Rig, opts: { scopes?: AgentKeyScope[]; origin?: string | null; kind?: AgentKeyKind } = {}): Promise<{ id: string; headers: Record<string, string> }> {
+async function key(r: Rig, opts: { scopes?: AgentKeyScope[]; origin?: string | null; kind?: AgentKeyKind } = {}): Promise<{ id: string; secret: string; headers: Record<string, string> }> {
   const minted = await mintAgentKey(
     { worldId: "demo", name: "cron", kind: opts.kind ?? "api", scopes: opts.scopes ?? ["tasks:delegate"], buildingIds: null, originBuildingId: opts.origin === undefined ? O : opts.origin, expiresInDays: 30, createdBy: "steve" },
     Date.now(),
   );
   await new D1AgentKeyRepository(r.h.env.DB).insertIfBelowLimit(minted.row, new Date().toISOString(), 50);
-  return { id: minted.row.id, headers: { Authorization: `Bearer ${minted.secret}`, "Content-Type": "application/json" } };
+  return { id: minted.row.id, secret: minted.secret, headers: { Authorization: `Bearer ${minted.secret}`, "Content-Type": "application/json" } };
 }
 
 const call = (r: Rig, method: string, path: string, headers: Record<string, string>, body?: unknown): Promise<Response> =>
@@ -306,5 +306,46 @@ describe("GET /api/delegation/targets y /api/delegation/tasks/:taskId", () => {
     expect((await call(r, "GET", DELEGATION_ROUTES.task(task.id), other.headers)).status).toBe(404);
     expect((await call(r, "GET", DELEGATION_ROUTES.task(task.id), r.human)).status).toBe(403);
     expect((await call(r, "GET", DELEGATION_ROUTES.task("no-es-uuid"), k.headers)).status).toBe(404);
+  });
+});
+
+describe("herramientas MCP (S1)", () => {
+  async function tool(r: Rig, secret: string, name: string, args: Record<string, unknown>): Promise<{ isError: boolean; text: string }> {
+    const res = await r.h.request(`${ORIGIN}/mcp`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    });
+    expect(res.status).toBe(200);
+    const result = ((await res.json()) as { result: { isError: boolean; content: Array<{ text: string }> } }).result;
+    return { isError: result.isError, text: result.content[0]?.text ?? "" };
+  }
+
+  it("una clave MCP con tasks:delegate lista destinos, delega con auto y consulta el resultado", async () => {
+    const r = await rig();
+    const k = await key(r, { kind: "mcp" });
+    const targets = await tool(r, k.secret, "list_delegation_targets", {});
+    expect(targets.isError).toBe(false);
+    expect((JSON.parse(targets.text) as DelegationTargetsResponse).targets.map((t) => t.serverId)).toEqual([T1, T2]);
+
+    const sent = await tool(r, k.secret, "delegate_task", { target: "auto", title: "Informe nocturno", instructions: "Resume los errores 502 de hoy" });
+    expect(sent.isError).toBe(false);
+    const task = (JSON.parse(sent.text) as { task: DelegatedTask }).task;
+    expect([T1, T2]).toContain(task.serverId);
+    expect(rows(r.h, "SELECT origin_building_id, origin_key_id FROM agent_tasks WHERE id = ?", task.id)).toEqual([{ origin_building_id: O, origin_key_id: k.id }]);
+
+    const got = await tool(r, k.secret, "get_delegated_task", { taskId: task.id });
+    expect(got.isError).toBe(false);
+    expect((JSON.parse(got.text) as { task: DelegatedTask }).task).toMatchObject({ id: task.id, status: "sending" });
+  });
+
+  it("ataque: delegate_task no admite elegir el origen ni campos extra; el rechazo no crea nada", async () => {
+    const r = await rig();
+    const k = await key(r, { kind: "mcp" });
+    const forged = await tool(r, k.secret, "delegate_task", { target: T2, title: "t", instructions: "b", originBuildingId: T1 });
+    expect(forged.isError).toBe(true);
+    const off = await tool(r, k.secret, "delegate_task", { target: T1, profile: "revisor", title: "t", instructions: "b" });
+    expect(off).toEqual({ isError: true, text: `Error 409: ${T1}: No tiene el perfil revisor` });
+    expect(rows(r.h, "SELECT * FROM agent_tasks")).toEqual([]);
   });
 });

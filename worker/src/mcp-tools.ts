@@ -10,6 +10,7 @@
 // Entrega 3: herramientas de terminal (`readonly_exec` y `pty_*`). Igual que el resto, solo traducen
 // argumentos a la ruta REST (key-terminal-route.ts): las cinco condiciones de la terminal completa,
 // el aislamiento de sesiones y la auditoría se deciden allí. Ningún esquema admite `confirm`.
+import { DELEGATION_LIMITS } from "../../src/lib/delegation-protocol";
 import { PROCESS_SIGNALS, SERVER_ACTIONS } from "../../src/lib/admin-protocol";
 import { KEY_PTY_MAX_INPUT_BYTES, KEY_PTY_READ_MAX_WAIT_MS } from "../../src/lib/key-terminal-protocol";
 import type { AgentKeyScope } from "../../src/lib/keys-protocol";
@@ -151,6 +152,11 @@ const ROUTE_PTY_OPEN = { method: "POST", template: "/api/buildings/:id/terminal/
 const ROUTE_PTY_INPUT = { method: "POST", template: "/api/buildings/:id/terminal/sessions/:sessionId/input" } as const;
 const ROUTE_PTY_OUTPUT = { method: "GET", template: "/api/buildings/:id/terminal/sessions/:sessionId/output" } as const;
 const ROUTE_PTY_CLOSE = { method: "POST", template: "/api/buildings/:id/terminal/sessions/:sessionId/close" } as const;
+const ROUTE_DELEGATION_TARGETS = { method: "GET", template: "/api/delegation/targets" } as const;
+const ROUTE_DELEGATION_TASKS = { method: "POST", template: "/api/delegation/tasks" } as const;
+const ROUTE_DELEGATION_TASK = { method: "GET", template: "/api/delegation/tasks/:taskId" } as const;
+/** Mismo formato que exige checkTaskRequest (tasks-protocol.ts). */
+const PROFILE: JsonSchema = { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", description: "Perfil de Hermes." };
 
 /** Mismo formato que exige la tabla de rutas: al cumplirlo, el id no puede alterar la ruta interna. */
 const SESSION_ID: JsonSchema = { type: "string", pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", description: "Campo `sessionId` que devolvió pty_open. Solo vale para la clave que abrió la sesión." };
@@ -467,6 +473,62 @@ export const MCP_TOOLS: readonly McpTool[] = [
     annotations: CLOSES_OWN,
     routes: [ROUTE_PTY_CLOSE],
     run: (args, rest) => rest({ method: "POST", path: sessionPath(args, "close") }),
+  },
+  // Parte B: delegar en agentes de otros servidores. El origen es SIEMPRE el servidor vinculado a la clave.
+  {
+    name: "list_delegation_targets",
+    scope: "tasks:delegate",
+    title: "Servidores a los que delegar",
+    description:
+      "Servidores con «Colaboración» activa a los que esta clave puede encargar tareas desde su servidor de origen: si pueden recibir ahora una tarea del perfil (y por qué no), sus perfiles de Hermes, sus tareas sin terminar y su última carga medida.",
+    inputSchema: {
+      type: "object",
+      properties: { profile: { ...PROFILE, description: "Perfil de Hermes que hará la tarea. Si se omite, `default`." } },
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+    routes: [ROUTE_DELEGATION_TARGETS],
+    run: (args, rest) => rest({ method: "GET", path: "/api/delegation/targets", ...(typeof args["profile"] === "string" ? { query: { profile: args["profile"] } } : {}) }),
+  },
+  {
+    name: "delegate_task",
+    scope: "tasks:delegate",
+    title: "Delegar una tarea en otro servidor",
+    description:
+      "Encarga una tarea a un perfil de Hermes de otro servidor. `target` es el id de un servidor de list_delegation_targets o `auto` (el Worker elige el sano con menos tareas y menos carga, nunca el origen). Las instrucciones llegan al destino marcadas como contenido de terceros. Devuelve la tarea; consulta su estado y resultado con get_delegated_task. Queda auditada.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        target: { type: "string", pattern: "^(auto|[a-z0-9][a-z0-9-]{0,63})$", description: "Id del servidor de destino o `auto`." },
+        profile: { ...PROFILE, description: "Perfil de Hermes en el destino. Si se omite, `default`." },
+        title: { type: "string", minLength: 1, maxLength: 200, description: "Título corto de la tarea." },
+        instructions: { type: "string", minLength: 1, maxLength: DELEGATION_LIMITS.bodyMax, description: "Qué tiene que hacer el agente de destino y qué resultado devolver." },
+      },
+      required: ["target", "title", "instructions"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    routes: [ROUTE_DELEGATION_TASKS],
+    run: (args, rest) => {
+      const body: Args = { target: args["target"], title: args["title"], body: args["instructions"] };
+      if (Object.hasOwn(args, "profile")) body["profile"] = args["profile"];
+      return rest({ method: "POST", path: "/api/delegation/tasks", body });
+    },
+  },
+  {
+    name: "get_delegated_task",
+    scope: "tasks:delegate",
+    title: "Estado de una tarea delegada",
+    description: "Estado (sending, queued, running, attention, done, cancelling, cancelled, failed) y resultado de una tarea que delegó esta clave desde su servidor de origen. Úsala para esperar el resultado.",
+    inputSchema: {
+      type: "object",
+      properties: { taskId: { type: "string", pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", description: "Campo `id` de la tarea que devolvió delegate_task." } },
+      required: ["taskId"],
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+    routes: [ROUTE_DELEGATION_TASK],
+    run: (args, rest) => rest({ method: "GET", path: `/api/delegation/tasks/${String(args["taskId"])}` }),
   },
 ];
 

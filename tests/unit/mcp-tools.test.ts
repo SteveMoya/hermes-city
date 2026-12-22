@@ -127,6 +127,9 @@ const EXPECTED: Record<string, AgentKeyScope> = {
   pty_write: "terminal:pty",
   pty_read: "terminal:pty",
   pty_close: "terminal:pty",
+  list_delegation_targets: "tasks:delegate",
+  delegate_task: "tasks:delegate",
+  get_delegated_task: "tasks:delegate",
 };
 
 /** Una llamada VÁLIDA por herramienta (la matriz comprueba que el alcance, y solo él, la abre). */
@@ -150,6 +153,9 @@ function validArgs(h: Harness): Record<string, Record<string, unknown>> {
     pty_write: { serverId: B, sessionId: ACTION_ID, input: "id\r" },
     pty_read: { serverId: B, sessionId: ACTION_ID, cursor: 0, waitMs: 0 },
     pty_close: { serverId: B, sessionId: ACTION_ID },
+    list_delegation_targets: { profile: "default" },
+    delegate_task: { target: "auto", title: "Informe", instructions: "Resume los errores de hoy" },
+    get_delegated_task: { taskId: ACTION_ID },
   };
 }
 
@@ -191,7 +197,7 @@ describe("matriz herramienta × alcance", () => {
       expect(tool.annotations.readOnlyHint && tool.annotations.destructiveHint, tool.name).toBe(false);
     }
     const readOnly = tools.filter((t) => t.annotations.readOnlyHint).map((t) => t.name).sort();
-    expect(readOnly).toEqual(["get_action", "get_audit", "get_server_admin", "get_world", "list_notifications", "list_processes", "pty_read", "readonly_exec", "storage_audit", "storage_list", "storage_read", "storage_text"]);
+    expect(readOnly).toEqual(["get_action", "get_audit", "get_delegated_task", "get_server_admin", "get_world", "list_delegation_targets", "list_notifications", "list_processes", "pty_read", "readonly_exec", "storage_audit", "storage_list", "storage_read", "storage_text"]);
     expect(tools.filter((t) => t.annotations.destructiveHint).map((t) => t.name).sort()).toEqual(["pty_open", "pty_write", "run_action", "storage_remove", "storage_write"]);
     // Los objetos anidados también son cerrados.
     const nested = JSON.stringify(tools).match(/"type":"object"/g)?.length ?? 0;
