@@ -99,6 +99,13 @@ export function taskSendBlock(building: Building, capabilities: ServerCapabiliti
 }
 
 /** Se cancela una tarea viva que no se esté cancelando ya. */
+/** «Delegada por …» para una tarea que encargó un agente de otro servidor (parte B); null si la envió una persona. */
+export function taskOrigin(task: Pick<AgentTask, "originBuildingId">, buildings: readonly Pick<Building, "id" | "name">[]): string | null {
+  if (task.originBuildingId === null) return null;
+  const origin = buildings.find((b) => b.id === task.originBuildingId);
+  return origin ? `Delegada por ${origin.name}` : "Delegada por un servidor que ya no existe";
+}
+
 export function canCancelTask(task: AgentTask): boolean {
   return !isTerminalTask(task.status) && task.status !== "cancelling";
 }

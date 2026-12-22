@@ -85,6 +85,7 @@ export async function installKeysMock(page: Page, api: MockApi, init: { keys?: A
         prefix: secret.slice(0, AGENT_KEY_DISPLAY_PREFIX_LENGTH),
         scopes: input.scopes,
         buildingIds: input.buildingIds,
+        originBuildingId: input.originBuildingId ?? null,
         createdAt: at(0),
         expiresAt: at((input.expiresInDays ?? AGENT_KEY_DEFAULT_EXPIRY_DAYS) * DAY),
       });

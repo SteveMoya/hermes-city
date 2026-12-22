@@ -133,7 +133,7 @@ describe("formulario de alta", () => {
   });
 
   it("el borrador inicial propone tipo API, todos los servidores y la caducidad por defecto del contrato", () => {
-    expect(DEFAULT_KEY_DRAFT).toEqual({ name: "", kind: "api", scopes: [], allServers: true, buildingIds: [], expiryDays: "90" });
+    expect(DEFAULT_KEY_DRAFT).toEqual({ name: "", kind: "api", scopes: [], allServers: true, buildingIds: [], originBuildingId: "", expiryDays: "90" });
   });
 
   it("un borrador válido no tiene errores y produce el cuerpo del contrato", () => {

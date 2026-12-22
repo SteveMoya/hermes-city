@@ -174,3 +174,22 @@ test.describe("móvil 414×896", () => {
     expect(dialog).toBe(true);
   });
 });
+
+test("«Colaboración»: apagada por defecto, se enciende y apaga; una tarea delegada muestra su origen", async ({ page }) => {
+  const mock = await openAgents(page);
+  const toggle = page.getByTestId("collaboration-toggle");
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  expect(mock.collaboration.get("srv-2")).toBe(true);
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  expect(mock.collaboration.get("srv-2")).toBe(false);
+  expect(mock.requests.filter((r) => r.path === "/api/buildings/srv-2/collaboration" && r.method === "PUT").map((r) => r.body)).toEqual([{ enabled: true }, { enabled: false }]);
+
+  mock.tasks.get("srv-2")?.unshift({ id: "00000000-0000-4000-8000-000000000009", buildingId: "srv-2", profile: "default", title: "Informe delegado", body: "x", status: "running", result: null, error: null, kanbanId: "k9", createdAt: AT, updatedAt: AT, finishedAt: null, originBuildingId: "srv-1" });
+  await page.getByTestId("agent-row").nth(0).click();
+  const delegated = page.locator("[data-task-id='00000000-0000-4000-8000-000000000009']");
+  await expect(delegated.getByTestId("task-origin")).toHaveText("Delegada por server-1");
+  await expect(page.locator("[data-task-id='00000000-0000-4000-8000-000000000001']").getByTestId("task-origin")).toHaveCount(0);
+});

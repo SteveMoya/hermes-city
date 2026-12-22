@@ -142,6 +142,8 @@ export interface KeyDraft {
   /** true = todos los servidores (`buildingIds: null`). */
   allServers: boolean;
   buildingIds: string[];
+  /** Servidor desde el que delega (solo con `tasks:delegate`); "" = sin elegir. */
+  originBuildingId: string;
   /** Texto del campo: se valida como entero de días. */
   expiryDays: string;
 }
@@ -152,10 +154,11 @@ export const DEFAULT_KEY_DRAFT: KeyDraft = {
   scopes: [],
   allServers: true,
   buildingIds: [],
+  originBuildingId: "",
   expiryDays: String(AGENT_KEY_DEFAULT_EXPIRY_DAYS),
 };
 
-export type KeyDraftField = "name" | "scopes" | "servers" | "expiry";
+export type KeyDraftField = "name" | "scopes" | "servers" | "origin" | "expiry";
 export type KeyDraftErrors = Partial<Record<KeyDraftField, string>>;
 
 /** Días de caducidad del borrador, o null si no es un entero dentro de los límites del contrato. */
@@ -179,6 +182,7 @@ export function validateKeyDraft(draft: KeyDraft, knownBuildingIds: readonly str
   else if (name.length > AGENT_KEY_NAME_MAX) errors.name = `El nombre admite como máximo ${AGENT_KEY_NAME_MAX} caracteres.`;
   if (draft.scopes.length === 0) errors.scopes = "Marca al menos un alcance.";
   if (!draft.allServers && selectedBuildings(draft, knownBuildingIds).length === 0) errors.servers = "Selecciona al menos un servidor o elige «Todos».";
+  if (draft.scopes.includes("tasks:delegate") && !knownBuildingIds.includes(draft.originBuildingId)) errors.origin = "Elige el servidor desde el que delega la clave.";
   if (parseExpiryDays(draft.expiryDays) === null) errors.expiry = `Indica un número entero de días entre 1 y ${AGENT_KEY_MAX_EXPIRY_DAYS}.`;
   return errors;
 }
@@ -194,6 +198,7 @@ export function keyCreateRequest(draft: KeyDraft, knownBuildingIds?: readonly st
     kind: draft.kind,
     scopes: AGENT_KEY_SCOPES.filter((scope) => draft.scopes.includes(scope)),
     buildingIds: draft.allServers ? null : selectedBuildings(draft, knownBuildingIds),
+    ...(draft.scopes.includes("tasks:delegate") ? { originBuildingId: draft.originBuildingId } : {}),
     expiresInDays: parseExpiryDays(draft.expiryDays) ?? AGENT_KEY_DEFAULT_EXPIRY_DAYS,
   };
 }

@@ -66,6 +66,8 @@ export interface MockApi {
    * «Enviando» pasa a «En cola» y «Cancelando…» a «Cancelada», como cuando confirma el connector.
    */
   tasks: Map<string, AgentTask[]>;
+  /** Interruptor «Colaboración» por id de edificio (parte B); ausente = apagado. */
+  collaboration: Map<string, boolean>;
 }
 
 /** POST /api/buildings/:id/storage simulado: datos plausibles y escrituras que se pueden comprobar. */
@@ -348,6 +350,7 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
     admin: { bundles: new Map(), notifications: [], actionRequests: [], settingsSaved: [], permissionRequests: [], runningPolls: 1 },
     storage: defaultStorage(),
     tasks: new Map(),
+    collaboration: new Map(),
     pushToAdminSockets: (message) => {
       for (const s of api.sockets) if (s.path === "/ws/world") s.ws.send(JSON.stringify(message));
     },
@@ -643,6 +646,18 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
       if (isTerminalTask(target.status)) return json(route, 409, { error: "La tarea ya terminó" });
       Object.assign(target, { status: "cancelling", updatedAt: new Date().toISOString() });
       return json(route, 200, { task: target });
+    }
+    // --- Interruptor «Colaboración» (parte B) ---
+    const collaborationPath = /^\/api\/buildings\/([^/]+)\/collaboration$/.exec(path);
+    if (collaborationPath && (method === "GET" || method === "PUT")) {
+      const id = decodeURIComponent(collaborationPath[1] ?? "");
+      if (!api.buildings.some((b) => b.id === id)) return json(route, 404, { error: "No encontrado" });
+      if (method === "PUT") {
+        const enabled = (body as { enabled?: unknown } | null)?.enabled;
+        if (typeof enabled !== "boolean") return json(route, 400, { error: "enabled es obligatorio y debe ser true o false" });
+        api.collaboration.set(id, enabled);
+      }
+      return json(route, 200, { serverId: id, enabled: api.collaboration.get(id) ?? false });
     }
     if (path === "/api/notifications" && method === "GET") {
       const onlyUnread = url.searchParams.get("unread") === "1";

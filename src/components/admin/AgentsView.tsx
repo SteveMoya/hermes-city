@@ -1,7 +1,8 @@
 // Pestaña «Agentes»: los agentes que el connector descubre en cada servidor (Hermes, OpenCode, Antigravity),
 // qué hacen ahora y, para los perfiles de Hermes, sus tareas: enviar, seguir (sondeo cada 4 s) y cancelar.
+// También el interruptor «Colaboración» del servidor (parte B) y el origen de las tareas que delegó otro servidor.
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { cancelTask, createTask, getServerAdmin, listTasks } from "../../lib/admin-api";
+import { cancelTask, createTask, getCollaboration, getServerAdmin, listTasks, setCollaboration } from "../../lib/admin-api";
 import type { ServerCapabilities } from "../../lib/admin-protocol";
 import { relativeTime } from "../../lib/notifications-model";
 import { TASK_LIMITS, checkTaskRequest, isTerminalTask, type AgentTask, type TaskStatus } from "../../lib/tasks-protocol";
@@ -17,6 +18,7 @@ import {
   isHermesProfile,
   listedAgents,
   runtimeOf,
+  taskOrigin,
   taskSendBlock,
 } from "./agents-model";
 import { ErrorLine, inputClass, useAction } from "./parts";
@@ -91,7 +93,7 @@ function AgentRow({ agent, selected, now, onSelect }: { agent: Agent; selected: 
   );
 }
 
-function TaskItem({ task, cancelling, onCancel }: { task: AgentTask; cancelling: boolean; onCancel: () => void }) {
+function TaskItem({ task, origin, cancelling, onCancel }: { task: AgentTask; origin: string | null; cancelling: boolean; onCancel: () => void }) {
   return (
     <li data-testid="task-item" data-task-id={task.id} className="space-y-1 border border-line p-2">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -100,6 +102,11 @@ function TaskItem({ task, cancelling, onCancel }: { task: AgentTask; cancelling:
         </p>
         <Chip testId="task-status" info={{ label: TASK_STATUS_LABELS[task.status], color: TASK_STATUS_COLORS[task.status] }} />
       </div>
+      {origin && (
+        <p data-testid="task-origin" className="text-[11px] uppercase tracking-[0.12em] text-accent">
+          {origin}
+        </p>
+      )}
       {/* El resultado se muestra siempre, también si falló o se canceló: el agente pudo hacer parte. */}
       <p data-testid="task-result" className="whitespace-pre-wrap break-words text-[11px] text-ink-dim">
         {task.result ?? (isTerminalTask(task.status) ? "Sin resultado." : "Sin resultado todavía.")}
@@ -172,12 +179,14 @@ function NewTaskForm({ building, profile, onCreated }: { building: Building; pro
 function AgentDetail({
   agent,
   building,
+  buildings,
   isApi,
   capabilities,
   onOpenPermissions,
 }: {
   agent: Agent;
   building: Building;
+  buildings: readonly Building[];
   isApi: boolean;
   capabilities: ServerCapabilities | null;
   onOpenPermissions: () => void;
@@ -283,6 +292,7 @@ function AgentDetail({
                       <TaskItem
                         key={task.id}
                         task={task}
+                        origin={taskOrigin(task, buildings)}
                         cancelling={cancel.pending}
                         onCancel={() => void cancel.run(async () => upsert(await cancelTask(building.id, task.id)))}
                       />
@@ -294,6 +304,51 @@ function AgentDetail({
         </div>
       )}
     </section>
+  );
+}
+
+/**
+ * Interruptor «Colaboración» del servidor: agentes de otros servidores pueden encargarle tareas y los suyos delegar en
+ * otros (con una clave `tasks:delegate`). Apagado por defecto. Apagarlo cancela lo que aún no se envió.
+ */
+function CollaborationSwitch({ buildingId }: { buildingId: string }) {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const save = useAction();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getCollaboration(buildingId, { signal: controller.signal })
+      .then((state) => setEnabled(state.enabled))
+      .catch((caught: unknown) => {
+        if (!isAbort(caught)) setLoadError(errorText(caught));
+      });
+    return () => controller.abort();
+  }, [buildingId]);
+
+  return (
+    <div data-testid="collaboration" className="space-y-1.5 border border-line px-3 py-2">
+      <label className="flex cursor-pointer items-start gap-2.5 text-xs text-ink">
+        <input
+          type="checkbox"
+          data-testid="collaboration-toggle"
+          className="mt-0.5 size-4 accent-[var(--color-accent)]"
+          checked={enabled === true}
+          disabled={enabled === null || save.pending}
+          onChange={(event) => {
+            const next = event.target.checked;
+            void save.run(async () => setEnabled((await setCollaboration(buildingId, next)).enabled));
+          }}
+        />
+        <span>
+          <span className="block font-semibold">Colaboración</span>
+          <span className="block text-[11px] text-ink-dim">
+            Otros servidores con «Colaboración» activa pueden encargar tareas a los agentes de este, y los de este delegar en ellos con una clave «Delegar tareas a otros servidores». Recibir también exige el permiso «Tareas». Al apagarla se cancela lo que aún no se envió.
+          </span>
+        </span>
+      </label>
+      <ErrorLine message={loadError ?? save.error} />
+    </div>
   );
 }
 
@@ -346,6 +401,7 @@ export default function AgentsView({ world, isApi, onOpenPermissions }: { world:
         ))}
       </select>
       <ErrorLine message={capsError} />
+      {building && isApi && <CollaborationSwitch key={building.id} buildingId={building.id} />}
 
       {building && agents.length === 0 && (
         <p data-testid="agents-empty" className="border border-line p-4 text-center text-xs text-ink-dim">
@@ -361,7 +417,7 @@ export default function AgentsView({ world, isApi, onOpenPermissions }: { world:
       )}
 
       {building && agent && (
-        <AgentDetail key={`${building.id}:${agent.id}`} agent={agent} building={building} isApi={isApi} capabilities={capabilities} onOpenPermissions={() => onOpenPermissions(building.id)} />
+        <AgentDetail key={`${building.id}:${agent.id}`} agent={agent} building={building} buildings={world.buildings} isApi={isApi} capabilities={capabilities} onOpenPermissions={() => onOpenPermissions(building.id)} />
       )}
     </div>
   );

@@ -34,6 +34,7 @@ import {
   type UpdatesState,
 } from "./admin-protocol";
 import { ApiError, requestJson, type ApiOptions } from "./api-client";
+import { DELEGATION_ROUTES, type CollaborationResponse } from "./delegation-protocol";
 import { TASK_STATUSES, type AgentTask, type TaskCreateRequest } from "./tasks-protocol";
 
 const UNEXPECTED = "Respuesta inesperada del servidor";
@@ -528,4 +529,29 @@ export async function createTask(buildingId: string, request: TaskCreateRequest,
 /** POST /api/buildings/:id/tasks/:taskId/cancel → la tarea en «Cancelando…». */
 export async function cancelTask(buildingId: string, taskId: string, options: ApiOptions = {}): Promise<AgentTask> {
   return taskOf(await requestJson("POST", `/api/buildings/${enc(buildingId)}/tasks/${enc(taskId)}/cancel`, undefined, options));
+}
+
+/* ------------------------------------------------------------------ */
+/* Interruptor «Colaboración» (parte B, contrato: delegation-protocol.ts) */
+/* ------------------------------------------------------------------ */
+
+export function parseCollaboration(v: unknown): CollaborationResponse | null {
+  if (!isRecord(v) || !isString(v["serverId"]) || typeof v["enabled"] !== "boolean") return null;
+  return { serverId: v["serverId"], enabled: v["enabled"] };
+}
+
+function collaborationOf(data: unknown): CollaborationResponse {
+  const parsed = parseCollaboration(data);
+  if (!parsed) throw new ApiError(UNEXPECTED, 200);
+  return parsed;
+}
+
+/** GET /api/buildings/:id/collaboration → si el servidor colabora (apagado por defecto). */
+export async function getCollaboration(buildingId: string, options: ApiOptions = {}): Promise<CollaborationResponse> {
+  return collaborationOf(await requestJson("GET", DELEGATION_ROUTES.collaboration(buildingId), undefined, options));
+}
+
+/** PUT /api/buildings/:id/collaboration. Apagarlo cancela las delegaciones aún no enviadas desde y hacia el servidor. */
+export async function setCollaboration(buildingId: string, enabled: boolean, options: ApiOptions = {}): Promise<CollaborationResponse> {
+  return collaborationOf(await requestJson("PUT", DELEGATION_ROUTES.collaboration(buildingId), { enabled }, options));
 }

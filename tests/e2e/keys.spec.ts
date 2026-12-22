@@ -553,3 +553,22 @@ for (const width of [360, 390, 430]) {
     await capture(page, "secreto");
   });
 }
+
+test("delegar tareas exige elegir el servidor de origen; la fila lo muestra", async ({ page }) => {
+  const { keys } = await openKeys(page, []);
+  await page.getByTestId("keys-new").click();
+  await page.getByTestId("key-name").fill("cron de informes");
+  await page.getByTestId("key-kind-mcp").check();
+  await expect(page.getByTestId("key-origin")).toHaveCount(0);
+  await page.getByTestId("key-scope-tasks:delegate").check();
+  await page.getByTestId("key-submit").click();
+  await expect(page.getByTestId("key-error-origin")).toHaveText("Elige el servidor desde el que delega la clave.");
+  expect(keys.requests.filter((r) => r.method === "POST")).toEqual([]);
+
+  await page.getByTestId("key-origin").selectOption("srv-2");
+  await page.getByTestId("key-submit").click();
+  await expect(page.getByTestId("key-secret")).toBeVisible();
+  expect(keys.requests.find((r) => r.method === "POST")?.body).toEqual({ name: "cron de informes", kind: "mcp", scopes: ["tasks:delegate"], buildingIds: null, originBuildingId: "srv-2", expiresInDays: 90 });
+  await page.getByTestId("key-secret-done").click();
+  await expect(page.getByTestId("key-row-origin")).toContainText("server-2");
+});

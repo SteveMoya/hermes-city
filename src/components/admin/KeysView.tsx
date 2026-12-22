@@ -243,6 +243,15 @@ function KeyRow({
             </ul>
           )}
         </Datum>
+        {keyInfo.scopes.includes("tasks:delegate") && (
+          <Datum label="Delega desde" testId="key-row-origin">
+            {keyInfo.originBuildingId === null ? (
+              <span className="text-ink-dim">Ningún servidor (se borró): crea otra clave</span>
+            ) : (
+              (buildings.find((b) => b.id === keyInfo.originBuildingId)?.name ?? keyInfo.originBuildingId)
+            )}
+          </Datum>
+        )}
         <Datum label={status === "expired" ? "Caducó" : "Caduca"} testId="key-row-expires">
           <time dateTime={keyInfo.expiresAt} title={exactTime(keyInfo.expiresAt)} className="tabular-nums">
             {dateOnly(keyInfo.expiresAt)} · {expiryLabel(keyInfo.expiresAt, now)}
@@ -298,6 +307,7 @@ function CreateForm({ buildings, onCancel, onCreated }: { buildings: readonly Ke
   const action = useAction();
   const nameId = useId();
   const expiryId = useId();
+  const originId = useId();
   const nameRef = useRef<HTMLInputElement>(null);
   const knownIds = useMemo(() => buildings.map((b) => b.id), [buildings]);
   // Los errores aparecen tras el primer intento de envío y se corrigen en vivo.
@@ -392,6 +402,35 @@ function CreateForm({ buildings, onCancel, onCreated }: { buildings: readonly Ke
           </div>
         )}
       </fieldset>
+
+      {draft.scopes.includes("tasks:delegate") && (
+        <div className="border-t border-line pt-3">
+          <label htmlFor={originId} className={labelClass}>
+            Servidor de origen
+          </label>
+          <select
+            id={originId}
+            value={draft.originBuildingId}
+            disabled={action.pending}
+            aria-invalid={errors.origin ? true : undefined}
+            aria-describedby={errors.origin ? "key-error-origin" : undefined}
+            data-testid="key-origin"
+            onChange={(event) => setDraft({ ...draft, originBuildingId: event.target.value })}
+            className={`${inputClass} ${touch}`}
+          >
+            <option value="">Elige un servidor…</option>
+            {buildings.map((building) => (
+              <option key={building.id} value={building.id}>
+                {building.name}
+              </option>
+            ))}
+          </select>
+          <p className="mt-1 text-[11px] text-ink-dim">
+            Las tareas que delegue la clave saldrán siempre de este servidor. Origen y destino necesitan «Colaboración» activa en la pestaña «Agentes».
+          </p>
+          <FieldError field="origin" message={errors.origin} />
+        </div>
+      )}
 
       <fieldset className="border-t border-line pt-3" disabled={action.pending} aria-describedby={errors.servers ? "key-error-servers" : undefined}>
         <legend className={`${labelClass} float-left mb-2 w-full`}>Servidores</legend>
