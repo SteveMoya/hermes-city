@@ -147,9 +147,9 @@ export function pickTarget(candidates: readonly DelegationCandidate[], originId:
 /* Contenido de terceros                                               */
 /* ------------------------------------------------------------------ */
 
-/** Nombre del origen dentro de la marca: sin saltos ni caracteres de control, sin comillas que la cierren, ≤ 80. */
+/** Nombre del origen dentro de la marca: sin saltos, controles ni marcas de dirección (bidi), sin comillas que la cierren, ≤ 80. */
 function cleanName(name: string): string {
-  return Array.from(name.replace(/[\u0000-\u001f\u007f-\u009f«»\[\]]/g, " ").replace(/\s+/g, " ").trim()).slice(0, 80).join("");
+  return Array.from(name.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069«»\[\]]/g, " ").replace(/\s+/g, " ").trim()).slice(0, 80).join("");
 }
 
 /**

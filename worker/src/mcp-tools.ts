@@ -519,7 +519,7 @@ export const MCP_TOOLS: readonly McpTool[] = [
     name: "get_delegated_task",
     scope: "tasks:delegate",
     title: "Estado de una tarea delegada",
-    description: "Estado (sending, queued, running, attention, done, cancelling, cancelled, failed) y resultado de una tarea que delegó esta clave desde su servidor de origen. Úsala para esperar el resultado.",
+    description: "Estado (sending, queued, running, attention, done, cancelling, cancelled, failed) y resultado de una tarea delegada desde el servidor de origen de esta clave (por esta clave o por otra con el mismo origen). Úsala para esperar el resultado.",
     inputSchema: {
       type: "object",
       properties: { taskId: { type: "string", pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", description: "Campo `id` de la tarea que devolvió delegate_task." } },

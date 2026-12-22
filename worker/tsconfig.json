@@ -76,6 +76,8 @@
     "../tests/unit/delegation-keys.test.ts",
     "../tests/unit/delegation-protocol.test.ts",
     "../tests/unit/delegation-rest.test.ts",
+    "../tests/unit/delegation-probes.test.ts",
+    "../tests/unit/delegation-migration.test.ts",
     "../tests/unit/tasks-do.test.ts"
   ]
 }

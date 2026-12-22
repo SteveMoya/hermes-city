@@ -64,6 +64,11 @@ describe("markDelegatedBody", () => {
     expect(header.match(/\]/g)).toHaveLength(1);
   });
 
+  it("ataque: un nombre con marcas de dirección (bidi) no puede reordenar la marca", () => {
+    const header = markDelegatedBody("abc\u202Edcba\u2066x\u200F", "srv-1", "B").split("\n\n")[0] ?? "";
+    expect(header).not.toMatch(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/);
+  });
+
   it("con las instrucciones más largas y un nombre largo cabe en el límite del connector", () => {
     const marked = markDelegatedBody("n".repeat(500), "a".repeat(64), "b".repeat(DELEGATION_LIMITS.bodyMax));
     expect(marked.length).toBeLessThanOrEqual(TASK_LIMITS.bodyMax);
