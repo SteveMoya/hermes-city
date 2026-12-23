@@ -6,6 +6,7 @@ import { labelClass } from "../../ConnectorPanel";
 import { ConfirmNameChip, ErrorLine, inputClass, useAction } from "../parts";
 import { CACHE_CLEAN_INFO, autoUpdateHourLabel, type Availability } from "./model";
 import { ActionButton, MeasuredAt, TypedConfirm, tableWrap } from "./parts";
+import { DownloadIcon, SearchIcon, SweepIcon } from "./icons";
 import type { TabActions } from "./types";
 
 export default function UpdatesTab({
@@ -107,6 +108,7 @@ export default function UpdatesTab({
 
       <div className="flex flex-wrap items-center gap-2">
         <ActionButton testId="btn-check-updates" enabled={canRun} reason={reason} onClick={() => trigger({ action: "updates.check" })}>
+          <SearchIcon />
           Buscar actualizaciones
         </ActionButton>
         <ActionButton
@@ -116,6 +118,7 @@ export default function UpdatesTab({
           reason={reason ?? (pending === 0 ? "No hay actualizaciones pendientes que aplicar." : null)}
           onClick={() => setConfirming(true)}
         >
+          <DownloadIcon />
           Aplicar actualizaciones
         </ActionButton>
       </div>
@@ -136,6 +139,7 @@ export default function UpdatesTab({
           reason={reason ?? (cacheInfo === null ? "No hay un gestor de paquetes compatible en este servidor." : null)}
           onClick={() => setConfirmingCache(true)}
         >
+          <SweepIcon />
           Liberar caché
         </ActionButton>
       </fieldset>
@@ -159,6 +163,7 @@ export default function UpdatesTab({
           reason={reason}
           onClick={() => setConfirmingConnector(true)}
         >
+          <DownloadIcon />
           Actualizar el connector
         </ActionButton>
       </fieldset>

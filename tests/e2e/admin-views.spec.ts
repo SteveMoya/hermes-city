@@ -449,6 +449,28 @@ test("la vista pública NO tiene campanita ni vistas de administración ni pide 
   expect(mock.requests.filter((r) => /notifications|\/admin|\/actions|\/settings/.test(r.path))).toEqual([]);
 });
 
+test("S7: «Acciones recientes» va en una columna lateral en pantalla ancha", async ({ page }) => {
+  const errors = trackErrors(page);
+  await open(page);
+  await openAdminView(page);
+  const aside = page.getByRole("complementary", { name: "Acciones recientes" });
+  await expect(aside).toHaveAttribute("data-testid", "actions-aside");
+  await expect(aside.getByTestId("action-history")).toBeVisible();
+
+  const main = await page.getByTestId("admin-main").boundingBox();
+  const side = await aside.boundingBox();
+  const tablist = await page.getByRole("tablist").boundingBox();
+  expect(main && side && tablist).toBeTruthy();
+  if (!main || !side || !tablist) return;
+  // A la derecha del panel, más estrecha que él, y empieza a la altura de las pestañas (no debajo).
+  expect(side.x).toBeGreaterThanOrEqual(main.x + main.width);
+  expect(side.width).toBeLessThan(main.width);
+  expect(side.y).toBeLessThan(tablist.y + tablist.height);
+  // Columna con scroll propio.
+  expect(await aside.evaluate((el) => getComputedStyle(el).overflowY)).toBe("auto");
+  expect(errors).toEqual([]);
+});
+
 test.describe("móvil 414×896", () => {
   test.use({ viewport: { width: 414, height: 896 } });
 
@@ -488,6 +510,25 @@ test.describe("móvil 414×896", () => {
     await noPageScroll();
     await page.getByTestId("tab-power").click();
     await noPageScroll();
+    expect(errors).toEqual([]);
+  });
+
+  test("S7: «Acciones recientes» queda debajo del panel y sin scroll horizontal", async ({ page }) => {
+    const errors = trackErrors(page);
+    await installMockApi(page, { authed: true, buildings: [makeBuilding(1, { connector: ONLINE })] });
+    await page.goto("/?source=api");
+    await ready(page);
+    await openAdminView(page);
+
+    const aside = page.getByRole("complementary", { name: "Acciones recientes" });
+    await expect(aside.getByTestId("action-history")).toBeAttached();
+    const main = await page.getByTestId("admin-main").boundingBox();
+    const side = await aside.boundingBox();
+    expect(main && side).toBeTruthy();
+    if (!main || !side) return;
+    expect(side.y).toBeGreaterThanOrEqual(main.y + main.height);
+    expect(side.x + side.width).toBeLessThanOrEqual(414);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     expect(errors).toEqual([]);
   });
 });

@@ -184,75 +184,87 @@ export default function ServerAdminView({ building, initialTab = "updates" }: { 
   const common = { serverName: building.name, busy: busy || reboot.phase !== "idle", request, trigger };
   const running = active && !isFinalStatus(active.status) ? active : null;
 
+  // En pantallas anchas (lg, donde el diálogo ya mide max-w-4xl) las acciones recientes pasan a una
+  // columna lateral con scroll propio; en móvil siguen debajo del panel.
   return (
-    <div className="space-y-3" data-testid="admin-view">
-      {!availability.enabled && bundle && (
-        <div role="note" data-testid="readonly-notice" className="border border-line px-3 py-2 text-xs text-ink-dim">
-          <p className="font-semibold uppercase tracking-[0.12em] text-ink">Solo lectura</p>
-          <p className="mt-1">{availability.reason}</p>
-          <p className="mt-1">Verás la última medición disponible, pero los botones de acción permanecen deshabilitados.</p>
-        </div>
-      )}
-      <ErrorLine message={loadError} />
-      <ErrorLine message={error} />
-      {running && (
-        <p role="status" data-testid="action-running" className="border border-accent px-3 py-1.5 text-xs text-accent">
-          {ACTION_LABELS[running.action]}: {running.status === "pending" ? "en cola" : "en curso"}…
-        </p>
-      )}
+    <div className={bundle ? "lg:grid lg:grid-cols-[minmax(0,1fr)_15rem] lg:items-start lg:gap-4" : ""} data-testid="admin-view">
+      <div className="min-w-0 space-y-3" data-testid="admin-main">
+        {!availability.enabled && bundle && (
+          <div role="note" data-testid="readonly-notice" className="border border-line px-3 py-2 text-xs text-ink-dim">
+            <p className="font-semibold uppercase tracking-[0.12em] text-ink">Solo lectura</p>
+            <p className="mt-1">{availability.reason}</p>
+            <p className="mt-1">Verás la última medición disponible, pero los botones de acción permanecen deshabilitados.</p>
+          </div>
+        )}
+        <ErrorLine message={loadError} />
+        <ErrorLine message={error} />
+        {running && (
+          <p role="status" data-testid="action-running" className="border border-accent px-3 py-1.5 text-xs text-accent">
+            {ACTION_LABELS[running.action]}: {running.status === "pending" ? "en cola" : "en curso"}…
+          </p>
+        )}
 
-      <div role="tablist" aria-label="Administración del servidor" className="flex gap-1 overflow-x-auto overflow-y-hidden border-b border-line">
-        {VIEW_TABS.map((t) => (
-          <button
-            key={t.id}
-            id={`${baseId}-tab-${t.id}`}
-            type="button"
-            role="tab"
-            data-testid={`tab-${t.id}`}
-            aria-selected={tab === t.id}
-            aria-controls={`${baseId}-panel-${t.id}`}
-            tabIndex={tab === t.id ? 0 : -1}
-            onClick={() => setTab(t.id)}
-            onKeyDown={onTabKey}
-            className={`relative shrink-0 px-3 py-1.5 text-[11px] uppercase tracking-[0.1em] after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 ${tab === t.id ? "text-accent after:bg-accent" : "text-ink-dim after:bg-transparent hover:text-ink"}`}
-          >
-            {t.label}
-          </button>
-        ))}
+        <div role="tablist" aria-label="Administración del servidor" className="flex gap-1 overflow-x-auto overflow-y-hidden border-b border-line">
+          {VIEW_TABS.map((t) => (
+            <button
+              key={t.id}
+              id={`${baseId}-tab-${t.id}`}
+              type="button"
+              role="tab"
+              data-testid={`tab-${t.id}`}
+              aria-selected={tab === t.id}
+              aria-controls={`${baseId}-panel-${t.id}`}
+              tabIndex={tab === t.id ? 0 : -1}
+              onClick={() => setTab(t.id)}
+              onKeyDown={onTabKey}
+              className={`relative shrink-0 px-3 py-1.5 text-[11px] uppercase tracking-[0.1em] after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 ${tab === t.id ? "text-accent after:bg-accent" : "text-ink-dim after:bg-transparent hover:text-ink"}`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {!bundle && !loadError && (
+          <p role="status" className="text-xs text-ink-dim">
+            Cargando…
+          </p>
+        )}
+        {bundle &&
+          VIEW_TABS.map((t) => (
+            <div key={t.id} id={`${baseId}-panel-${t.id}`} role="tabpanel" aria-labelledby={`${baseId}-tab-${t.id}`} hidden={tab !== t.id} tabIndex={0} data-testid={`panel-${t.id}`} className="pt-1">
+              {tab === t.id && t.id === "updates" && (
+                <UpdatesTab
+                  {...common}
+                  bundle={bundle}
+                  availability={availability}
+                  connectorVersion={building.connector?.version ?? null}
+                  onSettings={(settings) => setBundle({ ...bundle, settings })}
+                />
+              )}
+              {tab === t.id && t.id === "security" && <SecurityTab {...common} bundle={bundle} availability={availability} />}
+              {tab === t.id && t.id === "processes" && <ProcessesTab {...common} bundle={bundle} availability={availability} refresh={refreshProcesses} />}
+              {tab === t.id && t.id === "storage" && <StorageTab {...common} buildingId={building.id} availability={availability} />}
+              {tab === t.id && t.id === "power" && <PowerTab {...common} bundle={bundle} availability={availability} rebootPhase={reboot.phase} />}
+              {tab === t.id && t.id === "permissions" && (
+                <PermissionsTab
+                  building={building}
+                  capabilities={bundle.capabilities}
+                  onSaved={(capabilities) => setBundle((prev) => (prev ? { ...prev, capabilities } : prev))}
+                />
+              )}
+            </div>
+          ))}
       </div>
 
-      {!bundle && !loadError && (
-        <p role="status" className="text-xs text-ink-dim">
-          Cargando…
-        </p>
+      {bundle && (
+        <aside
+          aria-label="Acciones recientes"
+          data-testid="actions-aside"
+          className="mt-5 min-w-0 lg:sticky lg:top-0 lg:mt-0 lg:max-h-[calc(92dvh-7rem)] lg:overflow-y-auto lg:overscroll-contain lg:border-l lg:border-line lg:pl-4"
+        >
+          <ActionHistory actions={bundle.actions} />
+        </aside>
       )}
-      {bundle &&
-        VIEW_TABS.map((t) => (
-          <div key={t.id} id={`${baseId}-panel-${t.id}`} role="tabpanel" aria-labelledby={`${baseId}-tab-${t.id}`} hidden={tab !== t.id} tabIndex={0} data-testid={`panel-${t.id}`} className="pt-1">
-            {tab === t.id && t.id === "updates" && (
-              <UpdatesTab
-                {...common}
-                bundle={bundle}
-                availability={availability}
-                connectorVersion={building.connector?.version ?? null}
-                onSettings={(settings) => setBundle({ ...bundle, settings })}
-              />
-            )}
-            {tab === t.id && t.id === "security" && <SecurityTab {...common} bundle={bundle} availability={availability} />}
-            {tab === t.id && t.id === "processes" && <ProcessesTab {...common} bundle={bundle} availability={availability} refresh={refreshProcesses} />}
-            {tab === t.id && t.id === "storage" && <StorageTab {...common} buildingId={building.id} availability={availability} />}
-            {tab === t.id && t.id === "power" && <PowerTab {...common} bundle={bundle} availability={availability} rebootPhase={reboot.phase} />}
-            {tab === t.id && t.id === "permissions" && (
-              <PermissionsTab
-                building={building}
-                capabilities={bundle.capabilities}
-                onSaved={(capabilities) => setBundle((prev) => (prev ? { ...prev, capabilities } : prev))}
-              />
-            )}
-          </div>
-        ))}
-
-      {bundle && <ActionHistory actions={bundle.actions} />}
     </div>
   );
 }

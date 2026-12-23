@@ -4,6 +4,7 @@ import type { ServerAdminBundle } from "../../../lib/admin-protocol";
 import type { Availability, RebootPhase } from "./model";
 import { ConfirmNameChip } from "../parts";
 import { ActionButton, TypedConfirm } from "./parts";
+import { RestartIcon } from "./icons";
 import type { TabActions } from "./types";
 
 export default function PowerTab({
@@ -37,6 +38,7 @@ export default function PowerTab({
       )}
       <div className="flex flex-wrap items-center gap-2">
         <ActionButton testId="btn-reboot" variant="danger" enabled={canRun} reason={reason} onClick={() => setConfirming(true)}>
+          <RestartIcon />
           Reiniciar
         </ActionButton>
       </div>

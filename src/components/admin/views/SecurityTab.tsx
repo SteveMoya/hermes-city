@@ -5,6 +5,7 @@ import { labelClass } from "../../ConnectorPanel";
 import { ConfirmNameChip } from "../parts";
 import type { Availability } from "./model";
 import { ActionButton, MeasuredAt, TypedConfirm, exactTime, tableWrap } from "./parts";
+import { PackageIcon, ShieldIcon } from "./icons";
 import type { TabActions } from "./types";
 
 /** Fase local de la instalación: la acción tarda minutos y se sigue aquí además del historial. */
@@ -53,10 +54,12 @@ export default function SecurityTab({
       )}
       <div className="flex flex-wrap items-center gap-2">
         <ActionButton testId="btn-av-scan" enabled={canRun} reason={reason} variant="primary" onClick={() => trigger({ action: "av.scan" })}>
+          <ShieldIcon />
           Escanear en busca de virus
         </ActionButton>
         {unavailable && (
           <ActionButton testId="btn-install-clamav" enabled={canInstall} reason={installReason} onClick={() => setConfirming(true)}>
+            <PackageIcon />
             {installing ? "Instalando…" : "Instalar ClamAV"}
           </ActionButton>
         )}

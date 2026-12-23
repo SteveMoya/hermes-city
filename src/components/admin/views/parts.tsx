@@ -141,7 +141,7 @@ export function ActionHistory({ actions }: { actions: readonly ActionRecord[] })
   // El sondeo automático de procesos (cada 10 s) taparía el resto: solo se muestran sus fallos.
   const shown = actions.filter((a) => !(a.action === "proc.list" && a.status === "ok"));
   return (
-    <section aria-labelledby="action-history-title" data-testid="action-history" className="mt-5 space-y-2">
+    <section aria-labelledby="action-history-title" data-testid="action-history" className="space-y-2">
       <h3 id="action-history-title" className={labelClass}>
         Acciones recientes
       </h3>

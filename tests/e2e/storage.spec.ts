@@ -70,6 +70,45 @@ test("auditoría: mide, enseña uso con su hora y los mayores consumidores", asy
   expect(errors).toEqual([]);
 });
 
+test("S8: apartados con título e índice, anillo usado/libre y una barra por directorio", async ({ page }) => {
+  const errors = trackErrors(page);
+  await openStorage(page);
+  const panel = page.getByTestId("panel-storage");
+  const titles = ["Resumen", "Directorios más grandes", "Archivos más grandes", "Explorador", "Editor"];
+
+  // Índice y apartados existen antes de medir; sin datos no hay gráficos.
+  for (const title of titles) {
+    await expect(panel.getByRole("heading", { level: 3, name: title, exact: true })).toBeVisible();
+    await expect(page.getByTestId("storage-index").getByRole("link", { name: title, exact: true })).toBeVisible();
+  }
+  await expect(page.getByTestId("storage-donut")).toHaveCount(0);
+  await expect(page.getByTestId("storage-dir-bar")).toHaveCount(0);
+
+  await page.getByTestId("btn-storage-audit").click();
+  await expect(page.getByTestId("storage-audit")).toBeVisible();
+
+  // Anillo: rol img y un aria-label con el porcentaje y las cifras; el centro lo dice en texto.
+  const donut = page.getByTestId("storage-donut");
+  await expect(donut).toHaveAttribute("role", "img");
+  await expect(donut).toHaveAttribute("aria-label", "Uso de /: 79 % usado, 31.4 GiB de 40.0 GiB; 8.6 GiB libres");
+  await expect(donut).toContainText("79 %");
+  await expect(page.getByTestId("storage-percent")).toHaveText("79 %");
+
+  // Barras: una por directorio, con tamaño y parte del usado en texto; la mayor ocupa todo el ancho.
+  const bars = page.getByTestId("storage-dir-bar");
+  await expect(bars).toHaveCount(4);
+  await expect(bars.first()).toContainText("/var/lib/docker");
+  await expect(bars.first()).toContainText("9.4 GiB · 30 %");
+  await expect(bars.first().locator("rect").nth(1)).toHaveAttribute("width", "100");
+  await expect(page.getByTestId("storage-dirs")).toHaveAttribute("role", "img");
+  await expect(page.getByTestId("storage-dirs")).toHaveAttribute("aria-label", /\/var\/log 6\.1 GiB \(19 %\)/);
+
+  // El índice lleva al apartado y le da el foco.
+  await page.getByTestId("storage-index").getByRole("link", { name: "Editor", exact: true }).click();
+  await expect(panel.getByRole("heading", { level: 3, name: "Editor", exact: true })).toBeFocused();
+  expect(errors).toEqual([]);
+});
+
 test("explorador: navega carpetas, sube un nivel y descarga un fichero", async ({ page }) => {
   const errors = trackErrors(page);
   await openStorage(page);
