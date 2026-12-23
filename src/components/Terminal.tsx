@@ -175,6 +175,8 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
   const [atBottom, setAtBottom] = useState(true);
   // La casilla se desmonta al abrir la sesión: su valor se lee de aquí, no del DOM.
   const confirmedRef = useRef(confirmed);
+  /** Sesión en la que ya se escribió `launch`: un `term.ready` repetido no lo vuelve a escribir. */
+  const launchedRef = useRef<string | null>(null);
   confirmedRef.current = confirmed;
 
   const titleId = useId();
@@ -381,7 +383,10 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
         setSession(info);
         term.writeln(`${DIM}Sesión ${info.sessionId} abierta. Todo queda en la auditoría.${RESET}`);
         if (mode === "pty") term.focus();
-        if (mode === "pty" && launch && isSafeLaunch(launch)) client.input(`${launch}\r`);
+        if (mode === "pty" && launch && isSafeLaunch(launch) && launchedRef.current !== info.sessionId) {
+          launchedRef.current = info.sessionId;
+          client.input(`${launch}\r`);
+        }
       },
       onOutput: (bytes) => term.write(bytes),
       onExit: (code, reason) => {

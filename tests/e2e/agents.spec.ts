@@ -84,6 +84,10 @@ test("perfil de Hermes: abre la terminal completa con el agente y no hay formula
   await page.getByTestId("terminal-pty-open").click();
   await expect(dialog).toHaveAttribute("data-phase", "ready");
   await expect.poll(() => typed(term)).toBe("hermes -p default\r");
+  // Un term.ready repetido en la misma sesión no vuelve a escribir el comando.
+  term.send({ type: "term.ready", sessionId: "sess-e2e", mode: "pty", allowlist: [], idleTimeoutSec: 600 });
+  await page.waitForTimeout(500);
+  expect(typed(term)).toBe("hermes -p default\r");
   expect(term.received.find((m) => m["type"] === "term.open")).toMatchObject({ mode: "pty", confirm: true });
   // La pestaña ya no consulta tareas.
   expect(mock.requests.filter((r) => r.path.endsWith("/tasks"))).toEqual([]);

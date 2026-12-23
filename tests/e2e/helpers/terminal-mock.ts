@@ -10,6 +10,8 @@ export interface TerminalMock {
   output: (text: string) => void;
   /** Envía `count` líneas numeradas: «<prefix> 1», «<prefix> 2»… */
   outputLines: (count: number, prefix: string) => void;
+  /** Envía un mensaje cualquiera del servidor a todas las sesiones abiertas. */
+  send: (message: Record<string, unknown>) => void;
 }
 
 function toBase64(text: string): string {
@@ -34,6 +36,9 @@ export async function installTerminalMock(page: Page, options: { linesPerExec?: 
       for (const ws of sockets) ws.send(JSON.stringify({ type: "term.output", b64: toBase64(text) }));
     },
     outputLines: (count, prefix) => mock.output(numberedLines(count, prefix)),
+    send: (message) => {
+      for (const ws of sockets) ws.send(JSON.stringify(message));
+    },
   };
 
   await page.routeWebSocket(/\/ws\/terminal/, (ws) => {
