@@ -42,6 +42,7 @@ import {
   parseMetricsEvent,
   parseMoveAgent,
   parseNotificationsQuery,
+  parseNotificationsClearRead,
   parseNotificationsRead,
   parsePatchAgent,
   parsePatchBuilding,
@@ -603,6 +604,15 @@ app.post("/api/notifications/read", async (c) => {
   if (!parsed.ok) return badRequest(c, parsed);
   const store = adminRepo(c.env);
   await store.markRead(c.env.WORLD_ID, parsed.value.ids, parsed.value.all, new Date().toISOString());
+  return c.json(await store.listNotifications(c.env.WORLD_ID, { unreadOnly: false, limit: 50 }));
+});
+
+// Botón de la papelera de la campanita: borra las leídas. Solo personas (sin regla en key-scopes → 403 a las claves).
+app.post("/api/notifications/clear-read", async (c) => {
+  const parsed = parseNotificationsClearRead(await readJson(c));
+  if (!parsed.ok) return badRequest(c, parsed);
+  const store = adminRepo(c.env);
+  await store.deleteRead(c.env.WORLD_ID);
   return c.json(await store.listNotifications(c.env.WORLD_ID, { unreadOnly: false, limit: 50 }));
 });
 

@@ -41,6 +41,7 @@ describe("matchKeyRoute: lista blanca exacta de método + ruta", () => {
     ["POST", "/api/connectors/token"],
     ["POST", "/api/connectors/c1/revoke"],
     ["POST", "/api/notifications/read"],
+    ["POST", "/api/notifications/clear-read"],
     ["POST", "/api/ingest/metrics"],
     ["GET", "/ws/world"],
     ["GET", "/ws/terminal"],

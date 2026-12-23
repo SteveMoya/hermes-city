@@ -151,6 +151,7 @@ const CASES: Case[] = [
   { route: "GET /api/delegation/tasks/:taskId", path: "/api/delegation/tasks/4b6f0c2e-1d2a-4c3b-9e8f-0a1b2c3d4e5f", scope: "tasks:delegate" },
   { route: "GET /api/notifications", path: "/api/notifications", scope: "read" },
   { route: "POST /api/notifications/read", path: "/api/notifications/read", body: { all: true }, scope: null },
+  { route: "POST /api/notifications/clear-read", path: "/api/notifications/clear-read", body: {}, scope: null },
   { route: "GET /api/audit", path: "/api/audit", scope: "audit" },
   { route: "GET /ws/world", path: "/ws/world", upgrade: true, scope: null },
   { route: "GET /ws/terminal", path: `/ws/terminal?buildingId=${B}`, upgrade: true, scope: null },

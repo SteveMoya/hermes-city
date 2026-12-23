@@ -664,6 +664,10 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
       const list = admin.notifications.filter((n) => !onlyUnread || n.readAt === null);
       return json(route, 200, { notifications: list, unreadCount: admin.notifications.filter((n) => n.readAt === null).length });
     }
+    if (path === "/api/notifications/clear-read" && method === "POST") {
+      admin.notifications = admin.notifications.filter((n) => n.readAt === null);
+      return json(route, 200, { notifications: admin.notifications, unreadCount: admin.notifications.length });
+    }
     if (path === "/api/notifications/read" && method === "POST") {
       const input = body as { ids?: string[]; all?: boolean } | null;
       const at = new Date().toISOString();

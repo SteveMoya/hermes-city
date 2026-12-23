@@ -366,6 +366,7 @@ recibe 403. Contratos de cuerpo y respuesta en `src/lib/protocol.ts`, `src/lib/a
 | `GET /api/buildings/:id/tasks` · `POST /api/buildings/:id/tasks` · `POST …/tasks/:taskId/cancel` | Solo humano | Tareas a los perfiles de Hermes: `{tasks}` (las 50 más recientes, descifradas), `{profile, title, body}` → 201 `{task}`, cancelar → `{task}` (ver «Tareas a agentes») |
 | `GET /api/notifications?unread=1&limit=50` | Adm · Clave `read` | Campana: `{notifications, unreadCount}` |
 | `POST /api/notifications/read` | Adm | `{ids}` o `{all:true}` |
+| `POST /api/notifications/clear-read` | Adm | `{}`: borra las leídas del mundo (papelera de la campanita); las claves de agente reciben 403 |
 | `GET /api/audit?buildingId=…&limit=…` | Adm · Clave `audit` | Auditoría descifrada, más reciente primero |
 | `GET`/`POST /api/keys` · `POST /api/keys/:id/revoke` · `PUT /api/keys/:id/pty/:buildingId` | Solo humano | Claves de agente y concesión de la PTY por servidor |
 | `GET`/`PUT /api/buildings/:id/collaboration` | Solo humano | Interruptor «Colaboración»: `{serverId, enabled}`; `PUT {enabled}` (auditado `permission.update`, `colaboración=sí\|no`) |
@@ -457,7 +458,7 @@ Fase 5 (migración 0007) y ampliaciones posteriores. Contrato en `src/lib/admin-
 - **Notificaciones (campana).** Solo las genera el Worker, en `notifications`: `updates.available`,
   `updates.applied`, `security.infected`, `security.scan_failed`, `server.offline`, `server.online`,
   `server.reboot_required`, `action.failed` y `permission.changed`, con severidad `info`, `warn` o `critical` y como mucho
-  500 por servidor. Se leen con `GET /api/notifications` y se marcan con `POST /api/notifications/read`;
+  500 por servidor. Se leen con `GET /api/notifications` y se marcan con `POST /api/notifications/read`; la papelera de la campanita borra las leídas con `POST /api/notifications/clear-read`;
   no viajan por WebSocket.
 - **Almacenamiento.** `POST /api/buildings/:id/storage` reutiliza el cable de acciones
   (`storage.audit|list|read|text|write|remove` como `action`, respuesta en `action.result.data`), pero

@@ -372,6 +372,7 @@ export type WorkerActionMessage =
 //   PUT  /api/buildings/:id/settings           ServerSettings → ServerSettings
 //   GET  /api/notifications?unread=1&limit=50  → NotificationList
 //   POST /api/notifications/read               {ids?: string[], all?: boolean} → NotificationList
+//   POST /api/notifications/clear-read         {} → NotificationList (borra las leídas)
 //
 // Todas se auditan como el resto de mutaciones; nada de esto llega a la vista pública.
 

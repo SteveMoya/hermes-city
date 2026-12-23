@@ -9,6 +9,7 @@ import {
   markRead,
   newNotificationIds,
   relativeTime,
+  removeRead,
   sortNewestFirst,
   unreadCount,
 } from "../../src/lib/notifications-model";
@@ -92,6 +93,14 @@ describe("markRead (optimista)", () => {
     const list = [note("a"), note("b", { readAt: "2026-11-26T12:01:00.000Z" }), note("c")];
     expect(markRead(list, { ids: ["a"] }, at).map((n) => n.readAt)).toEqual([at, "2026-11-26T12:01:00.000Z", null]);
     expect(markRead(list, { all: true }, at).map((n) => n.readAt)).toEqual([at, "2026-11-26T12:01:00.000Z", at]);
+  });
+});
+
+describe("removeRead (papelera, optimista)", () => {
+  it("quita solo las leídas y conserva el orden de las demás", () => {
+    const list = [note("a"), note("b", { readAt: "2026-11-26T12:01:00.000Z" }), note("c")];
+    expect(removeRead(list).map((n) => n.id)).toEqual(["a", "c"]);
+    expect(removeRead([note("x", { readAt: "2026-11-26T12:01:00.000Z" })])).toEqual([]);
   });
 });
 

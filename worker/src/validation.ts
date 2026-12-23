@@ -587,6 +587,14 @@ export function parseNotificationsRead(body: unknown): Result<{ ids: string[]; a
   return ok({ ids: ids ?? [], all: all === true });
 }
 
+/** POST /api/notifications/clear-read: cuerpo `{}` sin campos (borra todas las leídas del mundo). */
+export function parseNotificationsClearRead(body: unknown): Result<Record<string, never>> {
+  if (!isObject(body)) return fail("El cuerpo debe ser un objeto JSON");
+  const extra = Object.keys(body)[0];
+  if (extra !== undefined) return fail(`Campo no admitido: ${extra}`);
+  return ok({});
+}
+
 /** Id de acción o de notificación en una ruta (el de acción nace de crypto.randomUUID()). */
 export function isValidActionId(value: unknown): value is string {
   return typeof value === "string" && NOTIFICATION_ID.test(value);

@@ -385,6 +385,11 @@ export class D1AdminRepository {
     return row?.n ?? 0;
   }
 
+  /** Borra las notificaciones ya leídas del mundo; las no leídas se quedan. */
+  async deleteRead(worldId: string): Promise<void> {
+    await this.db.prepare(`DELETE FROM notifications WHERE read_at IS NOT NULL AND building_id IN (${BUILDING_IN_WORLD})`).bind(worldId).run();
+  }
+
   /** Marca como leídas (las ya leídas conservan su hora). */
   async markRead(worldId: string, ids: readonly string[], all: boolean, at: string): Promise<void> {
     if (all) {

@@ -426,6 +426,13 @@ export async function listNotifications(query: { unread?: boolean; limit?: numbe
   return parsed;
 }
 
+/** POST /api/notifications/clear-read {} → lista actualizada, ya sin las leídas. */
+export async function clearReadNotifications(options: ApiOptions = {}): Promise<NotificationList> {
+  const parsed = parseNotificationList(await call("POST", "/api/notifications/clear-read", {}, options));
+  if (!parsed) throw new ApiError(UNEXPECTED, 200);
+  return parsed;
+}
+
 /** POST /api/notifications/read {ids?, all?} → lista actualizada. */
 export async function markNotificationsRead(target: { ids?: string[]; all?: boolean }, options: ApiOptions = {}): Promise<NotificationList> {
   const parsed = parseNotificationList(await call("POST", "/api/notifications/read", target, options));

@@ -7,6 +7,7 @@ import {
   getAction,
   getServerAdmin,
   listNotifications,
+  clearReadNotifications,
   markNotificationsRead,
   pollAction,
   requestAction,
@@ -83,13 +84,17 @@ describe("rutas y cabeceras", () => {
     expect(b.calls[0]?.url).toBe("/api/buildings/b1/settings");
 
     const list = { notifications: [], unreadCount: 0 };
-    const c = fakeFetch({ status: 200, body: list }, { status: 200, body: list });
+    const c = fakeFetch({ status: 200, body: list }, { status: 200, body: list }, { status: 200, body: list });
     await listNotifications({ unread: true, limit: 50 }, { fetchImpl: c.fetchImpl });
     expect(c.calls[0]?.url).toBe("/api/notifications?unread=1&limit=50");
     await markNotificationsRead({ all: true }, { fetchImpl: c.fetchImpl });
     expect(c.calls[1]?.url).toBe("/api/notifications/read");
     expect(c.calls[1]?.init.method).toBe("POST");
     expect(JSON.parse(String(c.calls[1]?.init.body))).toEqual({ all: true });
+    expect(await clearReadNotifications({ fetchImpl: c.fetchImpl })).toEqual(list);
+    expect(c.calls[2]?.url).toBe("/api/notifications/clear-read");
+    expect(c.calls[2]?.init.method).toBe("POST");
+    expect(JSON.parse(String(c.calls[2]?.init.body))).toEqual({});
   });
 });
 

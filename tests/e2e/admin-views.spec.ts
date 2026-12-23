@@ -74,6 +74,32 @@ test("campanita: contador, lista con severidad, marcar leídas, Escape y foco", 
   expect(errors).toEqual([]);
 });
 
+test("campanita: la papelera borra las leídas y deja las no leídas", async ({ page }) => {
+  const errors = trackErrors(page);
+  const mock = await installMockApi(page, { authed: true, buildings: [makeBuilding(1, { connector: ONLINE })] });
+  mock.admin.notifications = [
+    makeNotification(1, { id: "n-a", title: "Sin leer" }),
+    makeNotification(2, { id: "n-b", title: "Leída 1", readAt: new Date().toISOString() }),
+    makeNotification(3, { id: "n-c", title: "Leída 2", readAt: new Date().toISOString() }),
+  ];
+  await page.goto("/?source=api");
+  await ready(page);
+
+  await page.getByTestId("bell-button").click();
+  await expect(page.getByTestId("bell-item")).toHaveCount(3);
+  const trash = page.getByTestId("bell-clear-read");
+  await expect(trash).toHaveAttribute("aria-label", "Eliminar notificaciones leídas");
+  await trash.click();
+  await expect(page.getByTestId("bell-item")).toHaveCount(1);
+  await expect(page.getByTestId("bell-item")).toContainText("Sin leer");
+  await expect(page.getByTestId("bell-count")).toHaveText("1");
+  expect(mock.requests.filter((r) => r.method === "POST" && r.path === "/api/notifications/clear-read").map((r) => r.body)).toEqual([{}]);
+  expect(mock.admin.notifications.map((n) => n.id)).toEqual(["n-a"]);
+  // Sin leídas, la papelera queda deshabilitada.
+  await expect(trash).toBeDisabled();
+  expect(errors).toEqual([]);
+});
+
 test("campanita: clic en una notificación la marca leída y abre la vista del servidor", async ({ page }) => {
   const errors = trackErrors(page);
   const mock = await installMockApi(page, { authed: true, buildings: [makeBuilding(1, { connector: ONLINE }), makeBuilding(2, { connector: ONLINE })] });

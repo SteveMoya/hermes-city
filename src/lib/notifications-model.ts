@@ -1,5 +1,5 @@
 // Lógica pura de la campanita de notificaciones (sin React ni red): contador, hora relativa,
-// agrupado por servidor, marcado optimista y detección de notificaciones nuevas.
+// agrupado por servidor, marcado y borrado optimistas y detección de notificaciones nuevas.
 import type { AppNotification, NotificationSeverity } from "./admin-protocol";
 
 /** Severidad: siempre texto + color (nunca solo color). */
@@ -57,6 +57,11 @@ export function unreadCount(list: readonly AppNotification[]): number {
 export function markRead(list: readonly AppNotification[], target: { ids?: readonly string[]; all?: boolean }, at: string): AppNotification[] {
   const ids = new Set(target.ids ?? []);
   return list.map((n) => (n.readAt === null && (target.all === true || ids.has(n.id)) ? { ...n, readAt: at } : n));
+}
+
+/** Papelera: quita las leídas (optimista; el servidor las borra con POST /api/notifications/clear-read). */
+export function removeRead(list: readonly AppNotification[]): AppNotification[] {
+  return list.filter((n) => n.readAt === null);
 }
 
 /** Ids no leídos que no se conocían. La primera carga (`known === null`) no anuncia nada. */

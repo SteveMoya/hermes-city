@@ -116,6 +116,7 @@ describe("autorización de las rutas nuevas", () => {
       ["PUT", `/api/buildings/${BUILDING}/settings`],
       ["GET", "/api/notifications"],
       ["POST", "/api/notifications/read"],
+      ["POST", "/api/notifications/clear-read"],
     ];
     for (const [method, path] of calls) {
       const res = await r.h.request(`${ORIGIN}${path}`, { method, headers: { "Content-Type": "application/json" }, ...(method === "GET" ? {} : { body: "{}" }) });
@@ -132,6 +133,7 @@ describe("autorización de las rutas nuevas", () => {
       ["POST", `/api/buildings/${BUILDING}/actions`, { action: "updates.check" }],
       ["PUT", `/api/buildings/${BUILDING}/settings`, { autoUpdate: false, autoUpdateHour: 4 }],
       ["POST", "/api/notifications/read", { all: true }],
+      ["POST", "/api/notifications/clear-read", {}],
     ];
     for (const [method, path, body] of mutations) {
       const a = await r.h.request(`${ORIGIN}${path}`, { method, headers: noClient, body: JSON.stringify(body) });
@@ -147,7 +149,7 @@ describe("autorización de las rutas nuevas", () => {
 
   it("las rutas nuevas no son públicas ni de máquina", async () => {
     const { classifyRoute } = await import("../../worker/src/auth");
-    for (const [m, p] of [["GET", "/api/notifications"], ["POST", "/api/notifications/read"], ["GET", "/api/buildings/x/admin"], ["POST", "/api/buildings/x/actions"], ["POST", "/api/buildings/x/storage"], ["PUT", "/api/buildings/x/settings"]] as const) {
+    for (const [m, p] of [["GET", "/api/notifications"], ["POST", "/api/notifications/read"], ["POST", "/api/notifications/clear-read"], ["GET", "/api/buildings/x/admin"], ["POST", "/api/buildings/x/actions"], ["POST", "/api/buildings/x/storage"], ["PUT", "/api/buildings/x/settings"]] as const) {
       expect(classifyRoute(m, p), `${m} ${p}`).toBe("admin");
     }
   });
@@ -539,6 +541,30 @@ describe("notificaciones REST", () => {
     for (const bad of [{}, { ids: "x" }, { ids: [1] }, { ids: ["../x"] }, { all: "yes" }, { ids: Array.from({ length: 201 }, (_v, i) => `i${i}`) }, "x"]) {
       expect((await readPost(bad)).status, JSON.stringify(bad)).toBe(400);
     }
+  });
+
+  it("POST clear-read: borra solo las leídas del mundo actual y devuelve la lista; las no leídas se quedan", async () => {
+    const r = await rig();
+    r.h.d1.sql.prepare("INSERT INTO worlds (id, name, owner_id) VALUES ('otro', 'Otro', 'o')").run();
+    r.h.d1.sql.prepare("INSERT INTO buildings (id, world_id, name, created_at) VALUES ('ajeno', 'otro', 'ajeno', '2026-11-27T00:00:00.000Z')").run();
+    seed(r.h, 2, "ajeno");
+    seed(r.h, 6);
+    const clear = (body: unknown) => r.h.request(`${ORIGIN}/api/notifications/clear-read`, { method: "POST", headers: r.headers, body: JSON.stringify(body) });
+    const res = await clear({});
+    expect(res.status).toBe(200);
+    const after = (await res.json()) as NotificationList;
+    expect(after.notifications.map((n) => n.id).sort()).toEqual(["ndokploy-01-001", "ndokploy-01-003", "ndokploy-01-005"]);
+    expect(after.notifications.every((n) => n.readAt === null)).toBe(true);
+    expect(after.unreadCount).toBe(3);
+    expect(rows(r.h, "SELECT COUNT(*) AS n FROM notifications WHERE building_id = ?", BUILDING)).toEqual([{ n: 3 }]);
+    // Las leídas de otro mundo no se tocan.
+    expect(rows(r.h, "SELECT COUNT(*) AS n FROM notifications WHERE building_id = 'ajeno' AND read_at IS NOT NULL")).toEqual([{ n: 1 }]);
+    // Repetir no falla ni borra nada más.
+    expect(((await (await clear({})).json()) as NotificationList).notifications).toHaveLength(3);
+    for (const bad of [{ all: true }, { ids: ["x"] }, "x", []]) {
+      expect((await clear(bad)).status, JSON.stringify(bad)).toBe(400);
+    }
+    expect(rows(r.h, "SELECT COUNT(*) AS n FROM notifications WHERE building_id = ?", BUILDING)).toEqual([{ n: 3 }]);
   });
 
   it("solo las del mundo actual (una notificación de un servidor ajeno no aparece)", async () => {
