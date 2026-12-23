@@ -134,7 +134,7 @@ test("con un connector anterior a v0.11.0 la sección lo dice y no deja instalar
   const section = page.getByTestId("crowdsec-section");
   await expect(section.getByTestId("crowdsec-version-block")).toHaveText("Actualiza el connector a v0.11.0 para usar CrowdSec desde el panel");
   await expect(section.getByTestId("crowdsec-install")).toHaveAttribute("aria-disabled", "true");
-  await section.getByTestId("crowdsec-install").click();
+  await section.getByTestId("crowdsec-install").click({ force: true });
   await expect(page.getByTestId("typed-confirm")).toHaveCount(0);
   expect(bodies(mock).some((b) => b.action.startsWith("crowdsec."))).toBe(false);
 });
