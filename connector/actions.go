@@ -48,7 +48,7 @@ const (
 	avScanTimeout       = 29 * time.Minute  // ... idem (el brief dice 30 min; se deja margen al Worker)
 	// El Worker corta clamav.install a los 15 min (ACTION_TIMEOUT_MS).
 	clamavInstallTimeout = 14 * time.Minute
-	helperQuickTimeout   = 12 * time.Second // kill y reboot: el Worker corta a los 15 s / 30 s
+	helperQuickTimeout   = 12 * time.Second // kill, reboot y shutdown: el Worker corta a los 15 s / 30 s
 )
 
 // allowedRoots son las únicas rutas que av.scan puede recorrer.
@@ -56,7 +56,7 @@ var allowedRoots = []string{"/home", "/tmp", "/var/tmp", "/srv"}
 
 var processSignals = map[string]syscall.Signal{"TERM": syscall.SIGTERM, "KILL": syscall.SIGKILL, "HUP": syscall.SIGHUP}
 
-var actionNames = []string{"updates.check", "updates.apply", "av.scan", "reboot", "proc.list", "proc.signal", "connector.update", "clamav.install", "cache.clean"}
+var actionNames = []string{"updates.check", "updates.apply", "av.scan", "reboot", "proc.list", "proc.signal", "connector.update", "clamav.install", "cache.clean", "shutdown"}
 
 // SupportedActions devuelve la lista cerrada de acciones (copia de SERVER_ACTIONS).
 func SupportedActions() []string { return append([]string(nil), actionNames...) }
@@ -693,7 +693,7 @@ func (m *ActionManager) start(actionID string, req actionRequest, silent bool) {
 }
 
 // execute corre la acción. `data` es la carga útil del canal de almacenamiento (nil en el resto).
-// `after`, si existe, se ejecuta tras enviar el resultado (reboot).
+// `after`, si existe, se ejecuta tras enviar el resultado (reboot y shutdown).
 func (m *ActionManager) execute(req actionRequest) (status, summary string, data any, after func() (string, string)) {
 	switch req.Action {
 	case "proc.list":
@@ -714,6 +714,9 @@ func (m *ActionManager) execute(req actionRequest) (status, summary string, data
 		status, summary = m.actConnectorUpdate()
 	case "reboot":
 		status, summary, after = m.actReboot()
+		return status, summary, nil, after
+	case "shutdown":
+		status, summary, after = m.actShutdown()
 		return status, summary, nil, after
 	case "storage.audit", "storage.list", "storage.read", "storage.text", "storage.write", "storage.remove":
 		if req.Storage == nil {
@@ -803,6 +806,33 @@ func (m *ActionManager) actReboot() (string, string, func() (string, string)) {
 				problem = helperFailure("El reinicio falló", res)
 			}
 			m.log.Error("el reinicio falló tras responder ok", "motivo", problem)
+			return "failed", problem
+		}
+		return "", ""
+	}
+}
+
+// --- shutdown ---
+
+// actShutdown apaga el servidor con el subcomando CERRADO `shutdown` del helper root. Como reboot,
+// responde ok ANTES de ejecutar (después ya no habría conexión para contestar); si el helper falla,
+// manda un `failed` con el mismo id. El servidor NO vuelve a encenderse solo.
+func (m *ActionManager) actShutdown() (string, string, func() (string, string)) {
+	if _, err := os.Stat(m.helperPath); err != nil {
+		return "failed", fmt.Sprintf("El helper privilegiado no está instalado en %s", m.helperPath), nil
+	}
+	if _, err := m.lookPath("sudo"); err != nil {
+		return "failed", "sudo no está disponible para el helper privilegiado", nil
+	}
+	return "ok", "Apagando", func() (string, string) {
+		ctx, cancel := context.WithTimeout(m.root(), helperQuickTimeout)
+		defer cancel()
+		res, problem := m.runHelper(ctx, "shutdown")
+		if problem != "" || res.Code != 0 {
+			if problem == "" {
+				problem = helperFailure("El apagado falló", res)
+			}
+			m.log.Error("el apagado falló tras responder ok", "motivo", problem)
 			return "failed", problem
 		}
 		return "", ""

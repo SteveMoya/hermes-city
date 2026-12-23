@@ -244,7 +244,7 @@ export default function ServerAdminView({ building, initialTab = "updates" }: { 
               {tab === t.id && t.id === "security" && <SecurityTab {...common} bundle={bundle} availability={availability} />}
               {tab === t.id && t.id === "processes" && <ProcessesTab {...common} bundle={bundle} availability={availability} refresh={refreshProcesses} />}
               {tab === t.id && t.id === "storage" && <StorageTab {...common} buildingId={building.id} availability={availability} />}
-              {tab === t.id && t.id === "power" && <PowerTab {...common} bundle={bundle} availability={availability} rebootPhase={reboot.phase} />}
+              {tab === t.id && t.id === "power" && <PowerTab {...common} bundle={bundle} availability={availability} rebootPhase={reboot.phase} connectorVersion={building.connector?.version ?? null} />}
               {tab === t.id && t.id === "permissions" && (
                 <PermissionsTab
                   building={building}

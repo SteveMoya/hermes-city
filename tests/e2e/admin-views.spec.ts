@@ -399,6 +399,53 @@ test("energía: reiniciar pide el nombre, muestra «Reiniciando…» y vuelve al
   expect(errors).toEqual([]);
 });
 
+test("energía: apagar lleva icono, pide el nombre, avisa de que no vuelve solo y muestra «Apagando…»", async ({ page }) => {
+  const errors = trackErrors(page);
+  const mock = await installMockApi(page, { authed: true, buildings: [makeBuilding(1, { connector: { ...ONLINE, version: "v0.11.0" } })] });
+  await page.goto("/?source=api");
+  await ready(page);
+  await openAdminView(page);
+  await page.getByTestId("tab-power").click();
+
+  const button = page.getByTestId("btn-shutdown");
+  await expect(button).toContainText("Apagar");
+  await expect(button.locator("svg")).toHaveCount(1);
+  await expect(page.getByTestId("shutdown-version-note")).toHaveCount(0);
+  await button.click();
+  await expect(page.getByTestId("typed-confirm")).toContainText("NO volverá a encenderse solo");
+  await expect(page.getByTestId("typed-confirm-confirm")).toBeDisabled();
+  await page.getByTestId("typed-confirm-input").fill("server-");
+  await expect(page.getByTestId("typed-confirm-confirm")).toBeDisabled();
+  await page.getByTestId("typed-confirm-input").fill("server-1");
+  await page.getByTestId("typed-confirm-confirm").click();
+  expect(mock.admin.actionRequests.at(-1)?.body).toEqual({ action: "shutdown", confirm: "server-1" });
+
+  await expect(page.getByTestId("shutting-down")).toContainText("Apagando…");
+  await expect(page.getByTestId("shutting-down")).toContainText("fuera de línea");
+  await expect(page.getByTestId("btn-shutdown")).toHaveAttribute("aria-disabled", "true");
+  await expect(page.getByTestId("btn-reboot")).toHaveAttribute("aria-disabled", "true");
+  expect(errors).toEqual([]);
+});
+
+test("energía: con un connector anterior a v0.11.0, «Apagar» queda deshabilitado con el motivo", async ({ page }) => {
+  const errors = trackErrors(page);
+  const mock = await installMockApi(page, { authed: true, buildings: [makeBuilding(1, { connector: { ...ONLINE, version: "v0.10.0" } })] });
+  await page.goto("/?source=api");
+  await ready(page);
+  await openAdminView(page);
+  await page.getByTestId("tab-power").click();
+
+  await expect(page.getByTestId("btn-shutdown")).toHaveAttribute("aria-disabled", "true");
+  await expect(page.getByTestId("btn-shutdown")).toHaveAttribute("title", "Actualiza el connector a v0.11.0 para apagar desde el panel");
+  await expect(page.getByTestId("shutdown-version-note")).toContainText("v0.11.0");
+  // Reiniciar no depende de la versión.
+  await expect(page.getByTestId("btn-reboot")).not.toHaveAttribute("aria-disabled", "true");
+  await page.getByTestId("btn-shutdown").click({ force: true });
+  await expect(page.getByTestId("typed-confirm")).toHaveCount(0);
+  expect(mock.admin.actionRequests).toHaveLength(0);
+  expect(errors).toEqual([]);
+});
+
 test("sin allowActions: solo lectura con la explicación y botones con aria-disabled", async ({ page }) => {
   const errors = trackErrors(page);
   const mock = await installMockApi(page, { authed: true, buildings: [makeBuilding(1, { connector: ONLINE })] });
@@ -420,6 +467,7 @@ test("sin allowActions: solo lectura con la explicación y botones con aria-disa
   await expect(page.getByTestId("typed-confirm")).toHaveCount(0);
   await page.getByTestId("tab-power").click();
   await expect(page.getByTestId("btn-reboot")).toHaveAttribute("aria-disabled", "true");
+  await expect(page.getByTestId("btn-shutdown")).toHaveAttribute("aria-disabled", "true");
   await page.screenshot({ path: `${CAPTURES}/28-solo-lectura.png` });
   expect(mock.admin.actionRequests).toHaveLength(0);
   expect(errors).toEqual([]);

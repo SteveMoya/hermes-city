@@ -1,5 +1,5 @@
 // Lógica pura de las vistas de administración por servidor (sin React ni red).
-import type { ActionRecord, ActionStatus, ConnectorPermissions, PackageManager, ProcessInfo, ServerAction, ServerCapabilities } from "../../../lib/admin-protocol";
+import { SHUTDOWN_MIN_VERSION, type ActionRecord, type ActionStatus, type ConnectorPermissions, type PackageManager, type ProcessInfo, type ServerAction, type ServerCapabilities } from "../../../lib/admin-protocol";
 import { WHOLE_SYSTEM, checkPermissions, versionAtLeast, type PermissionsCheck } from "../../../lib/permissions";
 import { TASKS_MIN_VERSION } from "../../../lib/tasks-protocol";
 import type { ConnectorStatus } from "../../../lib/types";
@@ -35,6 +35,7 @@ export const ACTION_LABELS: Record<ServerAction, string> = {
   "clamav.install": "Instalar ClamAV",
   "proc.signal": "Señal a proceso",
   "cache.clean": "Liberar caché",
+  shutdown: "Apagar",
 };
 
 /**
@@ -208,6 +209,11 @@ export function draftToPermissions(draft: PermissionsDraft): PermissionsCheck {
   // «Todo el sistema» se elige en la lista, para que nadie lo abra con una barra escrita por descuido.
   if (mode === "list" && roots.includes(WHOLE_SYSTEM)) return { ok: false, error: "Para abrir «/» elige «todo el sistema»" };
   return checkPermissions({ allowActions: draft.allowActions, allowPty: draft.allowPty, allowTasks: draft.allowTasks, fileRoots: roots, filesWrite: mode !== "none" && draft.filesWrite });
+}
+
+/** Motivo por el que «Apagar» no se puede usar: un connector anterior responde «Acción no permitida». */
+export function shutdownBlock(connectorVersion: string | null): string | null {
+  return versionAtLeast(connectorVersion, SHUTDOWN_MIN_VERSION) ? null : `Actualiza el connector a ${SHUTDOWN_MIN_VERSION} para apagar desde el panel`;
 }
 
 /** Motivo por el que el interruptor «Tareas» no se puede usar: un connector anterior no entiende `task.*`. */

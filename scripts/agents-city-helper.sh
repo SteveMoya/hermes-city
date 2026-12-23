@@ -11,6 +11,7 @@
 #
 #   updates-apply        actualiza con el gestor presente (apt, dnf o pacman)
 #   reboot               reinicia el servidor
+#   shutdown             apaga el servidor (no vuelve a encenderse solo)
 #   kill <pid> <sig>     envía TERM, KILL o HUP a un proceso (pid entero > 1)
 #   install-clamav       instala ClamAV con el gestor presente y actualiza sus firmas (best-effort)
 #   clean-cache          libera la caché del gestor presente y reporta los MiB liberados (medidos)
@@ -45,7 +46,7 @@ HELPER_FILE=/usr/local/libexec/agents-city-helper
 
 die_usage() {
   echo "agents-city-helper: $1" >&2
-  echo "uso: agents-city-helper updates-apply | reboot | kill <pid> <TERM|KILL|HUP> | install-clamav | clean-cache | self-update [latest|vX.Y.Z|managed]" >&2
+  echo "uso: agents-city-helper updates-apply | reboot | shutdown | kill <pid> <TERM|KILL|HUP> | install-clamav | clean-cache | self-update [latest|vX.Y.Z|managed]" >&2
   exit 64
 }
 
@@ -121,6 +122,17 @@ cmd_reboot() {
     reboot
   else
     echo "agents-city-helper: no se encontró systemctl ni reboot" >&2
+    exit 69
+  fi
+}
+
+cmd_shutdown() {
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl poweroff
+  elif command -v poweroff >/dev/null 2>&1; then
+    poweroff
+  else
+    echo "agents-city-helper: no se encontró systemctl ni poweroff" >&2
     exit 69
   fi
 }
@@ -473,6 +485,10 @@ case $sub in
   reboot)
     [ "$#" -eq 0 ] || die_usage "reboot no admite argumentos"
     cmd_reboot
+    ;;
+  shutdown)
+    [ "$#" -eq 0 ] || die_usage "shutdown no admite argumentos"
+    cmd_shutdown
     ;;
   kill)
     [ "$#" -eq 2 ] || die_usage "kill requiere <pid> <sig>"

@@ -7,11 +7,11 @@
 /* Acciones (lista cerrada: nada de shell libre)                       */
 /* ------------------------------------------------------------------ */
 
-export const SERVER_ACTIONS = ["updates.check", "updates.apply", "av.scan", "reboot", "proc.list", "proc.signal", "connector.update", "clamav.install", "cache.clean"] as const;
+export const SERVER_ACTIONS = ["updates.check", "updates.apply", "av.scan", "reboot", "proc.list", "proc.signal", "connector.update", "clamav.install", "cache.clean", "shutdown"] as const;
 export type ServerAction = (typeof SERVER_ACTIONS)[number];
 
 /** Acciones que exigen confirmar escribiendo el nombre del servidor (campo `confirm` del POST). */
-export const CONFIRMED_ACTIONS: readonly ServerAction[] = ["updates.apply", "reboot", "proc.signal", "connector.update", "clamav.install", "cache.clean"];
+export const CONFIRMED_ACTIONS: readonly ServerAction[] = ["updates.apply", "reboot", "proc.signal", "connector.update", "clamav.install", "cache.clean", "shutdown"];
 
 /**
  * Acciones INTERNAS del canal de almacenamiento. Viajan por el socket como `action`, pero no se
@@ -388,10 +388,15 @@ export const ACTION_TIMEOUT_MS: Record<ServerAction, number> = {
   "connector.update": 300_000,
   "clamav.install": 900_000,
   "cache.clean": 120_000,
+  // Como reboot: el connector responde ok ANTES de apagar, así que la respuesta llega en segundos.
+  shutdown: 30_000,
 };
 
 /** Primera versión del connector (y de su helper) que sabe reinstalarse desde el panel. */
 export const REINSTALL_MIN_VERSION = "v0.9.0";
+
+/** Primera versión del connector (y de su helper) que sabe apagar el servidor (`shutdown`). */
+export const SHUTDOWN_MIN_VERSION = "v0.11.0";
 
 /** Cuerpo de POST /api/buildings/:id/reinstall. */
 export interface ReinstallRequest {

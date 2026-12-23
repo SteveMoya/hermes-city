@@ -119,6 +119,17 @@ Después, en cada servidor existente: **actualiza el connector** a v0.10.0 (no h
 el servidor no recibe tareas delegadas. Un servidor que no esté en modo gestionado (los
 permisos los fija el host) no puede activar «Tareas»: pásalo antes con «Reinstalar».
 
+**Apagar desde el panel (migración 0016, connector v0.11.0):**
+
+1. Copia de seguridad de D1 y `pnpm cf:migrate`: `0016_shutdown_action.sql` reconstruye `server_actions` para aceptar
+   `shutdown` (conserva filas e índices). Sin ella, la ruta de acciones responde 500 al insertar la fila.
+2. `pnpm cf:deploy`.
+3. Publica la Release v0.11.0 del connector y actualiza cada servidor («Actualizaciones → Actualizar el connector»).
+   Las instalaciones gestionadas autorizan todo el helper y les basta con actualizar. Las instaladas con `--locked`
+   enumeran los subcomandos de sudo: reinstálalas con el `install.sh` de v0.11.0 para que tengan `$HELPER shutdown`;
+   si no, sudo pide contraseña y la acción falla. «Apagar» no vuelve a encender el servidor: hay que hacerlo a mano o
+   desde el proveedor.
+
 **Colaboración entre servidores (migración 0015, sin Release del connector):**
 
 1. Haz la copia de seguridad de D1 y aplica la migración 0015 con `pnpm cf:migrate`. Añade la tabla
@@ -240,7 +251,7 @@ directamente) el instalador gestiona sus grupos:
 
 El token (un solo uso, caduca a los 10 min) sí aparece en la línea de comandos del propio instalador mientras
 corre; el registro interno lo recibe por stdin. Sudoers solo permite al servicio ejecutar
-`agents-city-helper`, cuya lista de subcomandos es cerrada (`updates-apply`, `reboot`, `kill <pid> <señal>`,
+`agents-city-helper`, cuya lista de subcomandos es cerrada (`updates-apply`, `reboot`, `shutdown`, `kill <pid> <señal>`,
 `self-update [latest|vX.Y.Z|managed]`, `install-clamav` y `clean-cache`) y valida sus argumentos. Con `--locked
 --allow-actions` la regla enumera además esos subcomandos.
 

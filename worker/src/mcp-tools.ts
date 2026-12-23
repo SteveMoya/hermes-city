@@ -286,7 +286,7 @@ export const MCP_TOOLS: readonly McpTool[] = [
     scope: "actions",
     title: "Ejecutar una acción",
     description:
-      "Pide una acción de la lista cerrada al connector del servidor. `updates.apply`, `reboot`, `proc.signal`, `connector.update`, `clamav.install` y `cache.clean` exigen `confirm` con el nombre exacto del servidor. `proc.signal` lleva `args` {pid, signal}; `av.scan` admite `args` {paths}. Devuelve la acción registrada: consulta su resultado con get_action. Queda auditada. Para listar procesos usa list_processes.",
+      "Pide una acción de la lista cerrada al connector del servidor. `updates.apply`, `reboot`, `shutdown`, `proc.signal`, `connector.update`, `clamav.install` y `cache.clean` exigen `confirm` con el nombre exacto del servidor. `proc.signal` lleva `args` {pid, signal}; `av.scan` admite `args` {paths}. Devuelve la acción registrada: consulta su resultado con get_action. Queda auditada. Para listar procesos usa list_processes.",
     inputSchema: {
       type: "object",
       properties: {

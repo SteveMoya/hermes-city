@@ -216,6 +216,9 @@ describe("POST /api/buildings/:id/actions", () => {
     ["confirm con otra capitalización", { action: "reboot", confirm: "DOKPLOY-01" }],
     ["confirm con espacios", { action: "reboot", confirm: " dokploy-01" }],
     ["confirm no cadena", { action: "reboot", confirm: true }],
+    ["shutdown sin confirm", { action: "shutdown" }],
+    ["shutdown con confirm distinto", { action: "shutdown", confirm: "otro-servidor" }],
+    ["shutdown con args", { action: "shutdown", args: { pid: 10 }, confirm: BUILDING }],
     ["updates.apply sin confirm", { action: "updates.apply" }],
     ["proc.signal sin confirm", { action: "proc.signal", args: { pid: 10, signal: "TERM" } }],
     ["pid 1", { action: "proc.signal", args: { pid: 1, signal: "TERM" }, confirm: BUILDING }],
@@ -878,5 +881,52 @@ describe("migración 0012", () => {
     const { sql } = createTestD1();
     const indexes = sql.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'server_actions'").all() as Array<{ name: string }>;
     expect(indexes.map((i) => i.name)).toEqual(expect.arrayContaining(["idx_server_actions_building", "idx_server_actions_live"]));
+  });
+});
+
+describe("shutdown (apagar el servidor)", () => {
+  it("202 con confirm exacto: registra la acción, audita ANTES de despachar y despacha una sola vez", async () => {
+    const r = await rig();
+    connect(r.h);
+    const res = await post(r, { action: "shutdown", confirm: BUILDING });
+    expect(res.status).toBe(202);
+    const { action } = (await res.json()) as { action: ActionRecord };
+    expect(action).toMatchObject({ buildingId: BUILDING, action: "shutdown", args: null, status: "pending" });
+    expect(r.dispatched).toHaveLength(1);
+    expect(r.dispatched[0]).toMatchObject({ actionId: action.id, action: "shutdown", args: null, auditedBefore: 1 });
+    expect(rows(r.h, "SELECT action, status FROM server_actions WHERE id = ?", action.id)).toEqual([{ action: "shutdown", status: "pending" }]);
+    const audit = (await (await r.h.request(`${ORIGIN}/api/audit?buildingId=${BUILDING}`, { headers: r.headers })).json()) as Array<{ kind: string; detail: string | null }>;
+    expect(audit.find((e) => e.kind === "action.request")?.detail).toContain("shutdown");
+  });
+
+  it("409 sin allowActions: ni audita ni despacha", async () => {
+    const r = await rig();
+    connect(r.h, { allowActions: false });
+    expect((await post(r, { action: "shutdown", confirm: BUILDING })).status).toBe(409);
+    expect(r.dispatched).toEqual([]);
+    expect(rows(r.h, "SELECT id FROM server_actions")).toEqual([]);
+    expect(rows(r.h, "SELECT id FROM audit_log WHERE kind = 'action.request'")).toEqual([]);
+  });
+});
+
+describe("migración 0016", () => {
+  it("server_actions acepta shutdown y conserva las acciones anteriores y sus filas", () => {
+    const { sql } = createTestD1();
+    sql.prepare("INSERT INTO server_actions (id, building_id, action, status, requested_at) VALUES ('a1', 'dokploy-01', 'shutdown', 'pending', '2026-11-27T10:00:00.000Z')").run();
+    for (const action of ["updates.check", "updates.apply", "av.scan", "reboot", "proc.list", "proc.signal", "connector.update", "clamav.install", "cache.clean"]) {
+      sql.prepare("INSERT INTO server_actions (id, building_id, action, status, requested_at) VALUES (?, 'dokploy-01', ?, 'pending', '2026-11-27T10:00:00.000Z')").run(`id-${action}`, action);
+    }
+    expect(() => sql.prepare("INSERT INTO server_actions (id, building_id, action, status, requested_at) VALUES ('z', 'dokploy-01', 'poweroff', 'pending', 't')").run()).toThrow();
+    expect((sql.prepare("SELECT COUNT(*) AS n FROM server_actions").all()[0] as { n: number }).n).toBe(10);
+  });
+
+  it("los índices siguen existiendo y borrar el servidor sigue borrando sus acciones (FK en cascada)", () => {
+    const { sql } = createTestD1();
+    const indexes = sql.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'server_actions'").all() as Array<{ name: string }>;
+    expect(indexes.map((i) => i.name)).toEqual(expect.arrayContaining(["idx_server_actions_building", "idx_server_actions_live"]));
+    const fks = sql.prepare("SELECT \"table\", on_delete FROM pragma_foreign_key_list('server_actions')").all();
+    expect(fks).toEqual([{ table: "buildings", on_delete: "CASCADE" }]);
+    const sqlText = (sql.prepare("SELECT sql FROM sqlite_master WHERE name = 'server_actions'").all()[0] as { sql: string }).sql;
+    expect(sqlText).toContain("'shutdown'");
   });
 });

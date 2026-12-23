@@ -107,6 +107,8 @@ func TestValidateActionArgs(t *testing.T) {
 		{"signal con paths", "proc.signal", `{"pid":4242,"signal":"TERM","paths":["/tmp"]}`, false},
 		{"updates.check con args", "updates.check", `{"pid":4242}`, false},
 		{"reboot sin args", "reboot", `{}`, true},
+		{"shutdown sin args", "shutdown", `{}`, true},
+		{"shutdown con args", "shutdown", `{"pid":4242}`, false},
 		{"av.scan por defecto", "av.scan", `null`, true},
 		{"av.scan /tmp/x", "av.scan", `{"paths":["/tmp/x/"]}`, true},
 		{"av.scan /etc", "av.scan", `{"paths":["/etc"]}`, false},
@@ -684,6 +686,73 @@ func TestRebootAnswersBeforeRunningHelper(t *testing.T) {
 	}
 	if !sentBeforeRun {
 		t.Fatal("«Reiniciando» debe enviarse ANTES de ejecutar el helper")
+	}
+}
+
+func TestShutdownAnswersBeforeRunningHelper(t *testing.T) {
+	m := newTestManager(t, true)
+	col := newMsgCollector()
+	var sentBeforeRun bool
+	runner := &fakeRunner{reply: func(name string, args []string) cmdResult {
+		for _, msg := range col.snapshot() {
+			if isResult("p-1")(msg) && msg["status"] == "ok" && msg["summary"] == "Apagando" {
+				sentBeforeRun = true
+			}
+		}
+		return cmdResult{}
+	}}
+	m.run = runner.run
+	withBinaries(m, "sudo")
+	m.attach(col.send)
+	m.handle(action("p-1", "shutdown", ""))
+	col.waitFor(t, isResult("p-1"))
+	m.wait()
+	calls := runner.called()
+	if len(calls) != 1 || calls[0].Name != "sudo" || strings.Join(calls[0].Args, " ") != "-n "+m.helperPath+" shutdown" {
+		t.Fatalf("llamadas: %+v", calls)
+	}
+	if !sentBeforeRun {
+		t.Fatal("«Apagando» debe enviarse ANTES de ejecutar el helper")
+	}
+}
+
+func TestShutdownHelperFailureSendsFailedWithSameID(t *testing.T) {
+	m := newTestManager(t, true)
+	col := newMsgCollector()
+	runner := &fakeRunner{reply: func(string, []string) cmdResult {
+		return cmdResult{Code: 1, Stderr: []byte("Failed to power off system")}
+	}}
+	m.run = runner.run
+	withBinaries(m, "sudo")
+	m.attach(col.send)
+	m.handle(action("p-2", "shutdown", ""))
+	m.wait()
+	var statuses []any
+	for _, msg := range col.snapshot() {
+		if isResult("p-2")(msg) {
+			statuses = append(statuses, msg["status"])
+		}
+	}
+	if len(statuses) != 2 || statuses[0] != "ok" || statuses[1] != "failed" {
+		t.Fatalf("se esperaba ok y después failed: %+v", statuses)
+	}
+}
+
+func TestShutdownWithoutHelperFailsWithoutRunning(t *testing.T) {
+	m := newTestManager(t, true)
+	m.helperPath = filepath.Join(t.TempDir(), "no-existe")
+	runner := &fakeRunner{}
+	m.run = runner.run
+	withBinaries(m, "sudo")
+	col := newMsgCollector()
+	m.attach(col.send)
+	m.handle(action("p-3", "shutdown", ""))
+	if res := col.waitFor(t, isResult("p-3")); res["status"] != "failed" {
+		t.Fatalf("%+v", res)
+	}
+	m.wait()
+	if len(runner.called()) != 0 {
+		t.Fatalf("no debe ejecutarse nada: %+v", runner.called())
 	}
 }
 

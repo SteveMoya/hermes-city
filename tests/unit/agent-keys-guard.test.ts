@@ -279,7 +279,7 @@ describe("una clave válida opera sin cookie, sin X-AC-Client y sin Origin", () 
     const post = (path: string, body: unknown): Promise<Response> => send(h, { route: "POST x", path, body, scope: null }, bearer(key.secret));
     expect((await post(`/api/buildings/${B}/actions`, { action: "proc.list" })).status).toBe(202);
     h.room.calls = {};
-    for (const body of [{ action: "reboot", confirm: B }, { action: "updates.apply", confirm: B }, { action: "proc.signal", args: { pid: 1, signal: "KILL" }, confirm: B }, { action: "PROC.LIST" }, {}]) {
+    for (const body of [{ action: "reboot", confirm: B }, { action: "shutdown", confirm: B }, { action: "updates.apply", confirm: B }, { action: "proc.signal", args: { pid: 1, signal: "KILL" }, confirm: B }, { action: "PROC.LIST" }, {}]) {
       expect((await post(`/api/buildings/${B}/actions`, body)).status, JSON.stringify(body)).toBe(403);
     }
     for (const body of [{ op: "read", path: "/etc/shadow" }, { op: "text", path: "/srv/a" }, { op: "write", path: "/srv/a", base64: "eA==", confirm: B }, { op: "remove", paths: ["/srv/a"], confirm: B }, {}]) {
@@ -324,7 +324,7 @@ describe("una clave válida opera sin cookie, sin X-AC-Client y sin Origin", () 
     for (const body of [{ op: "read", path: "/srv/a" }, { op: "text", path: "/srv/a" }, { op: "audit" }, { op: "list", path: "/srv" }]) {
       expect((await post(`/api/buildings/${B}/storage`, body)).status, JSON.stringify(body)).toBe(403);
     }
-    for (const body of [{ action: "proc.list" }, { action: "reboot", confirm: B }]) {
+    for (const body of [{ action: "proc.list" }, { action: "reboot", confirm: B }, { action: "shutdown", confirm: B }]) {
       expect((await post(`/api/buildings/${B}/actions`, body)).status, JSON.stringify(body)).toBe(403);
     }
     expect((await h.request(`${ORIGIN}/api/world`, { headers: bearer(key.secret) })).status).toBe(403);

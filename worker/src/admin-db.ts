@@ -248,10 +248,11 @@ export class D1AdminRepository {
   /** Cierra una acción viva (pending o running) del servidor; null si no existía, era de otro o ya estaba cerrada. */
   async finishAction(buildingId: string, actionId: string, status: Exclude<ActionStatus, "pending" | "running">, summary: string | null, at: string): Promise<ActionRecord | null> {
     const row = await this.db
-      // Excepción: `reboot` responde ok ANTES de ejecutar; si el helper falla después, el connector manda un
-      // `failed` con el mismo id y debe corregir el estado (si no, la UI diría «Reiniciando» para siempre).
+      // Excepción: `reboot` y `shutdown` responden ok ANTES de ejecutar; si el helper falla después, el connector
+      // manda un `failed` con el mismo id y debe corregir el estado (si no, la UI diría «Reiniciando» o
+      // «Apagando» para siempre). El ok inicial es el final de la acción: la desconexión posterior no la toca.
       .prepare(
-        `UPDATE server_actions SET status = ?, finished_at = ?, summary = ? WHERE id = ? AND building_id = ? AND (status IN ${LIVE} OR (? = 'failed' AND action = 'reboot' AND status = 'ok')) RETURNING *`,
+        `UPDATE server_actions SET status = ?, finished_at = ?, summary = ? WHERE id = ? AND building_id = ? AND (status IN ${LIVE} OR (? = 'failed' AND action IN ('reboot','shutdown') AND status = 'ok')) RETURNING *`,
       )
       .bind(status, at, summary, actionId, buildingId, status)
       .first<ActionRow>();

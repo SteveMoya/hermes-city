@@ -31,6 +31,16 @@ export function RestartIcon() {
   );
 }
 
+/** Apagar: símbolo de encendido (arco abierto con barra vertical). */
+export function PowerIcon() {
+  return (
+    <Icon>
+      <path d="M6.2 5.4a6 6 0 1 0 7.6 0" />
+      <path d="M10 2.5v7" />
+    </Icon>
+  );
+}
+
 /** Buscar actualizaciones: lupa. */
 export function SearchIcon() {
   return (

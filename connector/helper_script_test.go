@@ -126,6 +126,10 @@ func TestHelperRejectsHostileArguments(t *testing.T) {
 		{"desconocido"},
 		{"updates-apply", "extra"},
 		{"reboot", "now"},
+		{"shutdown", "now"},
+		{"shutdown", "-r"},
+		{"poweroff"},
+		{"shutdown;reboot"},
 		{"kill"},
 		{"kill", "123"},
 		{"kill", "", "TERM"},
@@ -216,6 +220,21 @@ func TestHelperReboot(t *testing.T) {
 	h = newHelperEnv(t, "reboot")
 	if out, code := h.run(t, nil, "reboot"); code != 0 || !strings.HasPrefix(h.calls(t), "reboot|") {
 		t.Fatalf("%d %s %q", code, out, h.calls(t))
+	}
+}
+
+func TestHelperShutdown(t *testing.T) {
+	h := newHelperEnv(t, "systemctl")
+	if out, code := h.run(t, nil, "shutdown"); code != 0 || !strings.HasPrefix(h.calls(t), "systemctl|poweroff ") {
+		t.Fatalf("%d %s %q", code, out, h.calls(t))
+	}
+	h = newHelperEnv(t, "poweroff")
+	if out, code := h.run(t, nil, "shutdown"); code != 0 || !strings.HasPrefix(h.calls(t), "poweroff|") {
+		t.Fatalf("%d %s %q", code, out, h.calls(t))
+	}
+	h = newHelperEnv(t)
+	if _, code := h.run(t, nil, "shutdown"); code == 0 {
+		t.Fatal("sin systemctl ni poweroff debe fallar")
 	}
 }
 

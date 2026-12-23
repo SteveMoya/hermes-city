@@ -381,7 +381,24 @@ describe("action.result", () => {
     expect(all(r, "SELECT kind FROM notifications WHERE kind = 'action.failed'")).toHaveLength(1);
   });
 
-  it("solo reboot admite corregir ok→failed: en otras acciones el primer resultado manda", async () => {
+  it("shutdown: un failed posterior al ok del helper corrige el estado y avisa (no queda en «Apagando»)", async () => {
+    const { r, ws } = await ready("shutdown");
+    await send(r, ws, result("ok", "Apagando"));
+    expect(action(r).status).toBe("ok");
+    await send(r, ws, result("failed", "El helper no pudo apagar"));
+    expect(action(r).status).toBe("failed");
+    expect(all(r, "SELECT kind FROM notifications WHERE kind = 'action.failed'")).toHaveLength(1);
+  });
+
+  it("shutdown: el ok inicial cierra la acción; la desconexión posterior del connector no la cambia", async () => {
+    const { r, ws } = await ready("shutdown");
+    await send(r, ws, result("ok", "Apagando"));
+    await r.room.webSocketClose(ws as unknown as WebSocket, 1006, "");
+    expect(action(r).status).toBe("ok");
+    expect(all(r, "SELECT kind FROM notifications WHERE kind = 'action.failed'")).toHaveLength(0);
+  });
+
+  it("solo reboot y shutdown admiten corregir ok→failed: en otras acciones el primer resultado manda", async () => {
     const { r, ws } = await ready("updates.check");
     await send(r, ws, result("ok", "hecho"));
     await send(r, ws, result("failed", "tarde"));

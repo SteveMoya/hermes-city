@@ -18,6 +18,7 @@ import {
   sortProcesses,
   tabAfterKey,
   tasksToggleBlock,
+  shutdownBlock,
 } from "../../src/components/admin/views/model";
 
 const caps = (over: Partial<ServerCapabilities> = {}): ServerCapabilities => ({ managed: false, allowPty: false, allowTasks: false, fileRoots: [], filesWrite: false, allowActions: true, packageManager: "apt", clamav: true, ...over });
@@ -60,6 +61,7 @@ describe("estados de acción", () => {
     expect(STATUS_INFO.ok.label).toBe("Correcta");
     expect(STATUS_INFO.timeout.label).toBe("Sin respuesta");
     expect(ACTION_LABELS.reboot).toBe("Reiniciar");
+    expect(ACTION_LABELS.shutdown).toBe("Apagar");
     expect(ACTION_LABELS["proc.signal"]).toContain("proceso");
   });
 });
@@ -160,6 +162,19 @@ describe("formulario de permisos", () => {
   it("la terminal solo cuenta como activa con las dos llaves", () => {
     expect(effectivePermissions(caps({ allowPty: true }), false).allowPty).toBe(false);
     expect(effectivePermissions(caps({ allowPty: true }), true).allowPty).toBe(true);
+  });
+});
+
+describe("shutdownBlock", () => {
+  it("un connector anterior a v0.11.0 no sabe apagar: el botón se bloquea con el motivo", () => {
+    expect(shutdownBlock("v0.10.9")).toBe("Actualiza el connector a v0.11.0 para apagar desde el panel");
+    expect(shutdownBlock("0.4.1")).toBe("Actualiza el connector a v0.11.0 para apagar desde el panel");
+  });
+
+  it("v0.11.0 o posterior, o una versión sin esa forma, no se bloquea (decide el connector)", () => {
+    expect(shutdownBlock("v0.11.0")).toBeNull();
+    expect(shutdownBlock("v1.0.0")).toBeNull();
+    expect(shutdownBlock("dev")).toBeNull();
   });
 });
 
