@@ -32,6 +32,11 @@ export interface TerminalProps {
   returnFocusTo?: HTMLElement | null;
   /** Prefijo de la API (por defecto, el mismo origen). */
   baseUrl?: string;
+  /**
+   * Solo pty: comando que se escribe al abrirse la sesión (p. ej. `hermes -p default` desde «Agentes»). Debe venir
+   * ya validado (`agentLaunchCommand`); por si acaso, uno con saltos de línea o caracteres de control se ignora.
+   */
+  launch?: string | undefined;
 }
 
 /* ------------------------------------------------------------------ */
@@ -44,6 +49,11 @@ interface XtermModules {
 }
 
 let xtermModules: Promise<XtermModules> | null = null;
+
+/** Un comando de arranque es una sola línea imprimible: nada de \r, \n ni otros caracteres de control. */
+function isSafeLaunch(command: string): boolean {
+  return command.length <= 200 && !/[\u0000-\u001f\u007f]/.test(command);
+}
 let xtermStylesApplied = false;
 
 /**
@@ -139,7 +149,7 @@ interface Banner {
   text: string;
 }
 
-export default function Terminal({ building, mode, onClose, returnFocusTo = null, baseUrl = "" }: TerminalProps) {
+export default function Terminal({ building, mode, onClose, returnFocusTo = null, baseUrl = "", launch }: TerminalProps) {
   const overlayRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const regionRef = useRef<HTMLDivElement>(null);
@@ -371,6 +381,7 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
         setSession(info);
         term.writeln(`${DIM}Sesión ${info.sessionId} abierta. Todo queda en la auditoría.${RESET}`);
         if (mode === "pty") term.focus();
+        if (mode === "pty" && launch && isSafeLaunch(launch)) client.input(`${launch}\r`);
       },
       onOutput: (bytes) => term.write(bytes),
       onExit: (code, reason) => {
@@ -389,7 +400,7 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
       client.close();
       if (clientRef.current === client) clientRef.current = null;
     };
-  }, [xtermReady, requested, sessionKey, mode, building.id, baseUrl]);
+  }, [xtermReady, requested, sessionKey, mode, building.id, baseUrl, launch]);
 
   const phase: Phase =
     !xtermReady && !loadError ? "loading" : !requested ? "awaiting-confirm" : (status ?? "connecting");

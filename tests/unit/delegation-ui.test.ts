@@ -1,11 +1,8 @@
-// Parte B (B4): reglas de interfaz. Clave vinculada a su servidor de origen en el formulario de alta, origen de
-// una tarea delegada en la pestaña «Agentes» y lectura del interruptor «Colaboración».
+// Parte B (B4): reglas de interfaz. Clave vinculada a su servidor de origen en el formulario de alta y lectura del
+// interruptor «Colaboración».
 import { describe, expect, it } from "vitest";
 import { parseCollaboration } from "../../src/lib/admin-api";
-import { taskOrigin } from "../../src/components/admin/agents-model";
 import { DEFAULT_KEY_DRAFT, keyCreateRequest, validateKeyDraft, type KeyDraft } from "../../src/components/admin/keys-model";
-import type { AgentTask } from "../../src/lib/tasks-protocol";
-import type { Building } from "../../src/lib/types";
 
 const KNOWN = ["srv-1", "srv-2"];
 const draft = (over: Partial<KeyDraft>): KeyDraft => ({ ...DEFAULT_KEY_DRAFT, name: "cron", kind: "mcp", ...over });
@@ -21,17 +18,6 @@ describe("alta de clave con tasks:delegate", () => {
     expect(keyCreateRequest(draft({ scopes: ["read", "tasks:delegate"], originBuildingId: "srv-2" }), KNOWN)).toMatchObject({ scopes: ["read", "tasks:delegate"], originBuildingId: "srv-2" });
     const plain = keyCreateRequest(draft({ scopes: ["read"], originBuildingId: "srv-2" }), KNOWN);
     expect(plain).toEqual({ name: "cron", kind: "mcp", scopes: ["read"], buildingIds: null, expiresInDays: 90 });
-  });
-});
-
-describe("taskOrigin", () => {
-  const task = (originBuildingId: string | null) => ({ originBuildingId }) as AgentTask;
-  const buildings = [{ id: "srv-1", name: "Servidor 1" }] as Building[];
-
-  it("nombra el servidor de origen de una tarea delegada", () => {
-    expect(taskOrigin(task("srv-1"), buildings)).toBe("Delegada por Servidor 1");
-    expect(taskOrigin(task("srv-9"), buildings)).toBe("Delegada por un servidor que ya no existe");
-    expect(taskOrigin(task(null), buildings)).toBeNull();
   });
 });
 

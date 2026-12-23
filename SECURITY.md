@@ -87,7 +87,12 @@ Interesa especialmente lo que permita, sin ser administrador:
   (`docs/MCP.md`); cruzarlas responde 403. `/mcp` solo acepta `Authorization: Bearer`: ni la cookie de
   sesión, ni el modo de desarrollo, ni Access lo autentican. Las herramientas MCP pasan por la misma
   lista blanca, la misma validación y la misma auditoría que las rutas REST; no añaden permisos.
-- **Tareas a agentes (pestaña «Agentes»).** Enviar una tarea a un perfil de Hermes equivale a ejecutar
+- **Terminal con un agente (pestaña «Agentes»).** «Abrir terminal con este agente» es la terminal completa
+  de siempre (terminal completa activa en el servidor y en el connector, más la confirmación de cada
+  sesión) que, al abrirse, escribe `hermes -p <perfil>`. El nombre del perfil lo declara el connector: solo
+  uno de letras ASCII, dígitos, `_`, `.` y `-` (sin empezar por `-` ni `.`, hasta 64) produce el comando;
+  cualquier otro no ofrece el botón, y la terminal ignora un comando con caracteres de control.
+- **Tareas a agentes (API y delegación).** Enviar una tarea a un perfil de Hermes equivale a ejecutar
   código como el usuario del servicio: el agente actúa en el host con sus herramientas. Por eso exige el
   permiso «Tareas» del connector, apagado por defecto, que solo una persona activa en la pestaña
   «Permisos» con el nombre del servidor y su contraseña; no tiene flag de instalación y con `--locked`

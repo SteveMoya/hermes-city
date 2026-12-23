@@ -1,42 +1,18 @@
 // Pestaña «Agentes»: los agentes que el connector descubre en cada servidor (Hermes, OpenCode, Antigravity),
-// qué hacen ahora y, para los perfiles de Hermes, sus tareas: enviar, seguir (sondeo cada 4 s) y cancelar.
-// También el interruptor «Colaboración» del servidor (parte B) y el origen de las tareas que delegó otro servidor.
-import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { cancelTask, createTask, getCollaboration, getServerAdmin, listTasks, setCollaboration } from "../../lib/admin-api";
+// qué hacen ahora y, para los perfiles de Hermes, el botón que abre la terminal completa con ese agente
+// (`hermes -p <perfil>`). También el interruptor «Colaboración» del servidor (parte B).
+import { useEffect, useId, useState } from "react";
+import { getCollaboration, getServerAdmin, setCollaboration } from "../../lib/admin-api";
 import type { ServerCapabilities } from "../../lib/admin-protocol";
 import { relativeTime } from "../../lib/notifications-model";
-import { TASK_LIMITS, checkTaskRequest, isTerminalTask, type AgentTask, type TaskStatus } from "../../lib/tasks-protocol";
+import type { TerminalMode } from "../../lib/protocol";
 import { AGENT_STATE_INFO, type Agent, type Building, type StateInfo, type World } from "../../lib/types";
-import { errorText, labelClass, primaryButton, secondaryButton, useTicker } from "../ConnectorPanel";
-import {
-  AGENT_RUNTIME_LABELS,
-  TASK_STATUS_LABELS,
-  agentActivity,
-  agentTaskBlock,
-  canCancelTask,
-  groupTasks,
-  isHermesProfile,
-  listedAgents,
-  runtimeOf,
-  taskOrigin,
-  taskSendBlock,
-} from "./agents-model";
+import { errorText, labelClass, primaryButton, useTicker } from "../ConnectorPanel";
+import { AGENT_RUNTIME_LABELS, agentActivity, agentLaunchCommand, agentTerminalBlock, listedAgents, runtimeOf, terminalBlock } from "./agents-model";
 import { ErrorLine, inputClass, useAction } from "./parts";
 import type { ViewTabId } from "./views/model";
 
-/** Intervalo del sondeo de tareas mientras el detalle de un perfil está abierto. */
-const TASK_POLL_MS = 4_000;
-
-const TASK_STATUS_COLORS: Record<TaskStatus, string> = {
-  sending: "#60A5FA",
-  queued: "#CBD5E1",
-  running: "#34D399",
-  attention: "#FBBF24",
-  done: "#34D399",
-  cancelling: "#FBBF24",
-  cancelled: "#94A3B8",
-  failed: "#F87171",
-};
+export type OpenTerminal = (buildingId: string, mode: TerminalMode, trigger: HTMLElement | null, launch?: string) => void;
 
 function isAbort(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
@@ -94,151 +70,26 @@ function AgentRow({ agent, selected, now, onSelect }: { agent: Agent; selected: 
   );
 }
 
-function TaskItem({ task, origin, cancelling, onCancel }: { task: AgentTask; origin: string | null; cancelling: boolean; onCancel: () => void }) {
-  return (
-    <li data-testid="task-item" data-task-id={task.id} className="space-y-1 border border-line p-2">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <p data-testid="task-title" className="min-w-0 break-words text-xs font-semibold text-ink">
-          {task.title}
-        </p>
-        <Chip testId="task-status" info={{ label: TASK_STATUS_LABELS[task.status], color: TASK_STATUS_COLORS[task.status] }} />
-      </div>
-      {origin && (
-        <p data-testid="task-origin" className="text-[11px] uppercase tracking-[0.12em] text-accent">
-          {origin}
-        </p>
-      )}
-      {/* El resultado se muestra siempre, también si falló o se canceló: el agente pudo hacer parte. */}
-      <p data-testid="task-result" className="whitespace-pre-wrap break-words text-[11px] text-ink-dim">
-        {task.result ?? (isTerminalTask(task.status) ? "Sin resultado." : "Sin resultado todavía.")}
-      </p>
-      {task.error && (
-        <p data-testid="task-error" className="break-words text-[11px] text-alert">
-          {task.error}
-        </p>
-      )}
-      {canCancelTask(task) && (
-        <button type="button" data-testid="task-cancel" className={`${secondaryButton} !min-h-7 !px-2 !py-0.5`} disabled={cancelling} onClick={onCancel}>
-          Cancelar
-        </button>
-      )}
-    </li>
-  );
-}
-
-function NewTaskForm({ building, profile, onCreated }: { building: Building; profile: string; onCreated: (task: AgentTask) => void }) {
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
-  const [invalid, setInvalid] = useState<string | null>(null);
-  const action = useAction();
-  const titleId = useId();
-  const bodyId = useId();
-  const submit = () => {
-    const check = checkTaskRequest({ profile, title, body });
-    if (!check.ok) {
-      setInvalid(check.error);
-      return;
-    }
-    setInvalid(null);
-    void action.run(async () => {
-      const task = await createTask(building.id, check.value);
-      setTitle("");
-      setBody("");
-      onCreated(task);
-    });
-  };
-  return (
-    <form
-      data-testid="task-form"
-      className="space-y-2 border border-line p-3"
-      onSubmit={(event) => {
-        event.preventDefault();
-        submit();
-      }}
-    >
-      <p className={labelClass}>Nueva tarea</p>
-      <div>
-        <label htmlFor={titleId} className={labelClass}>
-          Título
-        </label>
-        <input id={titleId} data-testid="task-title-input" value={title} maxLength={TASK_LIMITS.titleMax} autoComplete="off" onChange={(event) => setTitle(event.target.value)} className={inputClass} />
-      </div>
-      <div>
-        <label htmlFor={bodyId} className={labelClass}>
-          Instrucciones
-        </label>
-        <textarea id={bodyId} data-testid="task-body-input" rows={4} value={body} maxLength={TASK_LIMITS.bodyMax} onChange={(event) => setBody(event.target.value)} className={inputClass} />
-      </div>
-      <ErrorLine message={invalid ?? action.error} />
-      <button type="submit" data-testid="task-submit" className={primaryButton} disabled={action.pending}>
-        {action.pending ? "Enviando…" : "Enviar tarea"}
-      </button>
-    </form>
-  );
-}
-
 function AgentDetail({
   agent,
   building,
-  buildings,
   isApi,
   capabilities,
   onOpenTab,
+  onOpenTerminal,
 }: {
   agent: Agent;
   building: Building;
-  buildings: readonly Building[];
   isApi: boolean;
   capabilities: ServerCapabilities | null;
   /** Abre una pestaña de la ficha de este servidor. */
   onOpenTab: (tab: ViewTabId) => void;
+  onOpenTerminal?: OpenTerminal | undefined;
 }) {
-  const profile = isHermesProfile(agent);
-  const [tasks, setTasks] = useState<AgentTask[] | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const cancel = useAction();
-  const alive = useRef(true);
-
-  const load = useCallback(
-    async (signal: AbortSignal) => {
-      try {
-        const next = await listTasks(building.id, { signal });
-        if (!alive.current) return;
-        setTasks(next);
-        setLoadError(null);
-      } catch (caught) {
-        if (isAbort(caught) || !alive.current) return;
-        setLoadError(errorText(caught));
-      }
-    },
-    [building.id],
-  );
-
-  // Sondeo cada 4 s mientras el detalle del perfil está abierto; se corta al cerrarlo o cambiar de servidor.
-  useEffect(() => {
-    alive.current = true;
-    if (!profile || !isApi) return;
-    const controller = new AbortController();
-    let busy = false;
-    const tick = () => {
-      if (busy) return;
-      busy = true;
-      void load(controller.signal).finally(() => {
-        busy = false;
-      });
-    };
-    tick();
-    const id = window.setInterval(tick, TASK_POLL_MS);
-    return () => {
-      alive.current = false;
-      window.clearInterval(id);
-      controller.abort();
-    };
-  }, [profile, isApi, load]);
-
-  const upsert = (task: AgentTask) => setTasks((prev) => [task, ...(prev ?? []).filter((t) => t.id !== task.id)]);
-  const reason = agentTaskBlock(agent);
-  const sendBlock = profile ? taskSendBlock(building, capabilities) : null;
+  const reason = agentTerminalBlock(agent);
+  const command = agentLaunchCommand(agent);
+  const block = command ? terminalBlock(building, capabilities) : null;
+  const canOpen = command !== null && block === null && isApi && onOpenTerminal !== undefined;
 
   return (
     <section data-testid="agent-detail" aria-label={`Detalle de ${agent.name}`} className="space-y-3 border-t border-line pt-3">
@@ -255,59 +106,35 @@ function AgentDetail({
       </div>
 
       {reason && (
-        <p role="note" data-testid="agent-no-tasks" className="border border-line px-3 py-2 text-xs text-ink-dim">
+        <p role="note" data-testid="agent-no-terminal" className="border border-line px-3 py-2 text-xs text-ink-dim">
           {reason}
         </p>
       )}
 
-      {profile && sendBlock && (
-        <div role="note" data-testid="task-send-block" data-code={sendBlock.code} className="space-y-2 border border-line px-3 py-2 text-xs text-ink-dim">
-          <p>{sendBlock.text}</p>
-          {sendBlock.code === "permission" && (
+      {command && block && (
+        <div role="note" data-testid="terminal-block" data-code={block.code} className="space-y-2 border border-line px-3 py-2 text-xs text-ink-dim">
+          <p>{block.text}</p>
+          {block.code === "permission" && (
             <button type="button" data-testid="open-permissions" className={primaryButton} onClick={() => onOpenTab("permissions")}>
               Abrir «Permisos»
             </button>
           )}
-          {sendBlock.code === "outdated" && (
-            <button type="button" data-testid="open-connector-update" className={primaryButton} onClick={() => onOpenTab("updates")}>
-              Actualizar el connector
-            </button>
-          )}
         </div>
       )}
-      {profile && isApi && !sendBlock && <NewTaskForm building={building} profile={agent.name} onCreated={upsert} />}
 
-      {profile && isApi && (
-        <div className="space-y-3">
-          <ErrorLine message={loadError ?? cancel.error} />
-          {tasks === null && !loadError && (
-            <p role="status" className="text-xs text-ink-dim">
-              Cargando tareas…
-            </p>
-          )}
-          {tasks !== null &&
-            groupTasks(tasks, agent.name).map((group) => (
-              <div key={group.id} data-testid={`task-group-${group.id}`} className="space-y-1.5">
-                <h4 className={labelClass}>
-                  {group.label} ({group.tasks.length})
-                </h4>
-                {group.tasks.length === 0 ? (
-                  <p className="text-[11px] text-ink-dim">Ninguna.</p>
-                ) : (
-                  <ul className="space-y-1.5">
-                    {group.tasks.map((task) => (
-                      <TaskItem
-                        key={task.id}
-                        task={task}
-                        origin={taskOrigin(task, buildings)}
-                        cancelling={cancel.pending}
-                        onCancel={() => void cancel.run(async () => upsert(await cancelTask(building.id, task.id)))}
-                      />
-                    ))}
-                  </ul>
-                )}
-              </div>
-            ))}
+      {canOpen && (
+        <div className="space-y-1.5">
+          <button
+            type="button"
+            data-testid="open-agent-terminal"
+            className={primaryButton}
+            onClick={(event) => onOpenTerminal(building.id, "pty", event.currentTarget, command)}
+          >
+            Abrir terminal con este agente
+          </button>
+          <p className="text-[11px] text-ink-dim">
+            Abre la terminal completa del servidor y ejecuta <code data-testid="agent-launch-command" className="text-ink">{command}</code>. Todo queda en la auditoría.
+          </p>
         </div>
       )}
     </section>
@@ -359,7 +186,17 @@ function CollaborationSwitch({ buildingId }: { buildingId: string }) {
   );
 }
 
-export default function AgentsView({ world, isApi, onOpenTab }: { world: World; isApi: boolean; onOpenTab: (buildingId: string, tab: ViewTabId) => void }) {
+export default function AgentsView({
+  world,
+  isApi,
+  onOpenTab,
+  onOpenTerminal,
+}: {
+  world: World;
+  isApi: boolean;
+  onOpenTab: (buildingId: string, tab: ViewTabId) => void;
+  onOpenTerminal?: OpenTerminal;
+}) {
   const [buildingId, setBuildingId] = useState(() => (world.buildings.find((b) => listedAgents(b).length > 0) ?? world.buildings[0])?.id ?? "");
   const [agentId, setAgentId] = useState<string | null>(null);
   const [capabilities, setCapabilities] = useState<ServerCapabilities | null>(null);
@@ -370,7 +207,7 @@ export default function AgentsView({ world, isApi, onOpenTab }: { world: World; 
   const agents = building ? listedAgents(building) : [];
   const agent = agents.find((a) => a.id === agentId) ?? null;
 
-  // Permisos confirmados del servidor: deciden si se pueden enviar tareas («Tareas»).
+  // Permisos confirmados del servidor: deciden si se puede abrir la terminal completa.
   useEffect(() => {
     setCapabilities(null);
     setCapsError(null);
@@ -424,7 +261,15 @@ export default function AgentsView({ world, isApi, onOpenTab }: { world: World; 
       )}
 
       {building && agent && (
-        <AgentDetail key={`${building.id}:${agent.id}`} agent={agent} building={building} buildings={world.buildings} isApi={isApi} capabilities={capabilities} onOpenTab={(tab) => onOpenTab(building.id, tab)} />
+        <AgentDetail
+          key={`${building.id}:${agent.id}`}
+          agent={agent}
+          building={building}
+          isApi={isApi}
+          capabilities={capabilities}
+          onOpenTab={(tab) => onOpenTab(building.id, tab)}
+          onOpenTerminal={onOpenTerminal}
+        />
       )}
     </div>
   );

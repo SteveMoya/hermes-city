@@ -117,9 +117,10 @@ edificio) y confirmarla en cada sesión. Todo queda auditado (AES-GCM) y se pued
   `ADMIN_PASSWORD`, más `SESSION_SECRET`). Sin ellas el login queda desactivado (503) y la vista
   pública sigue funcionando. Sesión de 12 h en cookie firmada, 5 intentos fallidos por IP cada 15 min.
 - **Agentes:** la pestaña «Agentes» muestra, por servidor, los agentes que descubre el connector
-  (perfiles y subagentes de Hermes, OpenCode y Antigravity) y qué hacen ahora. A los perfiles de Hermes
-  se les envían tareas y se sigue su resultado; exige connector v0.10.0 o posterior y el permiso
-  «Tareas» en la pestaña «Permisos» del servidor. OpenCode y Antigravity solo se muestran.
+  (perfiles y subagentes de Hermes, OpenCode y Antigravity) y qué hacen ahora. Cada perfil de Hermes
+  tiene «Abrir terminal con este agente»: abre la terminal completa del servidor y ejecuta
+  `hermes -p <perfil>`; exige la terminal completa activa en la pestaña «Permisos». OpenCode y
+  Antigravity solo se muestran.
 - **Colaboración entre servidores:** con el interruptor «Colaboración» activo en dos servidores, un agente
   de uno encarga tareas a un perfil de Hermes del otro por MCP (`delegate_task`, con destino concreto o
   `auto`), por ejemplo desde un `hermes cron`, para no saturar una sola máquina. Ver

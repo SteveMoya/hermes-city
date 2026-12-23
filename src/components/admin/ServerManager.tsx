@@ -29,7 +29,8 @@ export interface ServerManagerProps {
   initialView?: ManagerView;
   onClose: () => void;
   onMutated: () => void;
-  onOpenTerminal?: (buildingId: string, mode: TerminalMode, trigger: HTMLElement | null) => void;
+  /** `launch`: comando de arranque de la terminal completa (abrir un agente desde «Agentes»). */
+  onOpenTerminal?: (buildingId: string, mode: TerminalMode, trigger: HTMLElement | null, launch?: string) => void;
   onConnectorChange?: (buildingId: string, connector: ConnectorInfo | null) => void;
 }
 
@@ -282,7 +283,7 @@ export default function ServerManager({ world, sourceKind, initialView = { kind:
 
           {view.kind === "keys" && <KeysView world={world} isApi={isApi} />}
 
-          {view.kind === "agents" && <AgentsView world={world} isApi={isApi} onOpenTab={(buildingId, tab) => setView({ kind: "admin", buildingId, tab })} />}
+          {view.kind === "agents" && <AgentsView world={world} isApi={isApi} onOpenTab={(buildingId, tab) => setView({ kind: "admin", buildingId, tab })} {...(onOpenTerminal ? { onOpenTerminal } : {})} />}
 
           {view.kind === "wizard" && (
             <Wizard

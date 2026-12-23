@@ -222,6 +222,8 @@ export default function CityView({ source, role, auth = null, demo = false, onRe
     buildingId: string;
     mode: TerminalMode;
     trigger: HTMLElement | null;
+    /** Comando de arranque (terminal con un agente desde «Agentes»). */
+    launch?: string | undefined;
   } | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -277,8 +279,8 @@ export default function CityView({ source, role, auth = null, demo = false, onRe
     handleRef.current?.setDayNightMode(mode);
   }, []);
 
-  const openTerminal = useCallback((buildingId: string, mode: TerminalMode, trigger: HTMLElement | null) => {
-    setTerminal({ buildingId, mode, trigger });
+  const openTerminal = useCallback((buildingId: string, mode: TerminalMode, trigger: HTMLElement | null, launch?: string) => {
+    setTerminal({ buildingId, mode, trigger, launch });
   }, []);
   const closeTerminal = useCallback(() => setTerminal(null), []);
 
@@ -637,9 +639,10 @@ export default function CityView({ source, role, auth = null, demo = false, onRe
           }
         >
           <LazyTerminal
-            key={`${terminal.buildingId}:${terminal.mode}`}
+            key={`${terminal.buildingId}:${terminal.mode}:${terminal.launch ?? ""}`}
             building={terminalBuilding}
             mode={terminal.mode}
+            launch={terminal.launch}
             onClose={closeTerminal}
             returnFocusTo={terminal.trigger}
           />

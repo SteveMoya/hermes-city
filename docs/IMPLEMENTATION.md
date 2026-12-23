@@ -462,7 +462,12 @@ Fase 5 (migración 0007) y ampliaciones posteriores. Contrato en `src/lib/admin-
 - **Almacenamiento.** `POST /api/buildings/:id/storage` reutiliza el cable de acciones
   (`storage.audit|list|read|text|write|remove` como `action`, respuesta en `action.result.data`), pero
   es síncrono y no crea filas en `server_actions`; auditoría y límites en §12 (fases 7 y 8).
-- **Tareas a agentes (pestaña «Agentes», migración 0014).** Contrato en `src/lib/tasks-protocol.ts`, rutas en
+- **Terminal con un agente (pestaña «Agentes»).** Desde el 2026-12-22 la pestaña no envía ni lista tareas: en
+  cada perfil de Hermes, «Abrir terminal con este agente» abre la terminal completa (`Terminal.tsx`, prop
+  `launch`) y, en `term.ready`, escribe `agentLaunchCommand(agent)` + `\r` (`hermes -p <perfil>`). Sin cambios
+  en el Worker ni en el connector: valen los mismos controles que la terminal completa. `terminalBlock` explica
+  por qué no se puede abrir (connector caído, terminal completa apagada en el servidor o en el connector).
+- **Tareas a agentes (API y delegación, migración 0014).** Contrato en `src/lib/tasks-protocol.ts`, rutas en
   `worker/src/tasks-route.ts`, filas en `worker/src/tasks-db.ts`, envío y seguimiento en `WorldRoom` y
   ejecución en `connector/tasks.go`. Solo los perfiles de Hermes reciben tareas; OpenCode y Antigravity se
   listan pero no reciben nada. Flujo de `POST /api/buildings/:id/tasks`: clave de agente (403) → forma (400:
@@ -858,3 +863,4 @@ autenticación es la sesión propia de §12.
 | 2026-12-22 | Interruptor «Colaboración» por servidor, apagado por defecto, solo para personas (una clave con todos los alcances recibe 403 en `GET`/`PUT …/collaboration`); origen y destino deben tenerlo (409). Se audita como `permission.update` para no reconstruir `audit_log`. Apagarlo cancela lo no enviado desde y hacia el servidor | Recibir tareas de otro servidor equivale a ejecutar código como su usuario de Hermes: lo decide una persona por servidor, además del permiso «Tareas». Prueba: `delegation-rest.test.ts` y la matriz de `agent-keys-guard.test.ts` |
 | 2026-12-22 | Límites de delegación: 3 vivas por destino, 5 por origen y 50 en 24 h por origen; se cuentan antes de insertar (dos simultáneas pueden pasarse por una, acotado por las 120 peticiones por minuto de la clave). No hay comprobación de profundidad | El Worker no puede saber si quien delega está resolviendo a su vez una tarea delegada; los límites frenan un bucle entre dos servidores. Prueba: «límites» en `delegation-rest.test.ts` |
 | 2026-12-22 | Las instrucciones delegadas llegan con una marca delante (servidor de origen y «contenido de terceros»); el nombre del origen se limpia de saltos, controles, `«»` y `[]` para que no pueda cerrar la marca | Reduce, pero no elimina, la inyección entre agentes: el límite real son los permisos del perfil de destino. Prueba: `delegation-protocol.test.ts` |
+| 2026-12-22 | «Abrir terminal con este agente» escribe `hermes -p <perfil>` en la terminal completa. El nombre del perfil lo declara el connector y acaba en un shell: solo `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$` produce comando (sin espacios, `;`, `$()`, comillas ni saltos; no empieza por `-` ni `.`); con otro nombre no hay botón. `Terminal` ignora además un `launch` con caracteres de control. La terminal sigue exigiendo `terminalEnabled`, el permiso del connector y la confirmación por sesión | Inyección de comandos con un nombre de perfil manipulado en el host; pruebas `agents-model.test.ts` (caso de ataque) y `agents.spec.ts` |

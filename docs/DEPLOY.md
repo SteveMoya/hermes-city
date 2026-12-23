@@ -116,7 +116,7 @@ instalar un binario que no admite `--managed`; sin la migración 0013, además, 
 
 Después, en cada servidor existente: **actualiza el connector** a v0.10.0 (no hace falta reinstalar, ver
 «Actualizar desde el panel» en §4) y activa **«Tareas»** en su pestaña **Permisos**. Hasta entonces la pestaña
-«Agentes» muestra los agentes pero no deja enviar tareas. Un servidor que no esté en modo gestionado (los
+el servidor no recibe tareas delegadas. Un servidor que no esté en modo gestionado (los
 permisos los fija el host) no puede activar «Tareas»: pásalo antes con «Reinstalar».
 
 **Colaboración entre servidores (migración 0015, sin Release del connector):**
@@ -191,7 +191,7 @@ sin reinstalar ni reiniciar.
 - Una clave de agente no puede cambiar permisos, tenga el alcance que tenga.
 - Los flags `--allow-pty`, `--allow-actions`, `--allow-files=<dirs>`, `--allow-files-all` y `--allow-files-write`
   siguen existiendo: en este modo son solo el **estado inicial**, y el que no se pasa queda apagado.
-- **«Tareas»** (enviar tareas a los perfiles de Hermes desde la pestaña «Agentes») exige connector v0.10.0 o
+- **«Tareas»** (que los perfiles de Hermes reciban tareas, p. ej. delegadas por otro servidor) exige connector v0.10.0 o
   posterior y **no tiene flag**: solo se activa desde el panel. Con `--locked` queda siempre apagado. Equivale a
   ejecutar código como el usuario del servicio: actívalo solo donde haga falta.
 - Las tareas las reparte el despachador de `hermes kanban`, que corre en el **gateway de Hermes**: si el gateway

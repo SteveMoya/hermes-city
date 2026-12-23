@@ -17,7 +17,7 @@ export interface MockBuilding {
   skin?: MockSkin;
   floors: Array<{ id: string; name: string; kind: string; position: number }>;
   /** `version` es opcional: sin ella el mundo sirve «0.4.0»; con `null`, el connector no la declara. */
-  connector: { id: string; status: "online" | "pending" | "offline" | "revoked"; version?: string | null } | null;
+  connector: { id: string; status: "online" | "pending" | "offline" | "revoked"; version?: string | null; terminalEnabled?: boolean } | null;
   /** Agentes descubiertos por el connector (`source: "hermes"`), en el segundo piso (o el primero si solo hay uno). */
   agents?: MockAgent[];
 }
@@ -285,7 +285,7 @@ function fullBuilding(b: MockBuilding, index: number) {
     position: { x: (index - 1) * 7, z: 0 },
     metrics: null,
     connector: b.connector
-      ? { id: b.connector.id, status: b.connector.status, version: b.connector.version === undefined ? "0.4.0" : b.connector.version, hostname: b.host, lastHeartbeatAt: AT, terminalEnabled: false }
+      ? { id: b.connector.id, status: b.connector.status, version: b.connector.version === undefined ? "0.4.0" : b.connector.version, hostname: b.host, lastHeartbeatAt: AT, terminalEnabled: b.connector.terminalEnabled === true }
       : null,
     floors: b.floors.map((f, i) => ({
       id: f.id,

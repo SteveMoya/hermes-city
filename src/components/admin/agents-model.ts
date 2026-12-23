@@ -1,8 +1,7 @@
 // Lógica pura de la pestaña «Agentes» (sin React ni red): qué agentes se listan y con qué insignia, qué
-// hacen ahora, quién recibe tareas, por qué no se pueden enviar, etiquetas de estado y grupos de tareas.
+// hacen ahora, cuáles se abren en una terminal, con qué comando y por qué la terminal no se puede abrir.
 import type { ServerCapabilities } from "../../lib/admin-protocol";
-import { versionAtLeast } from "../../lib/permissions";
-import { TASKS_MIN_VERSION, isAgentRuntime, isTerminalTask, type AgentRuntime, type AgentTask, type TaskStatus } from "../../lib/tasks-protocol";
+import { isAgentRuntime, type AgentRuntime } from "../../lib/tasks-protocol";
 import type { Agent, Building } from "../../lib/types";
 
 export const AGENT_RUNTIME_LABELS: Record<AgentRuntime, string> = {
@@ -11,31 +10,9 @@ export const AGENT_RUNTIME_LABELS: Record<AgentRuntime, string> = {
   antigravity: "Antigravity",
 };
 
-/** Rol que el Worker pone a los perfiles de Hermes: los únicos que reciben tareas. */
+/** Rol que el Worker pone a los perfiles de Hermes: los únicos que se abren en una terminal. */
 export const HERMES_PROFILE_ROLE = "Hermes agent";
 const HERMES_SUBAGENT_ROLE = "Hermes subagent";
-
-/** Textos de la tabla «Estados» del plan. */
-export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
-  sending: "Enviando",
-  queued: "En cola",
-  running: "En curso",
-  attention: "Necesita atención",
-  done: "Terminada",
-  cancelling: "Cancelando…",
-  cancelled: "Cancelada",
-  failed: "Fallida",
-};
-
-export type TaskGroupId = "queued" | "running" | "attention" | "finished";
-
-/** Grupos del detalle del agente. «Enviando» espera en la cola; «Cancelando…» sigue en curso hasta que acaba. */
-export const TASK_GROUPS: ReadonlyArray<{ id: TaskGroupId; label: string; statuses: readonly TaskStatus[] }> = [
-  { id: "queued", label: "En cola", statuses: ["sending", "queued"] },
-  { id: "running", label: "En curso", statuses: ["running", "cancelling"] },
-  { id: "attention", label: "Necesita atención", statuses: ["attention"] },
-  { id: "finished", label: "Terminadas", statuses: ["done", "cancelled", "failed"] },
-];
 
 /**
  * Programa del agente. Solo los que descubre el connector (`source: "hermes"`) tienen uno; si un connector
@@ -67,57 +44,49 @@ export function agentActivity(agent: Agent): string {
   return "Sin tarea en curso";
 }
 
-/** Por qué este agente no recibe tareas; null si es un perfil de Hermes. */
-export function agentTaskBlock(agent: Agent): string | null {
+/**
+ * Nombres de perfil que se pueden escribir en un shell tal cual: letras ASCII, dígitos, `_`, `.` y `-`, sin empezar
+ * por `-` ni `.` (no es una opción ni un fichero oculto), hasta 64. El nombre lo declara el connector: cualquier
+ * otro (espacios, `;`, `$()`, comillas, saltos de línea…) no produce comando y la terminal no se abre.
+ */
+const SAFE_PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
+/** Comando que lanza el agente en la terminal completa; null si no es un perfil de Hermes o su nombre no es seguro. */
+export function agentLaunchCommand(agent: Agent): string | null {
+  if (!isHermesProfile(agent) || !SAFE_PROFILE_NAME.test(agent.name)) return null;
+  return `hermes -p ${agent.name}`;
+}
+
+/** Por qué este agente no se abre en una terminal; null si es un perfil de Hermes con un nombre seguro. */
+export function agentTerminalBlock(agent: Agent): string | null {
   const runtime = runtimeOf(agent);
   if (runtime === "opencode" || runtime === "antigravity") {
-    return `${AGENT_RUNTIME_LABELS[runtime]} es solo visible por ahora: no recibe tareas desde el panel.`;
+    return `${AGENT_RUNTIME_LABELS[runtime]} es solo visible por ahora: no se abre desde el panel.`;
   }
   if (runtime === "hermes" && agent.role === HERMES_SUBAGENT_ROLE) {
-    return "Es un subagente: lo lanza su perfil de Hermes. Envía la tarea al perfil.";
+    return "Es un subagente: lo lanza su perfil de Hermes. Abre la terminal con el perfil.";
   }
-  if (!isHermesProfile(agent)) return "Este agente no recibe tareas.";
+  if (!isHermesProfile(agent)) return "Este agente no se abre desde el panel.";
+  if (agentLaunchCommand(agent) === null) {
+    return "El nombre de este perfil tiene caracteres que no se pueden escribir en una terminal: ábrelo a mano con hermes -p.";
+  }
   return null;
 }
 
-export type TaskSendBlockCode = "offline" | "outdated" | "permission" | "loading";
+export type TerminalBlockCode = "offline" | "permission" | "loading";
 
-/** Por qué no se pueden enviar tareas a este servidor ahora; null si se puede. */
-export function taskSendBlock(building: Building, capabilities: ServerCapabilities | null): { code: TaskSendBlockCode; text: string } | null {
+/** Por qué no se puede abrir la terminal completa de este servidor ahora; null si se puede. */
+export function terminalBlock(building: Building, capabilities: ServerCapabilities | null): { code: TerminalBlockCode; text: string } | null {
   const connector = building.connector ?? null;
   if (!connector || connector.status !== "online") {
-    return { code: "offline", text: "El connector de este servidor no está en línea: las tareas se podrán enviar cuando vuelva a conectarse." };
+    return { code: "offline", text: "El connector de este servidor no está en línea: la terminal se podrá abrir cuando vuelva a conectarse." };
   }
-  if (!versionAtLeast(connector.version, TASKS_MIN_VERSION)) {
-    return { code: "outdated", text: `El connector es anterior a ${TASKS_MIN_VERSION}: actualiza el connector para enviar tareas.` };
+  if (!connector.terminalEnabled) {
+    return { code: "permission", text: "La terminal completa está apagada en este servidor: actívala en su pestaña «Permisos»." };
   }
   if (!capabilities) return { code: "loading", text: "Comprobando los permisos del servidor…" };
-  if (!capabilities.allowTasks) {
-    return { code: "permission", text: "El permiso «Tareas» está apagado en este servidor: actívalo en su pestaña «Permisos»." };
+  if (!capabilities.allowPty) {
+    return { code: "permission", text: "El connector no permite la terminal completa: actívala en su pestaña «Permisos»." };
   }
   return null;
-}
-
-/** Se cancela una tarea viva que no se esté cancelando ya. */
-/** «Delegada por …» para una tarea que encargó un agente de otro servidor (parte B); null si la envió una persona. */
-export function taskOrigin(task: Pick<AgentTask, "originBuildingId">, buildings: readonly Pick<Building, "id" | "name">[]): string | null {
-  if (task.originBuildingId === null) return null;
-  const origin = buildings.find((b) => b.id === task.originBuildingId);
-  return origin ? `Delegada por ${origin.name}` : "Delegada por un servidor que ya no existe";
-}
-
-export function canCancelTask(task: AgentTask): boolean {
-  return !isTerminalTask(task.status) && task.status !== "cancelling";
-}
-
-export interface TaskGroup {
-  id: TaskGroupId;
-  label: string;
-  tasks: AgentTask[];
-}
-
-/** Tareas de un perfil, repartidas en los grupos del detalle (se conserva el orden de llegada). */
-export function groupTasks(tasks: readonly AgentTask[], profile: string): TaskGroup[] {
-  const own = tasks.filter((task) => task.profile === profile);
-  return TASK_GROUPS.map((group) => ({ id: group.id, label: group.label, tasks: own.filter((task) => group.statuses.includes(task.status)) }));
 }

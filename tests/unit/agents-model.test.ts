@@ -1,21 +1,18 @@
-// Lógica pura de la pestaña «Agentes»: qué agentes se listan, su insignia, qué hacen ahora, si reciben
-// tareas, por qué no se pueden enviar, etiquetas de estado y agrupación de tareas por perfil.
+// Lógica pura de la pestaña «Agentes»: qué agentes se listan, su insignia, qué hacen ahora, cuáles se abren
+// en una terminal, con qué comando (nombre de perfil seguro) y por qué la terminal no se puede abrir.
 import { describe, expect, it } from "vitest";
 import {
   AGENT_RUNTIME_LABELS,
-  TASK_GROUPS,
-  TASK_STATUS_LABELS,
   agentActivity,
-  agentTaskBlock,
-  canCancelTask,
-  groupTasks,
+  agentLaunchCommand,
+  agentTerminalBlock,
   listedAgents,
   runtimeOf,
-  taskSendBlock,
+  terminalBlock,
 } from "../../src/components/admin/agents-model";
 import { parseTask, parseTaskList } from "../../src/lib/admin-api";
 import type { ServerCapabilities } from "../../src/lib/admin-protocol";
-import { TASK_STATUSES, type AgentRuntime, type AgentTask, type TaskStatus } from "../../src/lib/tasks-protocol";
+import { type AgentRuntime, type AgentTask, type TaskStatus } from "../../src/lib/tasks-protocol";
 import type { Agent, Building, ConnectorInfo } from "../../src/lib/types";
 
 const AT = "2026-12-18T10:00:00.000Z";
@@ -90,27 +87,6 @@ function task(id: string, status: TaskStatus, over: Partial<AgentTask> = {}): Ag
   };
 }
 
-describe("etiquetas de estado", () => {
-  it("usa los textos de la tabla «Estados» del plan para cada estado", () => {
-    expect(TASK_STATUS_LABELS).toEqual({
-      sending: "Enviando",
-      queued: "En cola",
-      running: "En curso",
-      attention: "Necesita atención",
-      done: "Terminada",
-      cancelling: "Cancelando…",
-      cancelled: "Cancelada",
-      failed: "Fallida",
-    });
-  });
-
-  it("los cuatro grupos cubren cada estado exactamente una vez", () => {
-    expect(TASK_GROUPS.map((g) => g.label)).toEqual(["En cola", "En curso", "Necesita atención", "Terminadas"]);
-    const all = TASK_GROUPS.flatMap((g) => g.statuses);
-    expect([...all].sort()).toEqual([...TASK_STATUSES].sort());
-  });
-});
-
 describe("runtimeOf y listedAgents", () => {
   it("solo lista los agentes descubiertos por el connector; los manuales y de demo no aparecen", () => {
     const list = listedAgents(
@@ -156,82 +132,82 @@ describe("agentActivity", () => {
   });
 });
 
-describe("agentTaskBlock: quién recibe tareas", () => {
-  it("solo los perfiles de Hermes reciben tareas", () => {
-    expect(agentTaskBlock(agent())).toBeNull();
+describe("agentTerminalBlock: qué agentes se abren en una terminal", () => {
+  it("los perfiles de Hermes se abren", () => {
+    expect(agentTerminalBlock(agent())).toBeNull();
   });
 
   it("OpenCode y Antigravity son solo visibles por ahora", () => {
-    expect(agentTaskBlock(agent({ runtime: "opencode", role: "OpenCode session" }))).toContain("solo visible por ahora");
-    expect(agentTaskBlock(agent({ runtime: "antigravity", role: "Antigravity" }))).toContain("solo visible por ahora");
+    expect(agentTerminalBlock(agent({ runtime: "opencode", role: "OpenCode session" }))).toContain("solo visible por ahora");
+    expect(agentTerminalBlock(agent({ runtime: "antigravity", role: "Antigravity" }))).toContain("solo visible por ahora");
   });
 
   it("los subagentes tienen su propio motivo", () => {
-    const reason = agentTaskBlock(agent({ role: "Hermes subagent" }));
+    const reason = agentTerminalBlock(agent({ role: "Hermes subagent" }));
     expect(reason).toContain("subagente");
     expect(reason).not.toContain("solo visible");
   });
+
+  it("un perfil con un nombre inseguro no se abre y se dice por qué", () => {
+    expect(agentTerminalBlock(agent({ name: "default; rm -rf ~" }))).toContain("nombre");
+  });
 });
 
-describe("taskSendBlock: por qué no se pueden enviar tareas", () => {
+describe("agentLaunchCommand: el comando que se escribe en la terminal", () => {
+  it("un perfil de Hermes se lanza con hermes -p <perfil>", () => {
+    expect(agentLaunchCommand(agent())).toBe("hermes -p default");
+    expect(agentLaunchCommand(agent({ name: "coder_2.dev-x" }))).toBe("hermes -p coder_2.dev-x");
+  });
+
+  it("caso de ataque: un nombre con metacaracteres de shell nunca produce un comando", () => {
+    for (const name of [
+      "default; rm -rf ~",
+      "$(curl evil.example)",
+      "`id`",
+      "a|b",
+      "a&&b",
+      "a\nwhoami",
+      "a\rwhoami",
+      "a b",
+      "-h",
+      ".hidden",
+      "x>y",
+      "'quoted'",
+      "",
+      "a".repeat(65),
+      "perfíl",
+    ]) {
+      expect(agentLaunchCommand(agent({ name }))).toBeNull();
+    }
+  });
+
+  it("solo los perfiles de Hermes tienen comando", () => {
+    expect(agentLaunchCommand(agent({ role: "Hermes subagent" }))).toBeNull();
+    expect(agentLaunchCommand(agent({ runtime: "opencode", role: "OpenCode session" }))).toBeNull();
+    expect(agentLaunchCommand(agent({ source: "manual" }))).toBeNull();
+  });
+});
+
+describe("terminalBlock: por qué no se puede abrir la terminal completa", () => {
   it("sin connector o con el connector caído", () => {
-    expect(taskSendBlock(building([], null), caps())?.code).toBe("offline");
-    expect(taskSendBlock(building([], { status: "offline" }), caps())?.code).toBe("offline");
+    expect(terminalBlock(building([], null), caps({ allowPty: true }))?.code).toBe("offline");
+    expect(terminalBlock(building([], { status: "offline", terminalEnabled: true }), caps({ allowPty: true }))?.code).toBe("offline");
   });
 
-  it("connector anterior a v0.10.0: pide actualizarlo", () => {
-    const block = taskSendBlock(building([], { version: "v0.9.3" }), caps());
-    expect(block?.code).toBe("outdated");
-    expect(block?.text).toContain("actualiza el connector");
-  });
-
-  it("permiso «Tareas» apagado", () => {
-    const block = taskSendBlock(building([]), caps({ allowTasks: false }));
-    expect(block?.code).toBe("permission");
-    expect(block?.text).toContain("«Tareas»");
+  it("terminal completa apagada en el servidor o en el connector: lleva a «Permisos»", () => {
+    const off = terminalBlock(building([], { terminalEnabled: false }), caps({ allowPty: true }));
+    expect(off?.code).toBe("permission");
+    expect(off?.text).toContain("«Permisos»");
+    expect(terminalBlock(building([], { terminalEnabled: true }), caps({ allowPty: false }))?.code).toBe("permission");
   });
 
   it("sin capacidades todavía, se están comprobando", () => {
-    expect(taskSendBlock(building([]), null)?.code).toBe("loading");
+    expect(terminalBlock(building([], { terminalEnabled: true }), null)?.code).toBe("loading");
   });
 
-  it("todo en orden: se pueden enviar", () => {
-    expect(taskSendBlock(building([]), caps())).toBeNull();
-    expect(taskSendBlock(building([], { version: "v0.11.2" }), caps())).toBeNull();
-  });
-});
-
-describe("groupTasks y canCancelTask", () => {
-  it("agrupa solo las tareas del perfil, en el orden de los grupos", () => {
-    const tasks = [
-      task("1", "sending"),
-      task("2", "queued"),
-      task("3", "running"),
-      task("4", "cancelling"),
-      task("5", "attention"),
-      task("6", "done", { result: "hecho" }),
-      task("7", "failed", { result: "a medias", error: "falló" }),
-      task("8", "cancelled"),
-      task("9", "queued", { profile: "otro" }),
-    ];
-    const groups = groupTasks(tasks, "default");
-    expect(groups.map((g) => [g.id, g.tasks.map((t) => t.id)])).toEqual([
-      ["queued", ["1", "2"]],
-      ["running", ["3", "4"]],
-      ["attention", ["5"]],
-      ["finished", ["6", "7", "8"]],
-    ]);
-  });
-
-  it("solo se cancelan las tareas vivas que no se están cancelando ya", () => {
-    expect(canCancelTask(task("1", "sending"))).toBe(true);
-    expect(canCancelTask(task("1", "queued"))).toBe(true);
-    expect(canCancelTask(task("1", "running"))).toBe(true);
-    expect(canCancelTask(task("1", "attention"))).toBe(true);
-    expect(canCancelTask(task("1", "cancelling"))).toBe(false);
-    expect(canCancelTask(task("1", "done"))).toBe(false);
-    expect(canCancelTask(task("1", "failed"))).toBe(false);
-    expect(canCancelTask(task("1", "cancelled"))).toBe(false);
+  it("todo en orden: se puede abrir, también con un connector anterior a v0.10.0", () => {
+    expect(terminalBlock(building([], { terminalEnabled: true }), caps({ allowPty: true }))).toBeNull();
+    expect(terminalBlock(building([], { terminalEnabled: true, version: "v0.9.0" }), caps({ allowPty: true }))).toBeNull();
   });
 });
 

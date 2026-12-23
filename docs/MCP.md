@@ -147,8 +147,8 @@ métricas de menos de 90 s: gana el que tenga menos tareas sin terminar y, si em
 
 Las instrucciones llegan al agente de destino precedidas de una marca que dice de qué servidor vienen y que
 son contenido de terceros. Eso reduce el riesgo de inyección, pero no lo elimina: el límite real son los
-permisos del perfil de destino. En la pestaña «Agentes» del destino la tarea aparece como «Delegada por
-<servidor>».
+permisos del perfil de destino. La tarea llega al `hermes kanban` del destino; la pestaña «Agentes» ya no lista
+tareas (abre una terminal con el agente).
 
 **Trabajo programado.** El reloj sigue siendo `hermes cron` en el servidor de origen; lo que cambia es el
 prompt del trabajo, que pide delegar. El planificador de Hermes añade a cada trabajo los servidores MCP
