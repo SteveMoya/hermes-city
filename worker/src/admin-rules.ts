@@ -43,6 +43,9 @@ export const ACTION_LABELS: Record<ServerAction, string> = {
   "clamav.install": "instalar ClamAV",
   "cache.clean": "liberar caché de paquetes",
   shutdown: "apagar el servidor",
+  "crowdsec.install": "instalar CrowdSec",
+  "crowdsec.refresh": "actualizar alertas de CrowdSec",
+  "crowdsec.enroll": "inscribir en la CrowdSec Console",
 };
 
 function plural(n: number, one: string, many: string): string {

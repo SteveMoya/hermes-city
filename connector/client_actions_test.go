@@ -174,3 +174,21 @@ func TestVersionAndHelpMentionActions(t *testing.T) {
 		t.Fatal("la ayuda debe documentar --allow-actions")
 	}
 }
+
+func TestHelloReportsCrowdSecCapability(t *testing.T) {
+	for _, present := range []bool{false, true} {
+		runSession(t, runOptions{allowActions: true}, func(c *connector) {
+			c.actions.crowdsecDir = "" // hermético: no depende del /etc/crowdsec de quien prueba
+			if present {
+				withBinaries(c.actions, "apt-get", "cscli")
+			} else {
+				withBinaries(c.actions, "apt-get")
+			}
+		}, func(t *testing.T, in <-chan map[string]any, _ func(any)) {
+			hello := nextMatching(t, in, func(m map[string]any) bool { return m["type"] == "hello" })
+			if hello["crowdsec"] != present {
+				t.Fatalf("crowdsec=%v: %+v", present, hello)
+			}
+		})
+	}
+}

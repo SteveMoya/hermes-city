@@ -366,7 +366,7 @@ if [ "$USE_HELPER" -eq 1 ]; then
       if [ "$LOCKED" -eq 0 ]; then
         printf '%s\n' "$RUN_USER ALL=(root) NOPASSWD: $HELPER_PATH"
       else
-        printf '%s\n' "$RUN_USER ALL=(root) NOPASSWD: $HELPER_PATH updates-apply, $HELPER_PATH reboot, $HELPER_PATH kill *, $HELPER_PATH self-update *, $HELPER_PATH install-clamav, $HELPER_PATH clean-cache, $HELPER_PATH shutdown"
+        printf '%s\n' "$RUN_USER ALL=(root) NOPASSWD: $HELPER_PATH updates-apply, $HELPER_PATH reboot, $HELPER_PATH kill *, $HELPER_PATH self-update *, $HELPER_PATH install-clamav, $HELPER_PATH clean-cache, $HELPER_PATH shutdown, $HELPER_PATH install-crowdsec, $HELPER_PATH crowdsec-status, $HELPER_PATH crowdsec-enroll"
       fi
     } > "$SUDOERS.new"
     chmod 0440 "$SUDOERS.new"
@@ -385,7 +385,7 @@ if [ "$USE_HELPER" -eq 1 ]; then
   fi
   mv -f "$SUDOERS.new" "$SUDOERS"
   if [ -n "$RUN_HOME" ]; then
-    log "AVISO: sudoers permite a $RUN_USER ejecutar el helper sin contraseña (updates-apply, reboot, kill, self-update, install-clamav, clean-cache, shutdown)"
+    log "AVISO: sudoers permite a $RUN_USER ejecutar el helper sin contraseña (updates-apply, reboot, kill, self-update, install-clamav, clean-cache, shutdown, install-crowdsec, crowdsec-status, crowdsec-enroll)"
   fi
 else
   # Reinstalar sin acciones retira cualquier permiso anterior.

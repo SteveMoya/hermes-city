@@ -252,7 +252,7 @@ describe("public/install.sh", () => {
     // Subcomandos explícitos: ninguna regla da al servicio el helper con argumentos arbitrarios.
     const rule = rules.find((l) => /^agentscity\s+ALL=\(root\)\s+NOPASSWD:/.test(l)) ?? "";
     const grants = rule.replace(/^.*NOPASSWD:\s*/, "").split(",").map((g) => g.trim());
-    expect(grants.map((g) => g.replace(/^\S*agents-city-helper\s*/, ""))).toEqual(["updates-apply", "reboot", "kill *", "self-update *", "install-clamav", "clean-cache", "shutdown"]);
+    expect(grants.map((g) => g.replace(/^\S*agents-city-helper\s*/, ""))).toEqual(["updates-apply", "reboot", "kill *", "self-update *", "install-clamav", "clean-cache", "shutdown", "install-crowdsec", "crowdsec-status", "crowdsec-enroll"]);
     expect(sudoers).not.toMatch(/ALL=\(ALL\)|NOPASSWD:\s*ALL/);
     expect(r.calls).toContain("visudo -cf");
     const unit = readFileSync(join(root, "etc/systemd/system/agents-city-connector.service"), "utf8");
@@ -325,7 +325,7 @@ describe("public/install.sh", () => {
 
   // Regresión: sudo-rs (Ubuntu reciente) rechazaba `Defaults!<helper> !requiretty` y el instalador abortaba.
   // La regla debe ser válida con sudo-rs y conservar el significado de los flags con el sudo clásico.
-  const GRANTS = ["updates-apply", "reboot", "kill *", "self-update *", "install-clamav", "clean-cache", "shutdown"];
+  const GRANTS = ["updates-apply", "reboot", "kill *", "self-update *", "install-clamav", "clean-cache", "shutdown", "install-crowdsec", "crowdsec-status", "crowdsec-enroll"];
   const grantsOf = (sudoers: string) => {
     const rule = sudoers.split("\n").find((l) => /^agentscity\s+ALL=\(root\)\s+NOPASSWD:/.test(l)) ?? "";
     return rule.replace(/^.*NOPASSWD:\s*/, "").split(",").map((g) => g.trim().replace(/^\S*agents-city-helper\s*/, ""));

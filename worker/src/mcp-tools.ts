@@ -286,7 +286,7 @@ export const MCP_TOOLS: readonly McpTool[] = [
     scope: "actions",
     title: "Ejecutar una acción",
     description:
-      "Pide una acción de la lista cerrada al connector del servidor. `updates.apply`, `reboot`, `shutdown`, `proc.signal`, `connector.update`, `clamav.install` y `cache.clean` exigen `confirm` con el nombre exacto del servidor. `proc.signal` lleva `args` {pid, signal}; `av.scan` admite `args` {paths}. Devuelve la acción registrada: consulta su resultado con get_action. Queda auditada. Para listar procesos usa list_processes.",
+      "Pide una acción de la lista cerrada al connector del servidor. `updates.apply`, `reboot`, `shutdown`, `proc.signal`, `connector.update`, `clamav.install`, `cache.clean`, `crowdsec.install` y `crowdsec.enroll` exigen `confirm` con el nombre exacto del servidor. `proc.signal` lleva `args` {pid, signal}; `av.scan` admite `args` {paths}; `crowdsec.enroll` lleva `args` {key} con la clave de inscripción de la CrowdSec Console (se guarda y audita redactada). `crowdsec.refresh` relee alertas y decisiones de CrowdSec (consúltalas con get_server_admin). Devuelve la acción registrada: consulta su resultado con get_action. Queda auditada. Para listar procesos usa list_processes.",
     inputSchema: {
       type: "object",
       properties: {
@@ -294,11 +294,12 @@ export const MCP_TOOLS: readonly McpTool[] = [
         action: { type: "string", enum: SERVER_ACTIONS, description: "Acción a ejecutar." },
         args: {
           type: "object",
-          description: "Argumentos de la acción; solo para proc.signal y av.scan.",
+          description: "Argumentos de la acción; solo para proc.signal, av.scan y crowdsec.enroll.",
           properties: {
             pid: { type: "integer", minimum: 2, maximum: 4_194_304, description: "proc.signal: PID destino." },
             signal: { type: "string", enum: PROCESS_SIGNALS, description: "proc.signal: señal." },
             paths: { type: "array", items: { type: "string", minLength: 1, maxLength: 512 }, minItems: 1, maxItems: 20, description: "av.scan: rutas absolutas a analizar." },
+            key: { type: "string", minLength: 10, maxLength: 64, pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{9,63}$", description: "crowdsec.enroll: clave de inscripción de la CrowdSec Console (secreto: no se guarda en claro)." },
           },
           additionalProperties: false,
         },

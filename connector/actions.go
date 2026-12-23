@@ -56,7 +56,7 @@ var allowedRoots = []string{"/home", "/tmp", "/var/tmp", "/srv"}
 
 var processSignals = map[string]syscall.Signal{"TERM": syscall.SIGTERM, "KILL": syscall.SIGKILL, "HUP": syscall.SIGHUP}
 
-var actionNames = []string{"updates.check", "updates.apply", "av.scan", "reboot", "proc.list", "proc.signal", "connector.update", "clamav.install", "cache.clean", "shutdown"}
+var actionNames = []string{"updates.check", "updates.apply", "av.scan", "reboot", "proc.list", "proc.signal", "connector.update", "clamav.install", "cache.clean", "shutdown", "crowdsec.install", "crowdsec.refresh", "crowdsec.enroll"}
 
 // SupportedActions devuelve la lista cerrada de acciones (copia de SERVER_ACTIONS).
 func SupportedActions() []string { return append([]string(nil), actionNames...) }
@@ -87,7 +87,16 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 
 // defaultRun ejecuta name con args (sin shell), entorno limpio y su propio grupo de procesos.
 func defaultRun(ctx context.Context, name string, args ...string) cmdResult {
+	return defaultRunInput(ctx, nil, name, args...)
+}
+
+// defaultRunInput es defaultRun con `input` en la entrada estándar (nil = sin entrada). Sirve para pasar
+// un secreto al helper sin ponerlo en la línea de órdenes, que sudo registra y `ps` muestra.
+func defaultRunInput(ctx context.Context, input []byte, name string, args ...string) cmdResult {
 	cmd := exec.CommandContext(ctx, name, args...)
+	if input != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
 	cmd.Env = []string{"PATH=" + fixedPath, "LC_ALL=C", "HOME=/"}
 	stdout := &limitedBuffer{limit: maxCapturedOutput}
 	stderr := &limitedBuffer{limit: 16 << 10}
@@ -142,6 +151,7 @@ type helloActionsFields struct {
 	AllowActions   bool    `json:"allowActions"`
 	PackageManager *string `json:"packageManager"`
 	Clamav         bool    `json:"clamav"`
+	Crowdsec       bool    `json:"crowdsec"`
 	AllowPty       bool    `json:"allowPty"`
 	permissionFields
 }
@@ -164,6 +174,8 @@ type actionRequest struct {
 	Pid    int
 	Signal string
 	Paths  []string
+	// Key: clave de inscripción de crowdsec.enroll (secreto: nunca se registra).
+	Key string
 	// Storage, si la acción es del canal de almacenamiento.
 	Storage *storageRequest
 }
@@ -186,8 +198,12 @@ type ActionManager struct {
 	fsWrite    bool
 	mountPoint string
 
+	// crowdsecDir: si existe, CrowdSec cuenta como instalado aunque cscli no esté en el PATH.
+	crowdsecDir string
+
 	// ganchos sustituibles en pruebas
 	run          cmdRunner
+	runInput     func(ctx context.Context, input []byte, name string, args ...string) cmdResult
 	lookPath     func(string) (string, error)
 	isOwnProcess func(pid int) (bool, error)
 	users        func(uid string) string
@@ -220,7 +236,9 @@ func newActionManager(allow bool, logger *slog.Logger) *ActionManager {
 		procRoot:       "/proc",
 		roots:          append([]string(nil), allowedRoots...),
 		mountPoint:     "/",
+		crowdsecDir:    defaultCrowdSecDir,
 		run:            defaultRun,
+		runInput:       defaultRunInput,
 		lookPath:       defaultLookPath,
 		users:          lookupUserName,
 		now:            time.Now,
@@ -345,7 +363,7 @@ func nilablePayload(v any) any {
 
 // emitCapabilities reanuncia las capacidades sin reconectar (mensaje `capabilities` del contrato).
 func (m *ActionManager) emitCapabilities() {
-	data := helloActionsFields{AllowActions: m.allowed(), PackageManager: m.packageManager(), Clamav: m.hasClamAV()}
+	data := helloActionsFields{AllowActions: m.allowed(), PackageManager: m.packageManager(), Clamav: m.hasClamAV(), Crowdsec: m.hasCrowdSec()}
 	if m.permissions != nil {
 		data.AllowPty, data.permissionFields = m.permissions.announce()
 	}
@@ -430,6 +448,7 @@ type rawActionArgs struct {
 	Pid    json.RawMessage `json:"pid"`
 	Signal *string         `json:"signal"`
 	Paths  *[]string       `json:"paths"`
+	Key    *string         `json:"key"`
 }
 
 var pidLiteral = regexp.MustCompile(`^[0-9]{1,9}$`)
@@ -453,11 +472,20 @@ func (m *ActionManager) validate(action string, raw json.RawMessage) (actionRequ
 			return actionRequest{}, "Argumentos no válidos"
 		}
 	}
-	hasPid, hasSignal, hasPaths := len(args.Pid) > 0 && string(args.Pid) != "null", args.Signal != nil, args.Paths != nil
+	hasPid, hasSignal, hasPaths, hasKey := len(args.Pid) > 0 && string(args.Pid) != "null", args.Signal != nil, args.Paths != nil, args.Key != nil
 	req := actionRequest{Action: action}
 	switch action {
+	case "crowdsec.enroll":
+		// El motivo del rechazo nunca repite la clave.
+		if hasPid || hasSignal || hasPaths || !hasKey {
+			return req, "Argumentos no válidos: se requiere la clave de inscripción"
+		}
+		if !crowdsecEnrollKey.MatchString(*args.Key) {
+			return req, "La clave de inscripción no tiene el formato de la CrowdSec Console"
+		}
+		req.Key = *args.Key
 	case "proc.signal":
-		if hasPaths || !hasPid || !hasSignal {
+		if hasKey || hasPaths || !hasPid || !hasSignal {
 			return req, "Argumentos no válidos: se requieren pid y signal"
 		}
 		if !pidLiteral.Match(args.Pid) {
@@ -478,7 +506,7 @@ func (m *ActionManager) validate(action string, raw json.RawMessage) (actionRequ
 		}
 		req.Pid, req.Signal = pid, *args.Signal
 	case "av.scan":
-		if hasPid || hasSignal {
+		if hasPid || hasSignal || hasKey {
 			return req, "Argumentos no válidos"
 		}
 		if hasPaths {
@@ -489,7 +517,7 @@ func (m *ActionManager) validate(action string, raw json.RawMessage) (actionRequ
 			req.Paths = paths
 		}
 	default:
-		if hasPid || hasSignal || hasPaths {
+		if hasPid || hasSignal || hasPaths || hasKey {
 			return req, "Esta acción no admite argumentos"
 		}
 	}
@@ -710,6 +738,12 @@ func (m *ActionManager) execute(req actionRequest) (status, summary string, data
 		status, summary = m.actClamavInstall()
 	case "cache.clean":
 		status, summary = m.actCacheClean()
+	case "crowdsec.install":
+		status, summary = m.actCrowdSecInstall()
+	case "crowdsec.refresh":
+		status, summary = m.actCrowdSecRefresh()
+	case "crowdsec.enroll":
+		status, summary = m.actCrowdSecEnroll(req.Key)
 	case "connector.update":
 		status, summary = m.actConnectorUpdate()
 	case "reboot":
@@ -743,6 +777,18 @@ func (m *ActionManager) runHelper(ctx context.Context, args ...string) (cmdResul
 		return cmdResult{}, "sudo no está disponible para el helper privilegiado"
 	}
 	return m.run(ctx, sudo, append([]string{"-n", m.helperPath}, args...)...), ""
+}
+
+// runHelperInput es runHelper con `input` en la entrada estándar del helper (sudo -n la deja pasar).
+func (m *ActionManager) runHelperInput(ctx context.Context, input []byte, args ...string) (cmdResult, string) {
+	if _, err := os.Stat(m.helperPath); err != nil {
+		return cmdResult{}, fmt.Sprintf("El helper privilegiado no está instalado en %s", m.helperPath)
+	}
+	sudo, err := m.lookPath("sudo")
+	if err != nil {
+		return cmdResult{}, "sudo no está disponible para el helper privilegiado"
+	}
+	return m.runInput(ctx, input, sudo, append([]string{"-n", m.helperPath}, args...)...), ""
 }
 
 // helperFailure resume un fallo del helper sin volcar la salida completa.

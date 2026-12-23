@@ -75,6 +75,7 @@ type helloMessage struct {
 	AllowActions   bool    `json:"allowActions"`
 	PackageManager *string `json:"packageManager"`
 	Clamav         bool    `json:"clamav"`
+	Crowdsec       bool    `json:"crowdsec"`
 	permissionFields
 }
 

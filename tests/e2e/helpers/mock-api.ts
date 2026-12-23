@@ -1,7 +1,7 @@
 // API y WebSockets simulados para las pruebas E2E de la Fase 4: no hace falta Worker.
 // Guarda todo lo que el navegador pide (rutas y cuerpos) para comprobar qué toca cada rol.
 import type { Page, Route, WebSocketRoute } from "@playwright/test";
-import type { PermissionsUpdateRequest, ReinstallRequest, ActionRecord, AppNotification, ServerAdminBundle, ServerSettings, StorageAudit, StorageEntry, StorageListing, StorageRequest } from "../../../src/lib/admin-protocol";
+import type { PermissionsUpdateRequest, ReinstallRequest, ActionRecord, AppNotification, CrowdSecState, ServerAdminBundle, ServerSettings, StorageAudit, StorageEntry, StorageListing, StorageRequest } from "../../../src/lib/admin-protocol";
 import type { AuditEntry } from "../../../src/lib/protocol";
 import { checkTaskRequest, isTerminalTask, type AgentRuntime, type AgentTask } from "../../../src/lib/tasks-protocol";
 import type { MonitoredMetrics } from "../../../src/lib/types";
@@ -150,6 +150,27 @@ export function defaultBundle(buildingId: string, over: Partial<ServerAdminBundl
     actions: [
       { id: "act-0", buildingId, action: "updates.check", args: null, status: "ok", requestedAt: ago(2 * 60_000), finishedAt: ago(110_000), summary: "3 paquetes pendientes (2 de seguridad)" },
     ],
+    ...over,
+  };
+}
+
+/**
+ * Estado de CrowdSec plausible tras instalar: dos alertas y dos decisiones. IP de documentación
+ * (RFC 5737), nunca reales.
+ */
+export function sampleCrowdSec(over: Partial<CrowdSecState> = {}): CrowdSecState {
+  return {
+    installed: true,
+    version: "v1.6.4",
+    alerts: [
+      { id: 12, scenario: "crowdsecurity/ssh-bf", sourceIp: "192.0.2.10", sourceCountry: "DO", createdAt: ago(5 * 60_000), eventsCount: 6 },
+      { id: 11, scenario: "crowdsecurity/http-probing", sourceIp: "203.0.113.0/24", sourceCountry: null, createdAt: ago(60 * 60_000), eventsCount: 11 },
+    ],
+    decisions: [
+      { id: 501, value: "192.0.2.10", type: "ban", scope: "Ip", duration: "3h59m12s", origin: "crowdsec", scenario: "crowdsecurity/ssh-bf" },
+      { id: 502, value: "198.51.100.0/24", type: "captcha", scope: "Range", duration: "23h00m00s", origin: "cscli", scenario: null },
+    ],
+    measuredAt: ago(30_000),
     ...over,
   };
 }
@@ -411,6 +432,16 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
       record.summary = `Caché de ${manager} liberada: 42 MiB (${dir})`;
     }
     else if (record.action === "proc.signal") record.summary = `Señal ${record.args?.signal ?? "TERM"} enviada al PID ${record.args?.pid ?? 0}`;
+    else if (record.action === "crowdsec.install") {
+      // Como el connector: reanuncia la capacidad y emite el primer estado.
+      bundle.capabilities = { ...bundle.capabilities, crowdsec: true };
+      bundle.crowdsec = sampleCrowdSec({ measuredAt: at });
+      record.summary = "CrowdSec instalado: CrowdSec instalado (bouncer nftables)";
+    } else if (record.action === "crowdsec.refresh") {
+      const next = bundle.crowdsec ?? sampleCrowdSec();
+      bundle.crowdsec = { ...next, measuredAt: at };
+      record.summary = `CrowdSec: ${next.alerts.length} alertas, ${next.decisions.length} decisiones activas`;
+    } else if (record.action === "crowdsec.enroll") record.summary = "Instancia inscrita: acéptala en la CrowdSec Console (app.crowdsec.net)";
   };
 
   await page.route("**/api/**", async (route) => {
@@ -502,10 +533,12 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
       const bundle = bundleOf(id);
       if (!bundle.capabilities.allowActions || building.connector?.status !== "online") return json(route, 409, { error: "Connector sin conexión o sin acciones" });
       if (bundle.actions.some((a) => a.status === "pending" || a.status === "running")) return json(route, 429, { error: "Hay una acción en curso" });
-      if (["updates.apply", "reboot", "shutdown", "proc.signal", "connector.update", "clamav.install", "cache.clean"].includes(input.action) && input.confirm !== building.name) {
+      if (["updates.apply", "reboot", "shutdown", "proc.signal", "connector.update", "clamav.install", "cache.clean", "crowdsec.install", "crowdsec.enroll"].includes(input.action) && input.confirm !== building.name) {
         return json(route, 422, { error: "El nombre escrito no coincide con el del servidor" });
       }
-      const record: ActionRecord = { id: `act-${++counter}`, buildingId: id, action: input.action, args: input.args ?? null, status: "pending", requestedAt: new Date().toISOString(), finishedAt: null, summary: null };
+      // Como el Worker: la clave de inscripción de CrowdSec se guarda y se devuelve redactada.
+      const args = input.action === "crowdsec.enroll" && typeof input.args?.key === "string" ? { key: `…${input.args.key.slice(-4)}` } : (input.args ?? null);
+      const record: ActionRecord = { id: `act-${++counter}`, buildingId: id, action: input.action, args, status: "pending", requestedAt: new Date().toISOString(), finishedAt: null, summary: null };
       bundle.actions.unshift(record);
       pollsLeft.set(record.id, admin.runningPolls);
       return json(route, 202, { action: record });

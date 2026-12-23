@@ -125,10 +125,10 @@ export class D1AdminRepository {
 
   async getCapabilities(buildingId: string): Promise<ServerCapabilities> {
     const row = await this.db
-      .prepare("SELECT allow_actions, package_manager, clamav, managed, allow_pty, allow_tasks, file_roots, files_write FROM server_capabilities WHERE building_id = ?")
+      .prepare("SELECT allow_actions, package_manager, clamav, crowdsec, managed, allow_pty, allow_tasks, file_roots, files_write FROM server_capabilities WHERE building_id = ?")
       .bind(buildingId)
-      .first<{ allow_actions: number; package_manager: string | null; clamav: number; managed: number; allow_pty: number; allow_tasks: number; file_roots: string; files_write: number }>();
-    if (!row) return { managed: false, allowActions: false, allowPty: false, allowTasks: false, fileRoots: [], filesWrite: false, packageManager: null, clamav: false };
+      .first<{ allow_actions: number; package_manager: string | null; clamav: number; crowdsec: number; managed: number; allow_pty: number; allow_tasks: number; file_roots: string; files_write: number }>();
+    if (!row) return { managed: false, allowActions: false, allowPty: false, allowTasks: false, fileRoots: [], filesWrite: false, packageManager: null, clamav: false, crowdsec: false };
     const manager = row.package_manager === "apt" || row.package_manager === "dnf" || row.package_manager === "pacman" ? (row.package_manager as PackageManager) : null;
     return {
       managed: row.managed === 1,
@@ -139,6 +139,7 @@ export class D1AdminRepository {
       filesWrite: row.files_write === 1,
       packageManager: manager,
       clamav: row.clamav === 1,
+      crowdsec: row.crowdsec === 1,
     };
   }
 
@@ -163,13 +164,13 @@ export class D1AdminRepository {
   async upsertCapabilities(buildingId: string, caps: ServerCapabilities, at: string): Promise<void> {
     await this.db
       .prepare(
-        `INSERT INTO server_capabilities (building_id, allow_actions, package_manager, clamav, updated_at, managed, allow_pty, allow_tasks, file_roots, files_write)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO server_capabilities (building_id, allow_actions, package_manager, clamav, updated_at, managed, allow_pty, allow_tasks, file_roots, files_write, crowdsec)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(building_id) DO UPDATE SET allow_actions = excluded.allow_actions, package_manager = excluded.package_manager,
            clamav = excluded.clamav, updated_at = excluded.updated_at, managed = excluded.managed, allow_pty = excluded.allow_pty, allow_tasks = excluded.allow_tasks,
-           file_roots = excluded.file_roots, files_write = excluded.files_write`,
+           file_roots = excluded.file_roots, files_write = excluded.files_write, crowdsec = excluded.crowdsec`,
       )
-      .bind(buildingId, caps.allowActions ? 1 : 0, caps.packageManager, caps.clamav ? 1 : 0, at, caps.managed ? 1 : 0, caps.allowPty ? 1 : 0, caps.allowTasks ? 1 : 0, JSON.stringify(caps.fileRoots), caps.filesWrite ? 1 : 0)
+      .bind(buildingId, caps.allowActions ? 1 : 0, caps.packageManager, caps.clamav ? 1 : 0, at, caps.managed ? 1 : 0, caps.allowPty ? 1 : 0, caps.allowTasks ? 1 : 0, JSON.stringify(caps.fileRoots), caps.filesWrite ? 1 : 0, caps.crowdsec === true ? 1 : 0)
       .run();
   }
 
@@ -294,15 +295,16 @@ export class D1AdminRepository {
 
   async bundle(worldId: string, buildingId: string): Promise<ServerAdminBundle> {
     await this.expireStale(worldId, Date.now(), buildingId);
-    const [capabilities, settings, updates, security, processes, actions] = await Promise.all([
+    const [capabilities, settings, updates, security, processes, crowdsec, actions] = await Promise.all([
       this.getCapabilities(buildingId),
       this.getSettings(buildingId),
       this.getState(buildingId, "updates"),
       this.getState(buildingId, "security"),
       this.getState(buildingId, "processes"),
+      this.getState(buildingId, "crowdsec"),
       this.listActions(buildingId),
     ]);
-    return { buildingId, capabilities, settings, updates, security, processes, actions };
+    return { buildingId, capabilities, settings, updates, security, processes, crowdsec, actions };
   }
 
   // --- Notificaciones ---

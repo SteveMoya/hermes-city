@@ -15,6 +15,11 @@
 #   kill <pid> <sig>     envía TERM, KILL o HUP a un proceso (pid entero > 1)
 #   install-clamav       instala ClamAV con el gestor presente y actualiza sus firmas (best-effort)
 #   clean-cache          libera la caché del gestor presente y reporta los MiB liberados (medidos)
+#   install-crowdsec     instala CrowdSec y su bouncer de cortafuegos desde el repositorio OFICIAL firmado
+#                        (apt o dnf/yum), con la huella de la clave fijada aquí; nunca ejecuta scripts remotos
+#   crowdsec-status      versión, alertas (≤ 50) y decisiones (≤ 100) de cscli en JSON, separadas por marcas
+#   crowdsec-enroll      inscribe la instancia en la CrowdSec Console. La clave se lee de la ENTRADA ESTÁNDAR
+#                        (una línea): en la línea de órdenes quedaría en el registro de sudo y en `ps`
 #   self-update [ver]    instala la última Release (o vX.Y.Z) firmada del connector y de este helper,
 #                        y programa el reinicio del servicio
 #   self-update managed  pasa este servidor a permisos gestionados desde el panel (reescribe la unidad y la
@@ -44,9 +49,12 @@ UNIT_FILE=/etc/systemd/system/agents-city-connector.service
 SUDOERS_FILE=/etc/sudoers.d/agents-city
 HELPER_FILE=/usr/local/libexec/agents-city-helper
 
+# CrowdSec: raíz de los ficheros de repositorio (las pruebas sustituyen SOLO esta línea en una copia).
+CROWDSEC_ETC=/etc
+
 die_usage() {
   echo "agents-city-helper: $1" >&2
-  echo "uso: agents-city-helper updates-apply | reboot | shutdown | kill <pid> <TERM|KILL|HUP> | install-clamav | clean-cache | self-update [latest|vX.Y.Z|managed]" >&2
+  echo "uso: agents-city-helper updates-apply | reboot | shutdown | kill <pid> <TERM|KILL|HUP> | install-clamav | clean-cache | install-crowdsec | crowdsec-status | crowdsec-enroll (clave por stdin) | self-update [latest|vX.Y.Z|managed]" >&2
   exit 64
 }
 
@@ -473,6 +481,183 @@ cmd_clean_cache() {
   echo "manager=$manager cache=$cache before=$before after=$after freed=$freed"
 }
 
+# --- CrowdSec -----------------------------------------------------------------------------------
+# Repositorio oficial firmado de packagecloud, tal como lo documenta CrowdSec para la instalación manual:
+#   https://docs.crowdsec.net/u/getting_started/installation/linux  («Manual Repository Installation»)
+#   fuente: github.com/crowdsecurity/crowdsec-docs, crowdsec-docs/unversioned/getting_started/installation/linux.mdx
+# apt:  clave https://packagecloud.io/crowdsec/crowdsec/gpgkey (dearmor) en /etc/apt/keyrings y
+#       «deb [signed-by=…] https://packagecloud.io/crowdsec/crowdsec/any any main» (suite genérica `any`:
+#       la documentación no mapea codenames).
+# rpm:  baseurl …/rpm_any/rpm_any/$basearch con gpgcheck=1 y repo_gpgcheck=1, y las claves de packagecloud
+#       más crowdsec-crowdsec-C822EDD6B39954A1.pub.gpg y crowdsec-crowdsec-FED78314A2468CCF.pub.gpg.
+# La documentación NO publica huellas completas (solo los ID largos de los dos ficheros rpm, que coinciden
+# con sus subclaves). Las huellas de abajo son las de las claves primarias que se sirven en esas URL,
+# observadas el 2026-12-23; si CrowdSec rota una clave, la instalación ABORTA y hay que revisar y actualizar
+# la huella aquí: nunca se acepta una clave distinta. Las claves rpm se instalan como ficheros locales ya
+# comprobados (gpgkey=file://…), así dnf no descarga ninguna sin comprobar.
+# Bouncer: crowdsec-firewall-bouncer-nftables si `iptables -V` dice nf_tables (o solo hay nft) y -iptables si
+# no; es el criterio de https://docs.crowdsec.net/u/bouncers/firewall («iptables -V … nf_tables»).
+CROWDSEC_REPO_URL=https://packagecloud.io/crowdsec/crowdsec
+CROWDSEC_PACKAGECLOUD_FPR=6A89E3C2303A901A889971D3376ED5326E93CD0C
+CROWDSEC_RPM_C822_FPR=79B8CC3F94472AC862A8AD8DB06F1981145CE2F2
+CROWDSEC_RPM_FED7_FPR=9082D8CACBBEB0DAB218BAB04C3D386C3CDF0DB4
+
+crowdsec_bouncer_flavor() {
+  if command -v iptables >/dev/null 2>&1; then
+    case $(iptables -V 2>/dev/null || true) in
+      *nf_tables*) echo nftables ;;
+      *) echo iptables ;;
+    esac
+  elif command -v nft >/dev/null 2>&1; then
+    echo nftables
+  else
+    echo iptables
+  fi
+}
+
+# Descarga una clave pública solo por HTTPS y exige que su ÚNICA clave primaria tenga la huella fijada.
+crowdsec_fetch_key() {
+  url=$1
+  dest=$2
+  want=$3
+  curl -fsSL --proto '=https' -o "$dest" "$url" || die_update "no se pudo descargar la clave $url"
+  listing=$(gpg --batch --no-tty --with-colons --show-keys "$dest" 2>/dev/null) || die_update "no se pudo leer la clave $url"
+  pubs=0 first='' expect=0
+  while IFS= read -r line; do
+    case $line in
+      pub:*) pubs=$((pubs + 1)); expect=1 ;;
+      sub:*) expect=0 ;;
+      fpr:*)
+        if [ "$expect" -eq 1 ]; then
+          first=${line#fpr:::::::::}
+          first=${first%%:*}
+          expect=0
+        fi
+        ;;
+    esac
+  done <<EOF_LISTING
+$listing
+EOF_LISTING
+  if [ "$pubs" -ne 1 ] || [ "$first" != "$want" ]; then
+    die_update "la clave de $url no coincide con la huella fijada ($want): no se instala nada"
+  fi
+}
+
+crowdsec_install_apt() {
+  if ! command -v curl >/dev/null 2>&1 || ! command -v gpg >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
+    DEBIAN_FRONTEND=noninteractive apt-get install -y curl gnupg ca-certificates </dev/null
+  fi
+  keyring=$CROWDSEC_ETC/apt/keyrings/crowdsec_crowdsec-archive-keyring.gpg
+  list=$CROWDSEC_ETC/apt/sources.list.d/crowdsec_crowdsec.list
+  crowdsec_fetch_key "$CROWDSEC_REPO_URL/gpgkey" "$tmp/packagecloud.asc" "$CROWDSEC_PACKAGECLOUD_FPR"
+  gpg --batch --no-tty --yes --dearmor -o "$tmp/packagecloud.gpg" "$tmp/packagecloud.asc" || die_update "no se pudo convertir la clave"
+  mkdir -p "$CROWDSEC_ETC/apt/keyrings" "$CROWDSEC_ETC/apt/sources.list.d"
+  install -m 0644 "$tmp/packagecloud.gpg" "$keyring"
+  printf 'deb [signed-by=%s] %s/any any main\n' "$keyring" "$CROWDSEC_REPO_URL" > "$list.new"
+  chmod 0644 "$list.new"
+  mv -f "$list.new" "$list"
+  DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
+  # El motor primero: el bouncer se registra en su API local al instalarse.
+  DEBIAN_FRONTEND=noninteractive apt-get install -y crowdsec </dev/null
+  DEBIAN_FRONTEND=noninteractive apt-get install -y "crowdsec-firewall-bouncer-$flavor" </dev/null
+}
+
+crowdsec_install_rpm() {
+  pm=$1
+  if ! command -v curl >/dev/null 2>&1 || ! command -v gpg >/dev/null 2>&1; then
+    "$pm" install -y curl gnupg2 </dev/null
+  fi
+  keys=$CROWDSEC_ETC/pki/rpm-gpg
+  repo=$CROWDSEC_ETC/yum.repos.d/crowdsec_crowdsec.repo
+  crowdsec_fetch_key "$CROWDSEC_REPO_URL/gpgkey" "$tmp/packagecloud.asc" "$CROWDSEC_PACKAGECLOUD_FPR"
+  crowdsec_fetch_key "$CROWDSEC_REPO_URL/gpgkey/crowdsec-crowdsec-C822EDD6B39954A1.pub.gpg" "$tmp/C822EDD6B39954A1.asc" "$CROWDSEC_RPM_C822_FPR"
+  crowdsec_fetch_key "$CROWDSEC_REPO_URL/gpgkey/crowdsec-crowdsec-FED78314A2468CCF.pub.gpg" "$tmp/FED78314A2468CCF.asc" "$CROWDSEC_RPM_FED7_FPR"
+  mkdir -p "$keys" "$CROWDSEC_ETC/yum.repos.d"
+  install -m 0644 "$tmp/packagecloud.asc" "$keys/RPM-GPG-KEY-crowdsec-packagecloud"
+  install -m 0644 "$tmp/C822EDD6B39954A1.asc" "$keys/RPM-GPG-KEY-crowdsec-C822EDD6B39954A1"
+  install -m 0644 "$tmp/FED78314A2468CCF.asc" "$keys/RPM-GPG-KEY-crowdsec-FED78314A2468CCF"
+  {
+    printf '%s\n' '[crowdsec_crowdsec]' 'name=crowdsec_crowdsec'
+    # $basearch lo expande dnf, no este script.
+    # shellcheck disable=SC2016
+    printf '%s\n' 'baseurl=https://packagecloud.io/crowdsec/crowdsec/rpm_any/rpm_any/$basearch'
+    printf '%s\n' 'repo_gpgcheck=1' 'gpgcheck=1' 'enabled=1'
+    printf 'gpgkey=file://%s/RPM-GPG-KEY-crowdsec-packagecloud file://%s/RPM-GPG-KEY-crowdsec-C822EDD6B39954A1 file://%s/RPM-GPG-KEY-crowdsec-FED78314A2468CCF\n' "$keys" "$keys" "$keys"
+    printf '%s\n' 'sslverify=1' 'metadata_expire=3600'
+  } > "$repo.new"
+  chmod 0644 "$repo.new"
+  mv -f "$repo.new" "$repo"
+  "$pm" install -y crowdsec </dev/null
+  "$pm" install -y "crowdsec-firewall-bouncer-$flavor" </dev/null
+}
+
+# Idempotente: con cscli y el bouncer presentes no toca nada.
+cmd_install_crowdsec() {
+  if command -v cscli >/dev/null 2>&1 && command -v crowdsec-firewall-bouncer >/dev/null 2>&1; then
+    echo "CrowdSec ya está instalado"
+    return 0
+  fi
+  if command -v apt-get >/dev/null 2>&1; then
+    manager=apt
+  elif command -v dnf >/dev/null 2>&1; then
+    manager=dnf
+  elif command -v yum >/dev/null 2>&1; then
+    manager=yum
+  else
+    echo "agents-city-helper: CrowdSec solo se instala desde su repositorio oficial firmado con apt o dnf/yum; en este servidor instálalo a mano" >&2
+    exit 69
+  fi
+  flavor=$(crowdsec_bouncer_flavor)
+  tmp=$(mktemp -d) || die_update "no se pudo crear un directorio temporal"
+  trap 'rm -rf "$tmp"' EXIT INT TERM
+  GNUPGHOME=$tmp/gnupg
+  export GNUPGHOME
+  mkdir -m 0700 "$GNUPGHOME"
+  case $manager in
+    apt) crowdsec_install_apt ;;
+    *) crowdsec_install_rpm "$manager" ;;
+  esac
+  echo "CrowdSec instalado (bouncer $flavor)"
+}
+
+cmd_crowdsec_status() {
+  if ! command -v cscli >/dev/null 2>&1; then
+    echo "agents-city-helper: CrowdSec no está instalado (falta cscli)" >&2
+    exit 69
+  fi
+  echo "@@agents-city version"
+  cscli version </dev/null 2>&1
+  echo "@@agents-city alerts"
+  cscli alerts list -o json --limit 50 </dev/null
+  echo "@@agents-city decisions"
+  cscli decisions list -o json --limit 100 </dev/null
+  echo "@@agents-city end"
+}
+
+# La clave nunca se repite en un mensaje. Misma regla que CROWDSEC_ENROLL_KEY_PATTERN: 10 a 64 caracteres
+# [A-Za-z0-9_-], empezando por letra o dígito (así cscli no puede leerla como opción).
+cmd_crowdsec_enroll() {
+  key=''
+  IFS= read -r key || true
+  case $key in
+    '' | -* | _* | *[!A-Za-z0-9_-]*) die_usage "la clave de inscripción no tiene el formato de la CrowdSec Console" ;;
+  esac
+  if [ "${#key}" -lt 10 ] || [ "${#key}" -gt 64 ]; then
+    die_usage "la clave de inscripción no tiene el formato de la CrowdSec Console"
+  fi
+  if ! command -v cscli >/dev/null 2>&1; then
+    echo "agents-city-helper: CrowdSec no está instalado (falta cscli)" >&2
+    exit 69
+  fi
+  cscli console enroll "$key" </dev/null
+  # La documentación pide recargar el servicio para que la inscripción surta efecto.
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl reload crowdsec </dev/null || echo "agents-city-helper: no se pudo recargar crowdsec; hazlo a mano" >&2
+  fi
+  echo "instancia inscrita: acéptala en la CrowdSec Console"
+}
+
 # --- despacho (lista cerrada) ---------------------------------------------------------------
 [ "$#" -ge 1 ] || die_usage "falta el subcomando"
 sub=$1
@@ -501,6 +686,19 @@ case $sub in
   clean-cache)
     [ "$#" -eq 0 ] || die_usage "clean-cache no admite argumentos"
     cmd_clean_cache
+    ;;
+  install-crowdsec)
+    [ "$#" -eq 0 ] || die_usage "install-crowdsec no admite argumentos"
+    cmd_install_crowdsec
+    ;;
+  crowdsec-status)
+    [ "$#" -eq 0 ] || die_usage "crowdsec-status no admite argumentos"
+    cmd_crowdsec_status
+    ;;
+  crowdsec-enroll)
+    # La clave llega por la entrada estándar, nunca como argumento.
+    [ "$#" -eq 0 ] || die_usage "crowdsec-enroll no admite argumentos: la clave se lee de la entrada estándar"
+    cmd_crowdsec_enroll
     ;;
   self-update)
     [ "$#" -le 1 ] || die_usage "self-update admite como mucho una versión"

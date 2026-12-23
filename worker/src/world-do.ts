@@ -1279,6 +1279,7 @@ export class WorldRoom extends DurableObject<Env> {
         filesWrite: hello.filesWrite === true,
         packageManager: hello.packageManager,
         clamav: hello.clamav,
+        crowdsec: hello.crowdsec === true,
       };
       if (allowPty !== ptyBefore) {
         this.allowPtyMemo.set(connectorId, allowPty);
@@ -1308,6 +1309,11 @@ export class WorldRoom extends DurableObject<Env> {
         if (prev && Date.parse(prev.measuredAt) > Date.parse(message.data.measuredAt)) return;
         await this.admin.upsertState(buildingId, "security", message.data, message.data.measuredAt);
         await this.notify(buildingId, securityNotifications(prev, message.data), at);
+      } else if (message.kind === "crowdsec") {
+        // Alertas y decisiones de CrowdSec: solo se guarda el último estado (sin notificaciones propias).
+        const prev = await this.admin.getState(buildingId, "crowdsec");
+        if (prev && Date.parse(prev.measuredAt) > Date.parse(message.data.measuredAt)) return;
+        await this.admin.upsertState(buildingId, "crowdsec", message.data, message.data.measuredAt);
       } else {
         // Procesos: solo en memoria (cambian a cada petición y no merecen una escritura en D1).
         const prev = this.processesMemo.get(buildingId);

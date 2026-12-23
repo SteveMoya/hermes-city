@@ -11,7 +11,7 @@
 //   hello       {version, hostname, os, arch, allowPty, allowActions?, packageManager?, clamav?,
 //                managed?, fileRoots?, filesWrite?}
 //   capabilities {allowActions, packageManager, clamav, managed?, allowPty?, fileRoots?, filesWrite?}   (Fase 7: el connector vuelve a anunciarse sin reconectar)
-//   state       {kind: "updates"|"security"|"processes", data}  (Fase 5; forma en src/lib/admin-protocol.ts)
+//   state       {kind: "updates"|"security"|"processes"|"crowdsec", data}  (Fase 5; forma en src/lib/admin-protocol.ts)
 //   action.result {actionId, status: ok|failed|rejected, summary, data?}   (data: canal de almacenamiento)
 //   heartbeat   {metrics: {cpu, ram, disk, load, uptimeSec, measuredAt, gpu?, net?} | null, hermes?}   cada 30 s
 //   agents      {hermes}                                                  al cambiar (sondeo 4 s)
@@ -32,8 +32,12 @@
 import { isAgentRuntime, parseTaskUpdate, type AgentRuntime, type TaskUpdate, type WorkerTaskMessage } from "../../src/lib/tasks-protocol";
 import { AGENT_STATES, type AgentState, type GpuUsage, type MonitoredMetrics, type NetInterfaceUsage } from "../../src/lib/types";
 import type { ReadonlyCommand } from "../../src/lib/protocol";
+import { CROWDSEC_MAX_ALERTS, CROWDSEC_MAX_DECISIONS } from "../../src/lib/admin-protocol";
 import type {
   ConnectorActionMessage,
+  CrowdSecAlert,
+  CrowdSecDecision,
+  CrowdSecState,
   HelloActionsFields,
   InfectedFile,
   PackageManager,
@@ -125,6 +129,8 @@ export const MAX_PENDING_UPDATES = 500;
 export const MAX_INFECTED_FILES = 100;
 export const MAX_SCAN_PATHS = 20;
 export const MAX_PROCESSES = 100;
+export const MAX_CROWDSEC_ALERTS = CROWDSEC_MAX_ALERTS;
+export const MAX_CROWDSEC_DECISIONS = CROWDSEC_MAX_DECISIONS;
 export const MAX_COUNT = 1_000_000;
 const PACKAGE_MANAGERS: readonly PackageManager[] = ["apt", "dnf", "pacman"];
 export const ACTION_RESULT_STATUSES = ["ok", "failed", "rejected"] as const;
@@ -411,6 +417,65 @@ function parseProcessesState(data: Obj, now: number): ProcessesState | null {
   return { processes, measuredAt: at };
 }
 
+/** Texto de CrowdSec: escenarios, IPs, países, duraciones. Sin controles y acotado; solo se redactan prefijos conocidos. */
+function crowdText(value: unknown, max: number): string {
+  return publicText(value, max, redactKnownSecrets);
+}
+
+function crowdId(value: unknown): number | null {
+  return nonNegInt(value, Number.MAX_SAFE_INTEGER);
+}
+
+function parseCrowdSecAlert(raw: unknown, now: number): CrowdSecAlert | null {
+  if (!isObject(raw)) return null;
+  const id = crowdId(raw["id"]);
+  const createdAt = measuredAt(raw["createdAt"], now);
+  const scenario = crowdText(raw["scenario"], 128);
+  const sourceIp = crowdText(raw["sourceIp"], 64);
+  if (id === null || createdAt === null || scenario === "" || sourceIp === "") return null;
+  const country = crowdText(raw["sourceCountry"], 8);
+  const eventsRaw = raw["eventsCount"];
+  return { id, scenario, sourceIp, sourceCountry: country === "" ? null : country, createdAt, eventsCount: eventsRaw === null || eventsRaw === undefined ? null : nonNegInt(eventsRaw, MAX_COUNT) };
+}
+
+function parseCrowdSecDecision(raw: unknown): CrowdSecDecision | null {
+  if (!isObject(raw)) return null;
+  const id = crowdId(raw["id"]);
+  const value = crowdText(raw["value"], 64);
+  const type = crowdText(raw["type"], 32);
+  const scope = crowdText(raw["scope"], 32);
+  const duration = crowdText(raw["duration"], 32);
+  const origin = crowdText(raw["origin"], 32);
+  if (id === null || value === "" || type === "" || scope === "" || duration === "" || origin === "") return null;
+  const scenario = crowdText(raw["scenario"], 128);
+  return { id, value, type, scope, duration, origin, scenario: scenario === "" ? null : scenario };
+}
+
+/**
+ * Estado de CrowdSec. Sin `installed` booleano, sin listas o sin una hora válida se rechaza entero;
+ * una alerta o decisión malformada se descarta y el resto sigue. Listas acotadas a 50 y 100.
+ */
+function parseCrowdSecState(data: Obj, now: number): CrowdSecState | null {
+  const at = measuredAt(data["measuredAt"], now);
+  if (at === null || typeof data["installed"] !== "boolean" || !Array.isArray(data["alerts"]) || !Array.isArray(data["decisions"])) return null;
+  const versionRaw = data["version"];
+  if (versionRaw !== null && versionRaw !== undefined && typeof versionRaw !== "string") return null;
+  const version = crowdText(versionRaw, 64);
+  const alerts: CrowdSecAlert[] = [];
+  for (const raw of data["alerts"]) {
+    if (alerts.length >= MAX_CROWDSEC_ALERTS) break;
+    const alert = parseCrowdSecAlert(raw, now);
+    if (alert) alerts.push(alert);
+  }
+  const decisions: CrowdSecDecision[] = [];
+  for (const raw of data["decisions"]) {
+    if (decisions.length >= MAX_CROWDSEC_DECISIONS) break;
+    const decision = parseCrowdSecDecision(raw);
+    if (decision) decisions.push(decision);
+  }
+  return { installed: data["installed"], version: version === "" ? null : version, alerts, decisions, measuredAt: at };
+}
+
 function parseState(data: Obj, now: number): ConnectorActionMessage | null {
   const body = data["data"];
   if (!isObject(body)) return null;
@@ -426,6 +491,10 @@ function parseState(data: Obj, now: number): ConnectorActionMessage | null {
     case "processes": {
       const parsed = parseProcessesState(body, now);
       return parsed ? { type: "state", kind: "processes", data: parsed } : null;
+    }
+    case "crowdsec": {
+      const parsed = parseCrowdSecState(body, now);
+      return parsed ? { type: "state", kind: "crowdsec", data: parsed } : null;
     }
     default:
       return null;
@@ -496,6 +565,7 @@ export function parseConnectorMessage(raw: string, now: number): ConnectorInboun
         allowActions: data["allowActions"] === true,
         packageManager: packageManager(data["packageManager"]),
         clamav: data["clamav"] === true,
+        crowdsec: data["crowdsec"] === true,
       };
     case "capabilities": {
       // Fase 7: mismas reglas que el hello; sin `data` válido no hay nada que anunciar.
@@ -503,7 +573,7 @@ export function parseConnectorMessage(raw: string, now: number): ConnectorInboun
       if (!isObject(body)) return null;
       return {
         type: "capabilities",
-        data: { ...permissionFields(body), ...(typeof body["allowPty"] === "boolean" ? { allowPty: body["allowPty"] } : {}), allowActions: body["allowActions"] === true, packageManager: packageManager(body["packageManager"]), clamav: body["clamav"] === true },
+        data: { ...permissionFields(body), ...(typeof body["allowPty"] === "boolean" ? { allowPty: body["allowPty"] } : {}), allowActions: body["allowActions"] === true, packageManager: packageManager(body["packageManager"]), clamav: body["clamav"] === true, crowdsec: body["crowdsec"] === true },
       };
     }
     case "state":

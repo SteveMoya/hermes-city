@@ -166,7 +166,7 @@ func (c *connector) session(parent context.Context) error {
 
 	host, _ := os.Hostname()
 	if err := s.send(helloMessage{Type: "hello", Version: version, Hostname: host, OS: osName(), Arch: runtime.GOARCH, AllowPty: allowPty, permissionFields: announced,
-		AllowActions: c.actions.allowed(), PackageManager: c.actions.packageManager(), Clamav: c.actions.hasClamAV()}); err != nil {
+		AllowActions: c.actions.allowed(), PackageManager: c.actions.packageManager(), Clamav: c.actions.hasClamAV(), Crowdsec: c.actions.hasCrowdSec()}); err != nil {
 		return err
 	}
 	// Primer heartbeat inmediato: la ciudad pasa a "online" con datos reales sin esperar 15 s.

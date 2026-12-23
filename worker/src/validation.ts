@@ -2,6 +2,7 @@
 // estrecha campo a campo; los errores se devuelven en español para la API.
 import {
   CONFIRMED_ACTIONS,
+  CROWDSEC_ENROLL_KEY_PATTERN,
   PROCESS_SIGNALS,
   SERVER_ACTIONS,
   STORAGE_MAX_READ_BYTES,
@@ -531,6 +532,14 @@ export function parseActionRequest(body: unknown, buildingName: string): ActionP
       if (!paths.every(validScanPath)) return deny(422, "Cada ruta debe ser absoluta, sin «..» ni caracteres de control");
       args = { paths: [...paths] };
     }
+  } else if (kind === "crowdsec.enroll") {
+    // La clave es un secreto: el mensaje de error nunca la repite.
+    if (argsObject === null || keys.length !== 1 || keys[0] !== "key") return deny(422, "crowdsec.enroll exige args {key}");
+    const key = argsObject["key"];
+    if (typeof key !== "string" || !CROWDSEC_ENROLL_KEY_PATTERN.test(key)) {
+      return deny(422, "La clave de inscripción no tiene el formato de la CrowdSec Console (10 a 64 letras, dígitos, «-» o «_», empezando por letra o dígito)");
+    }
+    args = { key };
   } else if (keys.length > 0) {
     // Acciones sin parámetros (reboot, connector.update, clamav.install…): cualquier `args` se rechaza.
     return deny(422, `${kind} no admite argumentos`);
@@ -541,6 +550,16 @@ export function parseActionRequest(body: unknown, buildingName: string): ActionP
     if (typeof confirm !== "string" || confirm !== buildingName) return deny(422, "Escribe el nombre del servidor para confirmar la acción");
   }
   return { ok: true, value: { action: kind, args } };
+}
+
+/**
+ * Forma de los argumentos que se GUARDAN (server_actions.args) y se AUDITAN. El connector recibe los
+ * originales; aquí la clave de inscripción de CrowdSec queda como «…» + sus 4 últimos caracteres, para
+ * que el administrador reconozca cuál usó sin que el secreto quede en D1 ni en la auditoría.
+ */
+export function storedActionArgs(action: ServerAction, args: ActionArgs | null): ActionArgs | null {
+  if (action !== "crowdsec.enroll" || args === null || args.key === undefined) return args;
+  return { key: `…${args.key.slice(-4)}` };
 }
 
 /** PUT /api/buildings/:id/settings {autoUpdate, autoUpdateHour}: ambos obligatorios y sin campos extra. */

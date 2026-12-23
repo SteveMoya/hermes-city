@@ -7,11 +7,11 @@
 /* Acciones (lista cerrada: nada de shell libre)                       */
 /* ------------------------------------------------------------------ */
 
-export const SERVER_ACTIONS = ["updates.check", "updates.apply", "av.scan", "reboot", "proc.list", "proc.signal", "connector.update", "clamav.install", "cache.clean", "shutdown"] as const;
+export const SERVER_ACTIONS = ["updates.check", "updates.apply", "av.scan", "reboot", "proc.list", "proc.signal", "connector.update", "clamav.install", "cache.clean", "shutdown", "crowdsec.install", "crowdsec.refresh", "crowdsec.enroll"] as const;
 export type ServerAction = (typeof SERVER_ACTIONS)[number];
 
 /** Acciones que exigen confirmar escribiendo el nombre del servidor (campo `confirm` del POST). */
-export const CONFIRMED_ACTIONS: readonly ServerAction[] = ["updates.apply", "reboot", "proc.signal", "connector.update", "clamav.install", "cache.clean", "shutdown"];
+export const CONFIRMED_ACTIONS: readonly ServerAction[] = ["updates.apply", "reboot", "proc.signal", "connector.update", "clamav.install", "cache.clean", "shutdown", "crowdsec.install", "crowdsec.enroll"];
 
 /**
  * Acciones INTERNAS del canal de almacenamiento. Viajan por el socket como `action`, pero no se
@@ -34,7 +34,21 @@ export interface ActionArgs {
   signal?: ProcessSignal;
   /** av.scan: subconjunto de las rutas permitidas por el connector (opcional; por defecto todas). */
   paths?: string[];
+  /**
+   * crowdsec.enroll: clave de inscripción de la CrowdSec Console. Es un SECRETO: viaja al connector,
+   * pero el Worker solo guarda y audita su forma redactada («…» + los 4 últimos caracteres).
+   */
+  key?: string;
 }
+
+/**
+ * Formato admitido para la clave de inscripción de la CrowdSec Console. La documentación oficial no
+ * publica uno (https://docs.crowdsec.net/docs/cscli/cscli_console_enroll, «YOUR-ENROLL-KEY»): esto es
+ * una lista blanca conservadora que cubre las claves que entrega la Console (letras minúsculas y dígitos)
+ * sin dejar pasar nada que `cscli` pueda leer como opción (empieza por letra o dígito) ni caracteres de
+ * shell. El connector (Go) y el helper (sh) aplican la MISMA regla.
+ */
+export const CROWDSEC_ENROLL_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{9,63}$/;
 
 export type PackageManager = "apt" | "dnf" | "pacman";
 
@@ -96,8 +110,49 @@ export interface ProcessesState {
   measuredAt: string;
 }
 
-export type StateKind = "updates" | "security" | "processes";
-export type StateOf<K extends StateKind> = K extends "updates" ? UpdatesState : K extends "security" ? SecurityState : ProcessesState;
+/** Alerta de CrowdSec (`cscli alerts list -o json`), ya acotada y saneada por el connector. */
+export interface CrowdSecAlert {
+  id: number;
+  scenario: string;
+  /** IP o rango de origen (o el valor de la alerta si su ámbito no es una IP). */
+  sourceIp: string;
+  /** Código de país ISO (si CrowdSec lo resolvió). */
+  sourceCountry: string | null;
+  createdAt: string;
+  eventsCount: number | null;
+}
+
+/** Decisión activa de CrowdSec (`cscli decisions list -o json`): IP o rango bloqueado y por qué. */
+export interface CrowdSecDecision {
+  id: number;
+  /** IP o rango (según `scope`). */
+  value: string;
+  /** p. ej. `ban` o `captcha`. */
+  type: string;
+  /** p. ej. `Ip` o `Range`. */
+  scope: string;
+  /** Tiempo restante tal como lo da cscli (p. ej. `3h59m12s`). */
+  duration: string;
+  /** p. ej. `crowdsec`, `cscli` o `CAPI`. */
+  origin: string;
+  scenario: string | null;
+}
+
+/** Como mucho 50 alertas y 100 decisiones (las más recientes que devuelve cscli). */
+export const CROWDSEC_MAX_ALERTS = 50;
+export const CROWDSEC_MAX_DECISIONS = 100;
+
+export interface CrowdSecState {
+  /** false si `cscli` no está: se dice, no se inventan alertas. */
+  installed: boolean;
+  version: string | null;
+  alerts: CrowdSecAlert[];
+  decisions: CrowdSecDecision[];
+  measuredAt: string;
+}
+
+export type StateKind = "updates" | "security" | "processes" | "crowdsec";
+export type StateOf<K extends StateKind> = K extends "updates" ? UpdatesState : K extends "security" ? SecurityState : K extends "crowdsec" ? CrowdSecState : ProcessesState;
 
 /* ------------------------------------------------------------------ */
 /* Acciones registradas y ajustes                                       */
@@ -252,6 +307,8 @@ export interface ServerCapabilities extends ConnectorPermissions {
   managed: boolean;
   packageManager: PackageManager | null;
   clamav: boolean;
+  /** CrowdSec instalado (`cscli` en el PATH o /etc/crowdsec). Un Worker anterior no lo envía. */
+  crowdsec?: boolean;
 }
 
 /** Respuesta de GET /api/buildings/:id/admin. */
@@ -262,6 +319,8 @@ export interface ServerAdminBundle {
   updates: UpdatesState | null;
   security: SecurityState | null;
   processes: ProcessesState | null;
+  /** Último estado de CrowdSec medido. Un Worker anterior no lo envía. Solo administración: nunca llega a la vista pública. */
+  crowdsec?: CrowdSecState | null;
   /** Las 20 últimas, de la más reciente a la más antigua. */
   actions: ActionRecord[];
 }
@@ -312,6 +371,8 @@ export interface HelloActionsFields {
   allowActions: boolean;
   packageManager: PackageManager | null;
   clamav: boolean;
+  /** Solo connector >= CROWDSEC_MIN_VERSION; si falta, vale false. */
+  crowdsec?: boolean;
   /** Permisos gestionados. Un connector anterior no los envía: faltan, no valen `false`. */
   managed?: boolean;
   allowPty?: boolean;
@@ -326,6 +387,7 @@ export type ConnectorActionMessage =
   | { type: "state"; kind: "updates"; data: UpdatesState }
   | { type: "state"; kind: "security"; data: SecurityState }
   | { type: "state"; kind: "processes"; data: ProcessesState }
+  | { type: "state"; kind: "crowdsec"; data: CrowdSecState }
   | {
       type: "action.result";
       actionId: string;
@@ -390,6 +452,10 @@ export const ACTION_TIMEOUT_MS: Record<ServerAction, number> = {
   "cache.clean": 120_000,
   // Como reboot: el connector responde ok ANTES de apagar, así que la respuesta llega en segundos.
   shutdown: 30_000,
+  // Añade el repositorio firmado, instala el motor y el bouncer: como clamav.install.
+  "crowdsec.install": 900_000,
+  "crowdsec.refresh": 60_000,
+  "crowdsec.enroll": 60_000,
 };
 
 /** Primera versión del connector (y de su helper) que sabe reinstalarse desde el panel. */
@@ -397,6 +463,9 @@ export const REINSTALL_MIN_VERSION = "v0.9.0";
 
 /** Primera versión del connector (y de su helper) que sabe apagar el servidor (`shutdown`). */
 export const SHUTDOWN_MIN_VERSION = "v0.11.0";
+
+/** Primera versión del connector (y de su helper) que sabe instalar y leer CrowdSec (`crowdsec.*`). */
+export const CROWDSEC_MIN_VERSION = "v0.11.0";
 
 /** Cuerpo de POST /api/buildings/:id/reinstall. */
 export interface ReinstallRequest {

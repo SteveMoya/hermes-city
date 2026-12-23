@@ -323,6 +323,8 @@ func newTestManager(t *testing.T, allow bool) *ActionManager {
 	mustWrite(t, helper, "#!/bin/sh\n")
 	m.helperPath = helper
 	m.rebootFlagPath = filepath.Join(t.TempDir(), "no-reboot-required")
+	// Hermético: el /etc/crowdsec de la máquina que corre las pruebas no cuenta.
+	m.crowdsecDir = filepath.Join(t.TempDir(), "sin-crowdsec")
 	return m
 }
 

@@ -131,6 +131,14 @@ permisos los fija el host) no puede activar «Tareas»: pásalo antes con «Rein
    desde el proveedor. Con v0.11.0, «Monitoreo» muestra además GPU y red; la GPU NVIDIA necesita `nvidia-smi` en el
    PATH del usuario del servicio (AMD/Intel van por sysfs).
 
+**CrowdSec (migraciones 0017 y 0018, connector v0.11.0):**
+
+1. Copia de seguridad de D1 y `pnpm cf:migrate` antes de desplegar el Worker: `0017_crowdsec.sql` añade la capacidad
+   `crowdsec` y reconstruye el CHECK de `server_actions`; `0018_crowdsec_state.sql` reconstruye el de `server_state`.
+2. CrowdSec necesita el connector v0.11.0. Las instalaciones con `--locked` deben volver a ejecutar `install.sh` para que
+   sudoers permita `install-crowdsec`, `crowdsec-status` y `crowdsec-enroll`.
+3. Instalar añade el repositorio de packagecloud (CrowdSec) al gestor de paquetes del servidor.
+
 **Colaboración entre servidores (migración 0015, sin Release del connector):**
 
 1. Haz la copia de seguridad de D1 y aplica la migración 0015 con `pnpm cf:migrate`. Añade la tabla

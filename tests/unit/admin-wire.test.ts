@@ -238,7 +238,7 @@ describe("action.result con data (canal de almacenamiento, Fase 7)", () => {
 describe("capabilities: el connector vuelve a anunciarse (Fase 7)", () => {
   it("lee allowActions, packageManager y clamav con las mismas reglas que el hello", () => {
     const msg = parse({ type: "capabilities", data: { allowActions: true, packageManager: "pacman", clamav: true } });
-    expect(msg).toEqual({ type: "capabilities", data: { allowActions: true, packageManager: "pacman", clamav: true } });
+    expect(msg).toEqual({ type: "capabilities", data: { allowActions: true, packageManager: "pacman", clamav: true, crowdsec: false } });
   });
 
   it("normaliza campo a campo lo dudoso, sin inventar capacidades", () => {
@@ -249,7 +249,7 @@ describe("capabilities: el connector vuelve a anunciarse (Fase 7)", () => {
     expect(parse({ type: "capabilities", data: { allowActions: "true", packageManager: "apt", clamav: 1 } })).toMatchObject({
       data: { allowActions: false, packageManager: "apt", clamav: false },
     });
-    expect(parse({ type: "capabilities", data: {} })).toEqual({ type: "capabilities", data: { allowActions: false, packageManager: null, clamav: false } });
+    expect(parse({ type: "capabilities", data: {} })).toEqual({ type: "capabilities", data: { allowActions: false, packageManager: null, clamav: false, crowdsec: false } });
   });
 
   it.each([["sin data", undefined], ["data texto", { type: "capabilities", data: "todo" }], ["data lista", { type: "capabilities", data: [] }]])("rechaza %s", (_name, body) => {

@@ -1021,3 +1021,52 @@ describe("métricas de GPU y red", () => {
     for (const leak of [GPU_MARK, IFACE_MARK, '"gpu"', '"net"', "rxBytesPerSec", "memTotalBytes"]) expect(text, leak).not.toContain(leak);
   });
 });
+
+// --- CrowdSec (S6): capacidad y estado `crowdsec` en el objeto -----------------------------------
+describe("CrowdSec en el objeto", () => {
+  const crowdsecState = (measuredAt: string, scenario = "crowdsecurity/ssh-bf") => ({
+    type: "state",
+    kind: "crowdsec",
+    data: {
+      installed: true,
+      version: "v1.6.4",
+      alerts: [{ id: 1, scenario, sourceIp: "192.0.2.10", sourceCountry: "DO", createdAt: measuredAt, eventsCount: 6 }],
+      decisions: [{ id: 2, value: "198.51.100.7", type: "ban", scope: "Ip", duration: "3h", origin: "crowdsec", scenario }],
+      measuredAt,
+    },
+  });
+
+  it("guarda la capacidad del hello (un connector anterior no la envía: 0)", async () => {
+    const r = await rig();
+    addConnector(r);
+    const ws = await connect(r);
+    await send(r, ws, hello());
+    expect(all(r, "SELECT crowdsec FROM server_capabilities WHERE building_id = ?", BUILDING)).toEqual([{ crowdsec: 0 }]);
+    await send(r, ws, { type: "capabilities", data: { allowActions: true, packageManager: "apt", clamav: true, crowdsec: true } });
+    expect(all(r, "SELECT crowdsec FROM server_capabilities WHERE building_id = ?", BUILDING)).toEqual([{ crowdsec: 1 }]);
+  });
+
+  it("guarda el último estado crowdsec y descarta uno que llega desordenado", async () => {
+    const r = await rig();
+    addConnector(r);
+    const ws = await connect(r);
+    await send(r, ws, hello());
+    await send(r, ws, crowdsecState("2026-11-27T12:00:00.000Z"));
+    await send(r, ws, crowdsecState("2026-11-27T11:00:00.000Z", "viejo/escenario"));
+    const rows = all(r, "SELECT kind, measured_at, data FROM server_state WHERE building_id = ?", BUILDING) as Array<{ kind: string; measured_at: string; data: string }>;
+    expect(rows.map((x) => [x.kind, x.measured_at])).toEqual([["crowdsec", "2026-11-27T12:00:00.000Z"]]);
+    expect(JSON.parse(rows[0]?.data ?? "{}")).toMatchObject({ installed: true, alerts: [{ scenario: "crowdsecurity/ssh-bf" }] });
+  });
+
+  it("nada de CrowdSec llega a la proyección pública ni al socket público", async () => {
+    const r = await rig();
+    addConnector(r);
+    const ws = await connect(r);
+    await send(r, ws, hello({ crowdsec: true }));
+    await send(r, ws, crowdsecState(now(), "MARCA-ESCENARIO"));
+    const world = await new D1WorldRepository(r.d1.db).getWorld("demo");
+    if (!world) throw new Error("sin mundo");
+    const text = JSON.stringify(await projectPublicWorld({ ...world, alerts: [] }, "secreto-de-prueba")) + JSON.stringify(await r.room.getPublicWorld());
+    for (const forbidden of ["MARCA-ESCENARIO", "198.51.100.7", "192.0.2.10", '"crowdsec"', '"decisions"']) expect(text, forbidden).not.toContain(forbidden);
+  });
+});

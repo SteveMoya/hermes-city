@@ -1,5 +1,5 @@
 // Lógica pura de las vistas de administración por servidor (sin React ni red).
-import { SHUTDOWN_MIN_VERSION, type ActionRecord, type ActionStatus, type ConnectorPermissions, type PackageManager, type ProcessInfo, type ServerAction, type ServerCapabilities } from "../../../lib/admin-protocol";
+import { CROWDSEC_MIN_VERSION, SHUTDOWN_MIN_VERSION, type ActionRecord, type ActionStatus, type ConnectorPermissions, type PackageManager, type ProcessInfo, type ServerAction, type ServerCapabilities } from "../../../lib/admin-protocol";
 import { WHOLE_SYSTEM, checkPermissions, versionAtLeast, type PermissionsCheck } from "../../../lib/permissions";
 import { TASKS_MIN_VERSION } from "../../../lib/tasks-protocol";
 import type { ConnectorStatus } from "../../../lib/types";
@@ -36,6 +36,9 @@ export const ACTION_LABELS: Record<ServerAction, string> = {
   "proc.signal": "Señal a proceso",
   "cache.clean": "Liberar caché",
   shutdown: "Apagar",
+  "crowdsec.install": "Instalar CrowdSec",
+  "crowdsec.refresh": "Actualizar CrowdSec",
+  "crowdsec.enroll": "Inscribir en CrowdSec Console",
 };
 
 /**
@@ -77,6 +80,10 @@ export function isFinalStatus(status: ActionRecord["status"]): boolean {
 export function describeAction(record: Pick<ActionRecord, "action" | "args">): string {
   if (record.action === "proc.signal" && record.args?.pid !== undefined) {
     return `${ACTION_LABELS[record.action]} ${record.args.signal ?? "TERM"} → PID ${record.args.pid}`;
+  }
+  // La clave de inscripción solo se muestra en la forma redactada que guarda el Worker («…» + 4 caracteres).
+  if (record.action === "crowdsec.enroll" && record.args?.key !== undefined && /^…[A-Za-z0-9_-]{1,4}$/.test(record.args.key)) {
+    return `${ACTION_LABELS[record.action]} (clave ${record.args.key})`;
   }
   return ACTION_LABELS[record.action];
 }
@@ -214,6 +221,11 @@ export function draftToPermissions(draft: PermissionsDraft): PermissionsCheck {
 /** Motivo por el que «Apagar» no se puede usar: un connector anterior responde «Acción no permitida». */
 export function shutdownBlock(connectorVersion: string | null): string | null {
   return versionAtLeast(connectorVersion, SHUTDOWN_MIN_VERSION) ? null : `Actualiza el connector a ${SHUTDOWN_MIN_VERSION} para apagar desde el panel`;
+}
+
+/** Motivo por el que la sección «CrowdSec» no se puede usar: un connector anterior responde «Acción no permitida». */
+export function crowdsecBlock(connectorVersion: string | null): string | null {
+  return versionAtLeast(connectorVersion, CROWDSEC_MIN_VERSION) ? null : `Actualiza el connector a ${CROWDSEC_MIN_VERSION} para usar CrowdSec desde el panel`;
 }
 
 /** Motivo por el que el interruptor «Tareas» no se puede usar: un connector anterior no entiende `task.*`. */

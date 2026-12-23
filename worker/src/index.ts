@@ -31,6 +31,7 @@ import {
   isValidAgentKeyId,
   isValidId,
   parseActionRequest,
+  storedActionArgs,
   parseAgentKeyCreate,
   parseAgentKeyPtyGrant,
   parseAgentStateEvent,
@@ -504,7 +505,9 @@ app.post("/api/buildings/:id/actions", async (c) => {
   await store.expireStale(c.env.WORLD_ID, Date.now(), buildingId);
   const actionId = crypto.randomUUID();
   const requestedAt = new Date().toISOString();
-  if (!(await store.insertActionIfIdle({ id: actionId, buildingId, action, args, requestedAt }))) {
+  // Lo que se guarda y se audita va redactado (la clave de inscripción de CrowdSec); al connector, el original.
+  const stored = storedActionArgs(action, args);
+  if (!(await store.insertActionIfIdle({ id: actionId, buildingId, action, args: stored, requestedAt }))) {
     return c.json({ error: "Ya hay una acción en curso en este servidor. Espera a que termine." }, 429);
   }
   const discard = (summary: string): Promise<unknown> => store.finishAction(buildingId, actionId, "rejected", summary, new Date().toISOString());
@@ -515,7 +518,7 @@ app.post("/api/buildings/:id/actions", async (c) => {
       actor: actorOf(c),
       kind: "action.request",
       mode: null,
-      detail: `accion=${action} id=${actionId}${args === null ? "" : ` args=${JSON.stringify(args)}`}`,
+      detail: `accion=${action} id=${actionId}${stored === null ? "" : ` args=${JSON.stringify(stored)}`}`,
     });
   } catch (error) {
     // Sin auditoría no se despacha nada: la acción se descarta para no dejar el servidor bloqueado.

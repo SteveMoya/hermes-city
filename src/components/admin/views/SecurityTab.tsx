@@ -1,8 +1,9 @@
-// Pestaña «Seguridad»: escaneo ClamAV, instalación cuando falta y último resultado medido.
+// Pestaña «Seguridad»: escaneo ClamAV, instalación cuando falta y último resultado medido; debajo, CrowdSec.
 import { useEffect, useState } from "react";
 import type { ServerAdminBundle } from "../../../lib/admin-protocol";
 import { labelClass } from "../../ConnectorPanel";
 import { ConfirmNameChip } from "../parts";
+import CrowdSecSection from "./CrowdSecSection";
 import type { Availability } from "./model";
 import { ActionButton, MeasuredAt, TypedConfirm, exactTime, tableWrap } from "./parts";
 import { PackageIcon, ShieldIcon } from "./icons";
@@ -144,6 +145,8 @@ export default function SecurityTab({
           <MeasuredAt iso={security.measuredAt} />
         </div>
       )}
+
+      <CrowdSecSection bundle={bundle} availability={availability} busy={busy} serverName={serverName} request={request} trigger={trigger} />
 
       {confirming && (
         <TypedConfirm

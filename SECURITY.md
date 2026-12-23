@@ -114,6 +114,9 @@ Interesa especialmente lo que permita, sin ser administrador:
 - El connector solo abre conexiones salientes; cada comando de la terminal se audita (cifrado
   AES-GCM) **antes** de ejecutarse.
 - Los secretos solo viven en secretos de Wrangler; ningún valor de cuenta está en el repositorio.
+- Instalar CrowdSec añade un repositorio de terceros (packagecloud/CrowdSec) cuyas huellas de clave están
+  fijadas en el helper. Inscribirse en CrowdSec Console es opcional y envía alertas y metadatos a CrowdSec; la
+  clave de inscripción nunca se guarda en claro.
 
 Limitaciones conocidas (documentadas en `docs/IMPLEMENTATION.md`, §12): el límite por IP no frena un
 ataque distribuido, `CF-Connecting-IP` solo es fiable detrás de Cloudflare, un comando lanzado con

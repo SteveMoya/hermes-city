@@ -9,6 +9,9 @@ import {
   type ActionArgs,
   type ActionRecord,
   type AppNotification,
+  type CrowdSecAlert,
+  type CrowdSecDecision,
+  type CrowdSecState,
   type NotificationList,
   type NotificationSeverity,
   type ProcessesState,
@@ -69,6 +72,7 @@ function parseCapabilities(v: unknown): ServerAdminBundle["capabilities"] | null
     filesWrite: v["filesWrite"] === true,
     packageManager: pm,
     clamav,
+    crowdsec: v["crowdsec"] === true,
   };
 }
 
@@ -107,6 +111,43 @@ function parseSecurity(v: unknown): SecurityState | null {
     if (isRecord(raw) && isString(raw["path"]) && isString(raw["signature"])) found.push({ path: raw["path"], signature: raw["signature"] });
   }
   return { engine, available, lastScan: { startedAt, finishedAt, scannedFiles, infected: found, paths: paths.filter(isString) }, measuredAt };
+}
+
+const numOrNull = (v: unknown): number | null | undefined => (v === null ? null : isNumber(v) ? v : undefined);
+
+function parseCrowdSecAlert(v: unknown): CrowdSecAlert | null {
+  if (!isRecord(v)) return null;
+  const { id, scenario, sourceIp, createdAt } = v;
+  const sourceCountry = strOrNull(v["sourceCountry"]);
+  const eventsCount = numOrNull(v["eventsCount"]);
+  if (!isNumber(id) || !isString(scenario) || !isString(sourceIp) || !isIso(createdAt) || sourceCountry === undefined || eventsCount === undefined) return null;
+  return { id, scenario, sourceIp, sourceCountry, createdAt, eventsCount };
+}
+
+function parseCrowdSecDecision(v: unknown): CrowdSecDecision | null {
+  if (!isRecord(v)) return null;
+  const { id, value, type, scope, duration, origin } = v;
+  const scenario = strOrNull(v["scenario"]);
+  if (!isNumber(id) || !isString(value) || !isString(type) || !isString(scope) || !isString(duration) || !isString(origin) || scenario === undefined) return null;
+  return { id, value, type, scope, duration, origin, scenario };
+}
+
+/** Estado de CrowdSec: sin la forma del contrato es null; una fila malformada se descarta. */
+function parseCrowdSec(v: unknown): CrowdSecState | null {
+  if (!isRecord(v) || typeof v["installed"] !== "boolean" || !Array.isArray(v["alerts"]) || !Array.isArray(v["decisions"]) || !isIso(v["measuredAt"])) return null;
+  const version = strOrNull(v["version"]);
+  if (version === undefined) return null;
+  const alerts: CrowdSecAlert[] = [];
+  for (const raw of v["alerts"]) {
+    const alert = parseCrowdSecAlert(raw);
+    if (alert) alerts.push(alert);
+  }
+  const decisions: CrowdSecDecision[] = [];
+  for (const raw of v["decisions"]) {
+    const decision = parseCrowdSecDecision(raw);
+    if (decision) decisions.push(decision);
+  }
+  return { installed: v["installed"], version, alerts, decisions, measuredAt: v["measuredAt"] };
 }
 
 function parseProcesses(v: unknown): ProcessesState | null {
@@ -216,6 +257,8 @@ function parseArgs(v: unknown): ActionArgs | null {
   if (isNumber(v["pid"])) args.pid = v["pid"];
   if (v["signal"] === "TERM" || v["signal"] === "KILL" || v["signal"] === "HUP") args.signal = v["signal"];
   if (Array.isArray(v["paths"])) args.paths = v["paths"].filter(isString);
+  // crowdsec.enroll: el Worker solo devuelve la forma redactada («…» + 4 caracteres).
+  if (isString(v["key"])) args.key = v["key"];
   return args;
 }
 
@@ -238,15 +281,17 @@ function parseBundle(v: unknown): ServerAdminBundle | null {
   const updates = v["updates"] == null ? null : parseUpdates(v["updates"]);
   const security = v["security"] == null ? null : parseSecurity(v["security"]);
   const processes = v["processes"] == null ? null : parseProcesses(v["processes"]);
+  const crowdsec = v["crowdsec"] == null ? null : parseCrowdSec(v["crowdsec"]);
   if (updates === null && v["updates"] != null) return null;
   if (security === null && v["security"] != null) return null;
   if (processes === null && v["processes"] != null) return null;
+  if (crowdsec === null && v["crowdsec"] != null) return null;
   const actions: ActionRecord[] = [];
   for (const raw of v["actions"]) {
     const parsed = parseActionRecord(raw);
     if (parsed) actions.push(parsed);
   }
-  return { buildingId: v["buildingId"], capabilities, settings, updates, security, processes, actions };
+  return { buildingId: v["buildingId"], capabilities, settings, updates, security, processes, crowdsec, actions };
 }
 
 function parseNotification(v: unknown): AppNotification | null {
@@ -303,6 +348,32 @@ export async function getServerAdmin(buildingId: string, options: ApiOptions = {
   const parsed = parseBundle(await call("GET", `/api/buildings/${enc(buildingId)}/admin`, undefined, options));
   if (!parsed) throw new ApiError(UNEXPECTED, 200);
   return parsed;
+}
+
+/** Un servidor del mundo, con lo justo para «Todos los servidores» de CrowdSec. */
+export interface AdminServerRef {
+  id: string;
+  name: string;
+  connectorStatus: string | null;
+  connectorVersion: string | null;
+}
+
+/** GET /api/world (sesión de administración) → servidores con su connector. Las filas sin forma se descartan. */
+export async function listAdminServers(options: ApiOptions = {}): Promise<AdminServerRef[]> {
+  const data = await call("GET", "/api/world", undefined, options);
+  if (!isRecord(data) || !Array.isArray(data["buildings"])) throw new ApiError(UNEXPECTED, 200);
+  const out: AdminServerRef[] = [];
+  for (const raw of data["buildings"]) {
+    if (!isRecord(raw) || !isString(raw["id"]) || !isString(raw["name"])) continue;
+    const connector = isRecord(raw["connector"]) ? raw["connector"] : null;
+    out.push({
+      id: raw["id"],
+      name: raw["name"],
+      connectorStatus: connector && isString(connector["status"]) ? connector["status"] : null,
+      connectorVersion: connector && isString(connector["version"]) ? connector["version"] : null,
+    });
+  }
+  return out;
 }
 
 export interface ActionRequest {
