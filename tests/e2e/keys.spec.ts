@@ -4,9 +4,10 @@ import { AGENT_KEY_SECRET_PATTERN } from "../../src/lib/keys-protocol";
 import { installKeysMock, makeKey, type KeysMock } from "./helpers/keys-mock";
 import { installMockApi, makeBuilding, type MockApi } from "./helpers/mock-api";
 
-// «Claves» es la vista de gestión de las claves de agente (API y MCP): lista, alta con el secreto
-// mostrado una sola vez, revocación y concesión de terminal completa por servidor. Se prueba contra
-// la API simulada del contrato `keys-protocol.ts`; no hace falta Worker.
+// «Claves» es la vista de gestión de las claves de agente (API y MCP): lista corta con búsqueda y
+// detalle al pulsar, alta con el secreto mostrado una sola vez, revocación, eliminación y concesión
+// de terminal completa por servidor. Se prueba contra la API simulada del contrato
+// `keys-protocol.ts`; no hace falta Worker.
 
 const DAY = 86_400_000;
 const at = (offsetMs: number): string => new Date(Date.now() + offsetMs).toISOString();
@@ -114,18 +115,31 @@ test("«Claves» va tras «Conectores» en la barra y abre una vista de primer n
   await expect(page.getByTestId("manager-back")).toHaveCount(0);
 });
 
-test("lista las claves con sus datos; activas primero, caducadas y revocadas al final", async ({ page }) => {
+test("lista corta: nombre, tipo, prefijo y estado; pulsar una fila abre su detalle (una a la vez)", async ({ page }) => {
   const errors = trackErrors(page);
   const { keys } = await openKeys(page);
 
   await expect(page.getByTestId("key-row")).toHaveCount(4);
   await expect(page.getByTestId("key-row-name")).toHaveText(["operador con terminal", "agente de lectura", "caducada", "revocada antigua"]);
   await expect(page.getByTestId("keys-count")).toHaveText("2 claves activas de 50 · 4 en total");
+  // Vista corta: ningún detalle abierto, ni alcances, ni caducidad, ni acciones.
+  await expect(page.getByTestId("key-detail")).toHaveCount(0);
+  await expect(page.getByTestId("key-row-scopes")).toHaveCount(0);
+  await expect(page.getByTestId("key-row-revoke")).toHaveCount(0);
+  await expect(page.getByTestId("key-row-toggle")).toHaveCount(4);
+  for (const toggle of await page.getByTestId("key-row-toggle").all()) await expect(toggle).toHaveAttribute("aria-expanded", "false");
 
   const reader = row(page, "key-2");
   await expect(reader).toHaveAttribute("data-status", "active");
   await expect(reader.getByTestId("key-row-kind")).toContainText("API");
   await expect(reader.getByTestId("key-row-prefix")).toHaveText("ack_api_AAAAAA…");
+  await expect(reader.getByTestId("key-row-status")).toContainText("Activa");
+  await reader.getByTestId("key-row-toggle").click();
+  await expect(reader.getByTestId("key-row-toggle")).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByTestId("key-detail")).toHaveCount(1);
+  await expect(reader.getByTestId("key-detail")).toBeVisible();
+  const detailId = await reader.getByTestId("key-detail").getAttribute("id");
+  await expect(reader.getByTestId("key-row-toggle")).toHaveAttribute("aria-controls", detailId ?? "");
   await expect(reader.getByTestId("key-row-scopes").locator("li")).toHaveText(["Leer estado", "Leer auditoría"]);
   await expect(reader.getByTestId("key-row-servers")).toHaveText("Todos");
   await expect(reader.getByTestId("key-row-status")).toContainText("Activa");
@@ -134,12 +148,18 @@ test("lista las claves con sus datos; activas primero, caducadas y revocadas al 
   await expect(reader.getByTestId("key-row-last-used")).toHaveText("hace 3 h");
   await expect(reader.getByTestId("key-row-created")).toContainText("steve");
   await expect(reader.getByTestId("key-row-revoke")).toBeVisible();
+  await expect(reader.getByTestId("key-row-delete")).toBeVisible();
   // Sin `terminal:pty` no hay sección de terminal completa.
   await expect(reader.getByTestId("key-pty")).toHaveCount(0);
 
   const operator = row(page, "key-4");
   await expect(operator.getByTestId("key-row-kind")).toContainText("MCP");
   await expect(operator.getByTestId("key-row-prefix")).toHaveText("ack_mcp_AAAAAA…");
+  // Abrir otra fila cierra la anterior: solo un detalle a la vez.
+  await operator.getByTestId("key-row-toggle").click();
+  await expect(page.getByTestId("key-detail")).toHaveCount(1);
+  await expect(reader.getByTestId("key-detail")).toHaveCount(0);
+  await expect(reader.getByTestId("key-row-toggle")).toHaveAttribute("aria-expanded", "false");
   await expect(operator.getByTestId("key-row-scopes").locator("li")).toHaveText(["Leer estado", "Ejecutar acciones", "Terminal completa"]);
   await expect(operator.getByTestId("key-row-servers").locator("li")).toHaveText(["server-1", "server-3"]);
   await expect(operator.getByTestId("key-row-last-used")).toHaveText("Nunca");
@@ -148,11 +168,17 @@ test("lista las claves con sus datos; activas primero, caducadas y revocadas al 
   const expired = row(page, "key-3");
   await expect(expired).toHaveAttribute("data-status", "expired");
   await expect(expired.getByTestId("key-row-status")).toContainText("Caducada");
+  await expired.getByTestId("key-row-toggle").click();
   await expect(expired.getByTestId("key-row-expires")).toContainText("hace 2 días");
   const revoked = row(page, "key-1");
   await expect(revoked).toHaveAttribute("data-status", "revoked");
   await expect(revoked.getByTestId("key-row-status")).toContainText("Revocada");
+  await revoked.getByTestId("key-row-toggle").click();
   await expect(revoked.getByTestId("key-row-revoke")).toHaveCount(0);
+  await expect(revoked.getByTestId("key-row-delete")).toBeVisible();
+  // Pulsar la fila abierta la cierra.
+  await revoked.getByTestId("key-row-toggle").click();
+  await expect(page.getByTestId("key-detail")).toHaveCount(0);
   // Atenuadas: el nombre pierde la tinta principal, pero no el contraste (sin opacidad).
   const tone = (id: string) => row(page, id).getByTestId("key-row-name").evaluate((node) => getComputedStyle(node).color);
   expect(await tone("key-1")).toBe(await tone("key-3"));
@@ -313,6 +339,7 @@ test("crear una clave de API: aviso de terminal completa, secreto visible una so
   const created = row(page, keys.keys[4]?.id ?? "");
   await expect(created.getByTestId("key-row-name")).toHaveText("agente de despliegue");
   await expect(created.getByTestId("key-row-prefix")).toHaveText(`${secret.slice(0, 14)}…`);
+  await created.getByTestId("key-row-toggle").click();
   await expect(created.getByTestId("key-row-expires")).toContainText(/en (6|7) días/);
   await expect(page.getByTestId("key-row-name").first()).toHaveText("agente de despliegue");
   expect(keys.requests.filter((r) => r.method === "GET")).toHaveLength(1);
@@ -386,6 +413,7 @@ test("un fallo del Worker al crear deja el formulario con su mensaje y sin secre
 test("revocar pide confirmación con el nombre y la fila pasa a «revocada» sin recargar", async ({ page }) => {
   const { keys } = await openKeys(page);
   const target = row(page, "key-2");
+  await target.getByTestId("key-row-toggle").click();
   await target.getByTestId("key-row-revoke").click();
 
   const dialog = page.getByTestId("key-revoke-dialog");
@@ -415,9 +443,13 @@ test("revocar pide confirmación con el nombre y la fila pasa a «revocada» sin
 test("terminal completa por servidor: activar exige confirmación, desactivar es inmediato", async ({ page }) => {
   const { keys } = await openKeys(page);
   const operator = row(page, "key-4");
+  // Sin `terminal:pty` el detalle no tiene la sección.
+  await row(page, "key-2").getByTestId("key-row-toggle").click();
+  await expect(row(page, "key-2").getByTestId("key-detail")).toBeVisible();
+  await expect(page.getByTestId("key-pty")).toHaveCount(0);
+  await operator.getByTestId("key-row-toggle").click();
   const section = operator.getByTestId("key-pty");
   await expect(section.getByTestId("key-pty-summary")).toHaveText("permitida en 1 de 2 servidores");
-  // Solo la clave con `terminal:pty` tiene la sección.
   await expect(page.getByTestId("key-pty")).toHaveCount(1);
 
   await section.getByTestId("key-pty-open").click();
@@ -464,6 +496,7 @@ test("terminal completa por servidor: activar exige confirmación, desactivar es
 test("si el Worker rechaza la concesión, el interruptor no cambia y se ve el motivo", async ({ page }) => {
   await openKeys(page);
   await page.route(/\/api\/keys\/[^/]+\/pty\//, (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "Auditoría no disponible: falta AES_KEY" }) }));
+  await row(page, "key-4").getByTestId("key-row-toggle").click();
   const section = row(page, "key-4").getByTestId("key-pty");
   await section.getByTestId("key-pty-open").click();
   const toggle = section.locator("[data-building-id='srv-1']").getByTestId("key-pty-toggle");
@@ -529,6 +562,7 @@ for (const width of [360, 390, 430]) {
       const rect = await item.boundingBox();
       expect(rect && rect.x >= 0 && rect.x + rect.width <= width).toBe(true);
     }
+    await row(page, "key-4").getByTestId("key-row-toggle").click();
     await row(page, "key-4").getByTestId("key-pty-open").click();
     expect(await overflow()).toEqual({ page: 0, panel: 0 });
     expect(await smallTargets()).toEqual([]);
@@ -570,5 +604,84 @@ test("delegar tareas exige elegir el servidor de origen; la fila lo muestra", as
   await expect(page.getByTestId("key-secret")).toBeVisible();
   expect(keys.requests.find((r) => r.method === "POST")?.body).toEqual({ name: "cron de informes", kind: "mcp", scopes: ["tasks:delegate"], buildingIds: null, originBuildingId: "srv-2", expiresInDays: 90 });
   await page.getByTestId("key-secret-done").click();
+  await page.getByTestId("key-row-toggle").click();
   await expect(page.getByTestId("key-row-origin")).toContainText("server-2");
+});
+
+test("buscar filtra la lista en el cliente sin pedir nada al Worker; sin coincidencias lo dice", async ({ page }) => {
+  const { keys } = await openKeys(page);
+  const search = page.getByTestId("keys-search");
+  await expect(search).toBeVisible();
+  await expect(page.getByTestId("keys-search-count")).toHaveText("");
+
+  // Por tipo.
+  await search.fill("mcp");
+  await expect(page.getByTestId("key-row-name")).toHaveText(["operador con terminal"]);
+  await expect(page.getByTestId("keys-search-count")).toHaveText("1 de 4");
+  // Por alcance (sin tildes ni mayúsculas) y por servidor.
+  await search.fill("LEER AUDITORIA");
+  await expect(page.getByTestId("key-row-name")).toHaveText(["agente de lectura"]);
+  await search.fill("server-3");
+  await expect(page.getByTestId("key-row-name")).toHaveText(["operador con terminal"]);
+  // Por estado efectivo y por prefijo.
+  await search.fill("caducada");
+  await expect(page.getByTestId("key-row-name")).toHaveText(["caducada"]);
+  await search.fill("ack_api");
+  await expect(page.getByTestId("key-row")).toHaveCount(3);
+
+  await search.fill("no-existe-nada");
+  await expect(page.getByTestId("key-row")).toHaveCount(0);
+  await expect(page.getByTestId("keys-search-count")).toHaveText("Sin resultados para esa búsqueda.");
+
+  await search.fill("");
+  await expect(page.getByTestId("key-row")).toHaveCount(4);
+  expect(keys.requests).toEqual([{ method: "GET", path: "/api/keys", body: null }]);
+});
+
+test("eliminar exige escribir el nombre de la clave y la quita de la lista sin recargar", async ({ page }) => {
+  const errors = trackErrors(page);
+  const { keys } = await openKeys(page);
+  const target = row(page, "key-2");
+  await target.getByTestId("key-row-toggle").click();
+  await target.getByTestId("key-row-delete").click();
+
+  const dialog = page.getByTestId("key-delete-dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId("key-delete-name")).toHaveText("agente de lectura");
+  await expect(dialog).toContainText("ack_api_AAAAAA…");
+  const confirm = page.getByTestId("key-delete-dialog-confirm");
+  await expect(confirm).toBeDisabled();
+  await dialog.getByTestId("key-delete-input").fill("agente de");
+  await expect(confirm).toBeDisabled();
+  // Cancelar no elimina.
+  await dialog.getByRole("button", { name: "Cancelar" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId("key-row")).toHaveCount(4);
+  expect(keys.requests.filter((r) => r.method === "DELETE")).toEqual([]);
+
+  await target.getByTestId("key-row-delete").click();
+  await dialog.getByTestId("key-delete-input").fill("agente de lectura");
+  await expect(confirm).toBeEnabled();
+  await capture(page, "eliminar");
+  await confirm.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(target).toHaveCount(0);
+  await expect(page.getByTestId("key-detail")).toHaveCount(0);
+  await expect(page.getByTestId("key-row-name")).toHaveText(["operador con terminal", "caducada", "revocada antigua"]);
+  await expect(page.getByTestId("keys-count")).toHaveText("1 clave activa de 50 · 3 en total");
+  expect(keys.requests.map((r) => `${r.method} ${r.path}`)).toEqual(["GET /api/keys", "DELETE /api/keys/key-2"]);
+  expect(errors).toEqual([]);
+});
+
+test("si el Worker rechaza el borrado, el diálogo muestra el motivo y la clave sigue", async ({ page }) => {
+  await openKeys(page);
+  await page.route(/\/api\/keys\/key-1$/, (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "Auditoría no disponible: falta AES_KEY" }) }));
+  await row(page, "key-1").getByTestId("key-row-toggle").click();
+  await row(page, "key-1").getByTestId("key-row-delete").click();
+  await page.getByTestId("key-delete-input").fill("revocada antigua");
+  await page.getByTestId("key-delete-dialog-confirm").click();
+  const dialog = page.getByTestId("key-delete-dialog");
+  await expect(dialog.getByRole("alert")).toHaveText("Auditoría no disponible: falta AES_KEY");
+  await dialog.getByRole("button", { name: "Cancelar" }).click();
+  await expect(page.getByTestId("key-row")).toHaveCount(4);
 });

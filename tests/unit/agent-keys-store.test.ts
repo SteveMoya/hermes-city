@@ -191,6 +191,26 @@ describe.each(stores())("almacén de claves (%s)", (_name, make) => {
     expect(await store.revoke("otro-mundo", row.id, first)).toBeNull();
   });
 
+  it("eliminar borra la clave y sus concesiones, solo en su mundo; el secreto pasa a desconocido", async () => {
+    const store = make();
+    const { row, secret } = await mint(["read", "terminal:pty"]);
+    const other = await mint();
+    const nowIso = new Date(NOW).toISOString();
+    await store.insertIfBelowLimit(row, nowIso, 50);
+    await store.insertIfBelowLimit(other.row, nowIso, 50);
+    await store.setPtyGrant(row.id, "dokploy-01", true, "steve", nowIso);
+    expect(await store.delete("otro-mundo", row.id)).toBe(false);
+    expect(await store.get(WORLD, row.id)).not.toBeNull();
+    expect(await store.delete(WORLD, row.id)).toBe(true);
+    expect(await store.get(WORLD, row.id)).toBeNull();
+    expect((await store.list(WORLD)).map((k) => k.id)).toEqual([other.row.id]);
+    expect(await authenticateAgentKey(secret, WORLD, store, NOW)).toMatchObject({ ok: false, status: 401, reason: "unknown" });
+    expect(await store.delete(WORLD, row.id)).toBe(false);
+    // Si se volviera a insertar la misma fila, no hereda concesiones de la eliminada.
+    await store.insertIfBelowLimit(row, nowIso, 50);
+    expect((await store.get(WORLD, row.id))?.ptyBuildingIds).toEqual([]);
+  });
+
   it("last_used_at solo se escribe si el valor guardado es más viejo que el umbral", async () => {
     const store = make();
     const { row } = await mint();

@@ -140,3 +140,10 @@ export async function setAgentKeyPtyGrant(id: string, buildingId: string, enable
   const body: AgentKeyPtyGrantRequest = { enabled };
   return expectKey(await requestJson("PUT", KEY_ROUTES.ptyGrant(id, buildingId), body, options));
 }
+
+/** DELETE /api/keys/:id → el id eliminado; el Worker debe confirmar justo esa clave. */
+export async function deleteAgentKey(id: string, options: ApiOptions = {}): Promise<string> {
+  const data = await requestJson("DELETE", KEY_ROUTES.delete(id), undefined, options);
+  if (!isRecord(data) || data["id"] !== id) throw new ApiError(UNEXPECTED_RESPONSE, 200);
+  return id;
+}

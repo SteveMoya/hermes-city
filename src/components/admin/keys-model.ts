@@ -15,6 +15,7 @@ import {
   type AgentKeyStatus,
 } from "../../lib/keys-protocol";
 import { relativeTime } from "../../lib/notifications-model";
+import type { SearchField } from "../../lib/text-search";
 
 /** Lo mínimo que la vista necesita de un servidor. */
 export interface KeyBuilding {
@@ -69,6 +70,11 @@ export function activeKeyCount(keys: readonly AgentKeyInfo[], now: number): numb
 /** Sustituye la clave por su versión nueva; si no estaba (recién creada), la pone al principio. */
 export function replaceKey(keys: readonly AgentKeyInfo[], next: AgentKeyInfo): AgentKeyInfo[] {
   return keys.some((key) => key.id === next.id) ? keys.map((key) => (key.id === next.id ? next : key)) : [next, ...keys];
+}
+
+/** Quita la clave eliminada de la lista, sin mover las demás. */
+export function removeKey(keys: readonly AgentKeyInfo[], id: string): AgentKeyInfo[] {
+  return keys.filter((key) => key.id !== id);
 }
 
 /* ------------------------------------------------------------------ */
@@ -129,6 +135,23 @@ export function keyServers(key: Pick<AgentKeyInfo, "buildingIds">, buildings: re
 
 export function scopeLabels(scopes: readonly AgentKeyScope[]): string[] {
   return AGENT_KEY_SCOPES.filter((scope) => scopes.includes(scope)).map((scope) => AGENT_KEY_SCOPE_LABELS[scope]);
+}
+
+/**
+ * Campos en los que busca el campo de la vista «Claves»: nombre, prefijo, tipo, alcances, estado
+ * efectivo, servidores (o «Todos») y quién la creó. Lo que se lee en la fila y en su detalle.
+ */
+export function keySearchFields(key: AgentKeyInfo, buildings: readonly KeyBuilding[], now: number): SearchField[] {
+  const servers = keyServers(key, buildings);
+  return [
+    key.name,
+    key.prefix,
+    KEY_KIND_LABELS[key.kind],
+    ...scopeLabels(key.scopes),
+    KEY_STATUS_LABELS[effectiveStatus(key, now)],
+    ...(servers.all ? ["Todos"] : servers.items.map((item) => item.name)),
+    key.createdBy,
+  ];
 }
 
 /* ------------------------------------------------------------------ */

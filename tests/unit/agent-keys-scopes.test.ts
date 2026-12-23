@@ -29,6 +29,7 @@ describe("matchKeyRoute: lista blanca exacta de método + ruta", () => {
     ["POST", "/api/keys"],
     ["POST", "/api/keys/abc/revoke"],
     ["PUT", "/api/keys/abc/pty/dokploy-01"],
+    ["DELETE", "/api/keys/abc"],
     ["POST", "/api/buildings"],
     ["PATCH", "/api/buildings/dokploy-01"],
     ["DELETE", "/api/buildings/dokploy-01"],

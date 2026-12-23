@@ -1,9 +1,10 @@
 // Vista «Claves»: claves de API y de MCP con las que un agente opera los servidores sin sesión de
-// navegador. Lista, alta (el secreto se muestra una sola vez), revocación y, por servidor, la
-// concesión de terminal completa. El secreto solo vive en el estado local de este componente:
-// nunca en estado global, `localStorage` ni la URL, y se pierde al volver a la lista o cerrar.
+// navegador. Lista corta con búsqueda y detalle al pulsar, alta (el secreto se muestra una sola vez),
+// revocación, eliminación y, por servidor, la concesión de terminal completa. El secreto solo vive en
+// el estado local de este componente: nunca en estado global, `localStorage` ni la URL, y se pierde al
+// volver a la lista o cerrar.
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
-import { createAgentKey, listAgentKeys, revokeAgentKey, setAgentKeyPtyGrant } from "../../lib/keys-client";
+import { createAgentKey, deleteAgentKey, listAgentKeys, revokeAgentKey, setAgentKeyPtyGrant } from "../../lib/keys-client";
 import {
   AGENT_KEY_KINDS,
   AGENT_KEY_MAX_ACTIVE,
@@ -15,9 +16,12 @@ import {
   type AgentKeyInfo,
   type AgentKeyStatus,
 } from "../../lib/keys-protocol";
+import { filterByQuery } from "../../lib/text-search";
 import type { World } from "../../lib/types";
 import { CONNECTOR_STATUS_INFO, ConfirmDialog, StatusChip, dangerButton, errorText, labelClass, primaryButton, secondaryButton, useTicker } from "../ConnectorPanel";
 import { ErrorLine, inputClass, useAction } from "./parts";
+import SearchBox from "./SearchBox";
+import { confirmTypedMatches } from "./views/model";
 import { exactTime } from "./views/parts";
 import {
   DEFAULT_KEY_DRAFT,
@@ -30,10 +34,12 @@ import {
   expiryLabel,
   hasErrors,
   keyCreateRequest,
+  keySearchFields,
   keyServers,
   lastUsedLabel,
   ptyExpiryAboveRecommended,
   ptyGrantRows,
+  removeKey,
   replaceKey,
   scopeLabels,
   sortKeys,
@@ -186,32 +192,45 @@ function KeyRow({
   keyInfo,
   buildings,
   now,
+  open,
+  onToggle,
   onRevoke,
+  onDelete,
   onChanged,
 }: {
   keyInfo: AgentKeyInfo;
   buildings: readonly KeyBuilding[];
   now: number;
+  /** Solo una fila muestra su detalle a la vez: lo decide la vista. */
+  open: boolean;
+  onToggle: () => void;
   onRevoke: () => void;
+  onDelete: () => void;
   onChanged: (next: AgentKeyInfo) => void;
 }) {
+  const detailId = useId();
   const status = effectiveStatus(keyInfo, now);
   const live = status === "active";
-  const servers = keyServers(keyInfo, buildings);
-  const grants = ptyGrantRows(keyInfo, buildings, now);
   return (
-    <li data-testid="key-row" data-key-id={keyInfo.id} data-status={status} className={`border border-line p-3 ${live ? "bg-panel-2/40" : ""}`}>
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <p className={`break-words text-sm font-semibold ${live ? "text-ink" : "text-ink-dim"}`} data-testid="key-row-name">{keyInfo.name}</p>
-          <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-ink-dim">
-            <span className="border border-line px-1.5 py-0.5 uppercase tracking-[0.12em]" data-testid="key-row-kind">
-              <span className="sr-only">Tipo: </span>
-              {KEY_KIND_LABELS[keyInfo.kind]}
-            </span>
-            <code className="break-all" data-testid="key-row-prefix" title="Prefijo de la clave: el resto no se guarda">{displayPrefix(keyInfo.prefix)}</code>
-          </p>
-        </div>
+    <li data-testid="key-row" data-key-id={keyInfo.id} data-status={status} data-open={open ? "true" : "false"} className={`border ${open ? "border-accent" : "border-line"} ${live ? "bg-panel-2/40" : ""}`}>
+      {/* Vista corta: nombre, tipo, prefijo y estado. Pulsarla abre el detalle debajo. */}
+      <button
+        type="button"
+        data-testid="key-row-toggle"
+        aria-expanded={open}
+        aria-controls={open ? detailId : undefined}
+        onClick={onToggle}
+        className={`flex w-full flex-wrap items-center justify-between gap-2 p-3 text-left hover:bg-panel-2/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent ${touch}`}
+      >
+        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <span aria-hidden="true" className="w-3 shrink-0 text-[11px] text-ink-dim">{open ? "▾" : "▸"}</span>
+          <span className={`break-words text-sm font-semibold ${live ? "text-ink" : "text-ink-dim"}`} data-testid="key-row-name">{keyInfo.name}</span>
+          <span className="border border-line px-1.5 py-0.5 text-[11px] uppercase tracking-[0.12em] text-ink-dim" data-testid="key-row-kind">
+            <span className="sr-only">Tipo: </span>
+            {KEY_KIND_LABELS[keyInfo.kind]}
+          </span>
+          <code className="break-all text-[11px] text-ink-dim" data-testid="key-row-prefix" title="Prefijo de la clave: el resto no se guarda">{displayPrefix(keyInfo.prefix)}</code>
+        </span>
         <span data-testid="key-row-status" className="shrink-0">
           {/* El chip compartido antepone un texto oculto pensado para connectors: aquí se lee el propio. */}
           <span aria-hidden="true">
@@ -219,9 +238,36 @@ function KeyRow({
           </span>
           <span className="sr-only">Estado: {KEY_STATUS_LABELS[status]}</span>
         </span>
-      </div>
+      </button>
+      {open && <KeyDetail id={detailId} keyInfo={keyInfo} buildings={buildings} now={now} status={status} onRevoke={onRevoke} onDelete={onDelete} onChanged={onChanged} />}
+    </li>
+  );
+}
 
-      <dl className="mt-3 grid grid-cols-1 gap-x-4 gap-y-2 text-xs min-[480px]:grid-cols-2">
+function KeyDetail({
+  id,
+  keyInfo,
+  buildings,
+  now,
+  status,
+  onRevoke,
+  onDelete,
+  onChanged,
+}: {
+  id: string;
+  keyInfo: AgentKeyInfo;
+  buildings: readonly KeyBuilding[];
+  now: number;
+  status: AgentKeyStatus;
+  onRevoke: () => void;
+  onDelete: () => void;
+  onChanged: (next: AgentKeyInfo) => void;
+}) {
+  const servers = keyServers(keyInfo, buildings);
+  const grants = ptyGrantRows(keyInfo, buildings, now);
+  return (
+    <div id={id} data-testid="key-detail" className="border-t border-line p-3">
+      <dl className="grid grid-cols-1 gap-x-4 gap-y-2 text-xs min-[480px]:grid-cols-2">
         <Datum label="Alcances" testId="key-row-scopes">
           <ul className="flex flex-wrap gap-1">
             {scopeLabels(keyInfo.scopes).map((label) => (
@@ -277,14 +323,67 @@ function KeyRow({
 
       {grants && <PtyGrants keyInfo={keyInfo} rows={grants} onChanged={onChanged} />}
 
-      {status !== "revoked" && (
-        <div className="mt-3 flex justify-end border-t border-line pt-3">
+      <div className="mt-3 flex flex-wrap justify-end gap-2 border-t border-line pt-3">
+        {status !== "revoked" && (
           <button type="button" data-testid="key-row-revoke" className={`${dangerButton} ${touch}`} onClick={onRevoke}>
             Revocar
           </button>
-        </div>
-      )}
-    </li>
+        )}
+        <button type="button" data-testid="key-row-delete" className={`${dangerButton} ${touch}`} onClick={onDelete}>
+          Eliminar
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Eliminar exige escribir el nombre exacto de la clave (mismo criterio que la confirmación por nombre de servidor). */
+function DeleteKeyDialog({ keyInfo, onCancel, onDeleted }: { keyInfo: AgentKeyInfo; onCancel: () => void; onDeleted: (id: string) => void }) {
+  const action = useAction();
+  const [typed, setTyped] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const inputId = useId();
+  return (
+    <ConfirmDialog
+      title="Eliminar clave"
+      testId="key-delete-dialog"
+      confirmLabel="Eliminar clave"
+      danger
+      busy={action.pending}
+      error={action.error}
+      confirmDisabled={!confirmTypedMatches(typed, keyInfo.name)}
+      initialFocus={inputRef}
+      onCancel={onCancel}
+      onConfirm={() =>
+        void action.run(async () => {
+          onDeleted(await deleteAgentKey(keyInfo.id));
+        })
+      }
+    >
+      <p>
+        Vas a eliminar <strong className="break-words font-semibold" data-testid="key-delete-name">{keyInfo.name}</strong>{" "}
+        <code className="break-all text-ink-dim">({displayPrefix(keyInfo.prefix)})</code>.
+      </p>
+      <p>
+        Si sigue activa, los agentes que la usen pierden el acceso al instante y sus terminales abiertas se cierran. La clave desaparece de la lista; la
+        auditoría conserva el registro. No se puede deshacer.
+      </p>
+      <label htmlFor={inputId} className={labelClass}>
+        Escribe el nombre exacto de la clave para confirmar
+      </label>
+      <input
+        ref={inputRef}
+        id={inputId}
+        value={typed}
+        onChange={(event) => setTyped(event.target.value)}
+        disabled={action.pending}
+        autoComplete="off"
+        spellCheck={false}
+        data-testid="key-delete-input"
+        placeholder={keyInfo.name}
+        className={inputClass}
+      />
+    </ConfirmDialog>
   );
 }
 
@@ -575,7 +674,7 @@ function SecretPanel({ keyInfo, secret, onDone }: { keyInfo: AgentKeyInfo; secre
 
       {keyInfo.scopes.includes("terminal:pty") && (
         <p className="border border-line px-2.5 py-2 text-xs leading-relaxed text-ink" data-testid="key-secret-pty-next">
-          Esta clave aún no abre ninguna terminal completa: permítela servidor a servidor desde su fila en la lista.
+          Esta clave aún no abre ninguna terminal completa: permítela servidor a servidor desde su detalle en la lista.
         </p>
       )}
 
@@ -598,6 +697,9 @@ export default function KeysView({ world, isApi }: KeysViewProps) {
   const [attempt, setAttempt] = useState(0);
   const [mode, setMode] = useState<Mode>({ kind: "list" });
   const [toRevoke, setToRevoke] = useState<AgentKeyInfo | null>(null);
+  const [toDelete, setToDelete] = useState<AgentKeyInfo | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
   const revoke = useAction();
   const now = useTicker(true, 30_000);
   const buildings: readonly KeyBuilding[] = world.buildings;
@@ -651,6 +753,8 @@ export default function KeysView({ world, isApi }: KeysViewProps) {
   }
 
   const sorted = keys ? sortKeys(keys, now) : [];
+  // Filtro solo en el cliente: la lista ya está cargada, ninguna pulsación pide nada al Worker.
+  const shown = filterByQuery(sorted, query, (k) => keySearchFields(k, buildings, now));
   const active = keys ? activeKeyCount(keys, now) : 0;
   const full = active >= AGENT_KEY_MAX_ACTIVE;
   const update = (next: AgentKeyInfo): void => setKeys((current) => replaceKey(current ?? [], next));
@@ -691,17 +795,31 @@ export default function KeysView({ world, isApi }: KeysViewProps) {
         </div>
       )}
       {sorted.length > 0 && (
+        <SearchBox
+          value={query}
+          onChange={setQuery}
+          label="Buscar claves"
+          placeholder="Nombre, prefijo, tipo, alcance, estado, servidor o autor"
+          testId="keys-search"
+          shown={shown.length}
+          total={sorted.length}
+        />
+      )}
+      {shown.length > 0 && (
         <ul className="space-y-2" data-testid="keys-list">
-          {sorted.map((keyInfo) => (
+          {shown.map((keyInfo) => (
             <KeyRow
               key={keyInfo.id}
               keyInfo={keyInfo}
               buildings={buildings}
               now={now}
+              open={openId === keyInfo.id}
+              onToggle={() => setOpenId((current) => (current === keyInfo.id ? null : keyInfo.id))}
               onRevoke={() => {
                 revoke.clearError();
                 setToRevoke(keyInfo);
               }}
+              onDelete={() => setToDelete(keyInfo)}
               onChanged={update}
             />
           ))}
@@ -730,6 +848,18 @@ export default function KeysView({ world, isApi }: KeysViewProps) {
           </p>
           <p>Los agentes que la usen pierden el acceso al instante y sus terminales abiertas se cierran. No se puede deshacer: habría que crear otra clave.</p>
         </ConfirmDialog>
+      )}
+
+      {toDelete && (
+        <DeleteKeyDialog
+          keyInfo={toDelete}
+          onCancel={() => setToDelete(null)}
+          onDeleted={(id) => {
+            setKeys((current) => removeKey(current ?? [], id));
+            setOpenId((current) => (current === id ? null : current));
+            setToDelete(null);
+          }}
+        />
       )}
     </div>
   );

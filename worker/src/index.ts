@@ -4,7 +4,7 @@
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
-import { AGENT_KEY_MAX_ACTIVE, type AgentKeyCreateResponse, type AgentKeyListResponse, type AgentKeyResponse } from "../../src/lib/keys-protocol";
+import { AGENT_KEY_MAX_ACTIVE, type AgentKeyCreateResponse, type AgentKeyDeleteResponse, type AgentKeyListResponse, type AgentKeyResponse } from "../../src/lib/keys-protocol";
 import { CLIENT_HEADER, type ConnectorTokenResponse } from "../../src/lib/protocol";
 import { D1AdminRepository } from "./admin-db";
 import { agentKeyStatus, mintAgentKey, toAgentKeyInfo } from "./agent-keys";
@@ -723,6 +723,29 @@ app.post("/api/keys/:id/revoke", async (c) => {
     }
   }
   const body: AgentKeyResponse = { key: toAgentKeyInfo(revoked, Date.now()) };
+  return c.json(body);
+});
+
+/**
+ * Eliminar una clave (viva o no). Orden: id (400) → AES_KEY (503: sin auditoría no hay borrado) →
+ * existe (404) → AUDITORÍA ANTES de borrar (si falla, 500 y no se borra nada) → borrado de la fila y
+ * sus concesiones → cierre de sus terminales abiertas. Su secreto queda como uno desconocido (401).
+ */
+app.delete("/api/keys/:id", async (c) => {
+  const denied = denyAgentKey(c);
+  if (denied) return denied;
+  const id = c.req.param("id");
+  if (!isValidAgentKeyId(id)) return c.json({ error: "id de clave no válido" }, 400);
+  const auditKey = await requireAuditKey(c);
+  if (auditKey instanceof Response) return auditKey;
+  const store = keyRepo(c.env);
+  const current = await store.get(c.env.WORLD_ID, id);
+  if (!current) return c.json({ error: `No existe la clave ${id}` }, 404);
+  // Sin rastro no se borra nada: si la auditoría falla, la excepción corta aquí (500).
+  await writeAudit(c.env, { buildingId: AUTH_AUDIT_BUILDING, sessionId: null, actor: actorOf(c), kind: "key.revoke", mode: null, detail: `clave=${id} prefijo=${current.prefix} eliminada` });
+  if (!(await store.delete(c.env.WORLD_ID, id))) return c.json({ error: `No existe la clave ${id}` }, 404);
+  await closeKeyTerminals(c.env, id, null, "clave eliminada");
+  const body: AgentKeyDeleteResponse = { id };
   return c.json(body);
 });
 

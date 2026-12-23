@@ -131,6 +131,16 @@ export class D1AgentKeyRepository implements AgentKeyStore {
     return this.get(worldId, id);
   }
 
+  async delete(worldId: string, id: string): Promise<boolean> {
+    // Las concesiones caen por ON DELETE CASCADE; se borran también explícitamente por si la conexión
+    // no aplica las claves foráneas. Un solo lote: o se va todo o no se va nada.
+    const [, removed] = await this.db.batch([
+      this.db.prepare("DELETE FROM agent_key_pty_grants WHERE key_id IN (SELECT id FROM agent_keys WHERE id = ? AND world_id = ?)").bind(id, worldId),
+      this.db.prepare("DELETE FROM agent_keys WHERE id = ? AND world_id = ?").bind(id, worldId),
+    ]);
+    return (removed?.meta.changes ?? 0) > 0;
+  }
+
   async setPtyGrant(keyId: string, buildingId: string, enabled: boolean, grantedBy: string, nowIso: string): Promise<void> {
     const statement = enabled
       ? this.db

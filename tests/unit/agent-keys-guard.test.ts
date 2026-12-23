@@ -159,6 +159,7 @@ const CASES: Case[] = [
   { route: "GET /api/keys", path: "/api/keys", scope: null },
   { route: "POST /api/keys", path: "/api/keys", body: { name: "otra", kind: "api", scopes: ["read", "actions", "terminal:pty"], buildingIds: null }, scope: null },
   { route: "POST /api/keys/:id/revoke", path: "/api/keys/00000000-0000-4000-8000-000000000000/revoke", body: {}, scope: null },
+  { route: "DELETE /api/keys/:id", path: "/api/keys/00000000-0000-4000-8000-000000000000", scope: null },
   { route: "PUT /api/keys/:id/pty/:buildingId", path: `/api/keys/00000000-0000-4000-8000-000000000000/pty/${B}`, body: { enabled: true }, scope: null },
   // Endpoint MCP: solo claves de tipo `mcp` (esta matriz siembra claves `api`: 403 siempre). Sus
   // herramientas tienen matriz propia en tests/unit/mcp-tools.test.ts.

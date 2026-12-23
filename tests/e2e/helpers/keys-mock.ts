@@ -112,6 +112,13 @@ export async function installKeysMock(page: Page, api: MockApi, init: { keys?: A
       key.ptyBuildingIds = enabled ? [...new Set([...key.ptyBuildingIds, buildingId])] : key.ptyBuildingIds.filter((id) => id !== buildingId);
       return json(route, 200, { key });
     }
+    const remove = /^\/api\/keys\/([^/]+)$/.exec(path);
+    if (remove && method === "DELETE") {
+      const id = decodeURIComponent(remove[1] ?? "");
+      if (!mock.keys.some((k) => k.id === id)) return json(route, 404, { error: "Clave no encontrada" });
+      mock.keys = mock.keys.filter((k) => k.id !== id);
+      return json(route, 200, { id });
+    }
     return json(route, 404, { error: "Ruta de claves no simulada" });
   });
 

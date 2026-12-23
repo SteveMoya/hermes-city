@@ -395,3 +395,112 @@ describe("ataques: una clave contra la gestión de claves", () => {
     for (const forbidden of [a.secret, b.secret, "hash-viejo", "secret_hash", "secretHash", await sha256Hex(a.secret)]) expect(text).not.toContain(forbidden);
   });
 });
+
+describe("DELETE /api/keys/:id: eliminar una clave", () => {
+  it("borra la fila y sus concesiones, audita antes como key.revoke «eliminada» y el secreto pasa a 401", async () => {
+    const r = await rig();
+    const { key, secret } = await create(r, { ...VALID, scopes: ["read", "terminal:pty"] });
+    const other = await create(r, { ...VALID, name: "otra" });
+    expect((await call(r, "PUT", KEY_ROUTES.ptyGrant(key.id, B), { enabled: true })).status).toBe(200);
+    const bearer = { Authorization: `Bearer ${secret}` };
+    expect((await r.h.request(`${ORIGIN}/api/world`, { headers: bearer })).status).toBe(200);
+    r.h.room.calls = {};
+
+    // Una clave ACTIVA también se elimina: el borrado corta el acceso al instante.
+    const res = await call(r, "DELETE", KEY_ROUTES.delete(key.id));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ id: key.id });
+    expect(count(r.h, "agent_keys", `id = '${key.id}'`)).toBe(0);
+    expect(count(r.h, "agent_key_pty_grants")).toBe(0);
+    expect(count(r.h, "agent_keys")).toBe(1);
+    expect(r.h.room.calls["keyPtyRevoked"]).toEqual([[key.id, null, "clave eliminada"]]);
+
+    const audit = await auditOf(r, "key.revoke");
+    expect(audit).toEqual([expect.objectContaining({ actor: "steve", buildingId: "_auth", detail: `clave=${key.id} prefijo=${key.prefix} eliminada` })]);
+
+    // El secreto borrado se comporta como uno desconocido; la otra clave sigue viva.
+    expect((await r.h.request(`${ORIGIN}/api/world`, { headers: bearer })).status).toBe(401);
+    expect((await r.h.request(`${ORIGIN}/api/world`, { headers: { Authorization: `Bearer ${other.secret}` } })).status).toBe(200);
+    const list = (await (await call(r, "GET", KEY_ROUTES.list)).json()) as AgentKeyListResponse;
+    expect(list.keys.map((k) => k.id)).toEqual([other.key.id]);
+
+    // Borrar otra vez: ya no existe.
+    expect((await call(r, "DELETE", KEY_ROUTES.delete(key.id))).status).toBe(404);
+  });
+
+  it("también elimina una clave ya revocada", async () => {
+    const r = await rig();
+    const { key } = await create(r);
+    await call(r, "POST", KEY_ROUTES.revoke(key.id), {});
+    expect((await call(r, "DELETE", KEY_ROUTES.delete(key.id))).status).toBe(200);
+    expect(count(r.h, "agent_keys")).toBe(0);
+  });
+
+  it("404 si la clave no existe, 400 si el id no es válido; nada cambia", async () => {
+    const r = await rig();
+    await create(r);
+    const res = await call(r, "DELETE", KEY_ROUTES.delete("00000000-0000-4000-8000-000000000000"));
+    expect(res.status).toBe(404);
+    expect((await call(r, "DELETE", "/api/keys/NO%20VALIDO")).status).toBe(400);
+    expect(count(r.h, "agent_keys")).toBe(1);
+    expect(count(r.h, "audit_log", "kind = 'key.revoke'")).toBe(0);
+  });
+
+  it("sin AES_KEY → 503 y no se elimina (sin auditoría no hay borrado)", async () => {
+    const { AES_KEY: _omit, ...noAes } = ADMIN;
+    const r = await rig(noAes);
+    const minted = await mintAgentKey({ worldId: "demo", name: "k", kind: "api", scopes: ["read"], buildingIds: null, expiresInDays: 30, createdBy: "steve" }, Date.now());
+    await new D1AgentKeyRepository(r.h.env.DB).insertIfBelowLimit(minted.row, new Date().toISOString(), 50);
+    expect((await call(r, "DELETE", KEY_ROUTES.delete(minted.row.id))).status).toBe(503);
+    expect(count(r.h, "agent_keys")).toBe(1);
+  });
+
+  it("si la auditoría falla → 500 y no se elimina nada", async () => {
+    const r = await rig();
+    const { key, secret } = await create(r, { ...VALID, scopes: ["terminal:pty"] });
+    await call(r, "PUT", KEY_ROUTES.ptyGrant(key.id, B), { enabled: true });
+    const db = r.h.env.DB as unknown as { prepare(text: string): unknown };
+    const original = db.prepare;
+    db.prepare = (text: string) => {
+      if (/INSERT INTO audit_log/.test(text)) throw new Error("D1 no responde");
+      return original(text);
+    };
+    const res = await call(r, "DELETE", KEY_ROUTES.delete(key.id));
+    db.prepare = original;
+    expect(res.status).toBe(500);
+    expect(count(r.h, "agent_keys")).toBe(1);
+    expect(count(r.h, "agent_key_pty_grants")).toBe(1);
+    expect(r.h.room.calls["keyPtyRevoked"]).toBeUndefined();
+    expect((await r.h.request(`${ORIGIN}/api/world`, { headers: { Authorization: `Bearer ${secret}` } })).status).not.toBe(401);
+  });
+
+  it("sin sesión → 401; con sesión pero sin X-AC-Client o con Origin ajeno → 403", async () => {
+    const h = await createHarness();
+    const anon = await h.request(`${ORIGIN}${KEY_ROUTES.delete("00000000-0000-4000-8000-000000000000")}`, { method: "DELETE", headers: { "X-AC-Client": "web" } });
+    expect(anon.status).toBe(401);
+
+    const r = await rig();
+    const { key } = await create(r);
+    const { "X-AC-Client": _client, ...noClient } = r.human;
+    expect((await call(r, "DELETE", KEY_ROUTES.delete(key.id), undefined, noClient)).status).toBe(403);
+    expect((await call(r, "DELETE", KEY_ROUTES.delete(key.id), undefined, { ...r.human, Origin: "https://evil.example" })).status).toBe(403);
+    expect(count(r.h, "agent_keys")).toBe(1);
+  });
+
+  it("ataque: una clave con todos los alcances no puede eliminar ni otra clave ni a sí misma", async () => {
+    const r = await rig();
+    const attacker = await create(r, { ...VALID, scopes: [...AGENT_KEY_SCOPES], originBuildingId: B });
+    const victim = await create(r, { ...VALID, name: "otra", scopes: ["read"] });
+    const json = { Authorization: `Bearer ${attacker.secret}`, "Content-Type": "application/json" };
+    const variants: Array<Record<string, string>> = [json, { ...json, "X-AC-Client": "web" }, { ...json, Cookie: r.human["Cookie"] ?? "", "X-AC-Client": "web", Origin: ORIGIN }];
+    for (const headers of variants) {
+      for (const id of [victim.key.id, attacker.key.id]) {
+        const res = await call(r, "DELETE", KEY_ROUTES.delete(id), undefined, headers);
+        expect(res.status).toBe(403);
+        expect(await res.text()).not.toContain("ack_");
+      }
+    }
+    expect(count(r.h, "agent_keys")).toBe(2);
+    expect(count(r.h, "audit_log", "kind = 'key.revoke'")).toBe(0);
+  });
+});

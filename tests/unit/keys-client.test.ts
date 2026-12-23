@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { ApiError } from "../../src/lib/api-client";
 import {
   createAgentKey,
+  deleteAgentKey,
   listAgentKeys,
   parseAgentKeyCreateResponse,
   parseAgentKeyInfo,
@@ -158,12 +159,22 @@ describe("peticiones", () => {
     expect(JSON.parse(String(calls[0]?.init.body))).toEqual({ enabled: true });
   });
 
+  it("DELETE /api/keys/:id sin cuerpo; devuelve el id eliminado", async () => {
+    const { fetchImpl, calls } = fakeFetch(200, { id: "key/1" });
+    expect(await deleteAgentKey("key/1", { fetchImpl })).toBe("key/1");
+    expect(calls[0]?.url).toBe("/api/keys/key%2F1");
+    expect(calls[0]?.init.method).toBe("DELETE");
+    expect(calls[0]?.init.body).toBeUndefined();
+  });
+
   it("una respuesta 2xx mal formada es un ApiError, nunca un dato a medias", async () => {
     const cases: Array<() => Promise<unknown>> = [
       () => listAgentKeys({ fetchImpl: fakeFetch(200, { keys: [{ ...KEY, scopes: ["root"] }] }).fetchImpl }),
       () => listAgentKeys({ fetchImpl: fakeFetch(200, null).fetchImpl }),
       () => createAgentKey({ name: "x", kind: "api", scopes: ["read"], buildingIds: null }, { fetchImpl: fakeFetch(201, { key: KEY, secret: "x" }).fetchImpl }),
       () => revokeAgentKey("key-1", { fetchImpl: fakeFetch(200, { ok: true }).fetchImpl }),
+      () => deleteAgentKey("key-1", { fetchImpl: fakeFetch(200, { ok: true }).fetchImpl }),
+      () => deleteAgentKey("key-1", { fetchImpl: fakeFetch(200, { id: "otra" }).fetchImpl }),
       () => setAgentKeyPtyGrant("key-1", "srv-1", false, { fetchImpl: fakeFetch(200, { key: { ...KEY, status: "x" } }).fetchImpl }),
     ];
     for (const run of cases) {

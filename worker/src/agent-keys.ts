@@ -60,6 +60,8 @@ export interface AgentKeyStore {
   list(worldId: string): Promise<AgentKeyRecord[]>;
   /** Revoca y retira sus concesiones de terminal. null si no existe; idempotente si ya lo estaba. */
   revoke(worldId: string, id: string, nowIso: string): Promise<AgentKeyRecord | null>;
+  /** Borra la clave y sus concesiones de terminal. false si no existía en ese mundo. */
+  delete(worldId: string, id: string): Promise<boolean>;
   setPtyGrant(keyId: string, buildingId: string, enabled: boolean, grantedBy: string, nowIso: string): Promise<void>;
   /** Anota el uso solo si el valor guardado es nulo o anterior a `staleBeforeIso`. */
   touchLastUsed(id: string, nowIso: string, staleBeforeIso: string): Promise<void>;
@@ -217,6 +219,14 @@ export class MemoryAgentKeyStore implements AgentKeyStore {
     if (row.revokedAt === null) row.revokedAt = nowIso;
     this.grants.delete(id);
     return this.record(row);
+  }
+
+  async delete(worldId: string, id: string): Promise<boolean> {
+    const row = this.rows.get(id);
+    if (!row || row.worldId !== worldId) return false;
+    this.rows.delete(id);
+    this.grants.delete(id);
+    return true;
   }
 
   async setPtyGrant(keyId: string, buildingId: string, enabled: boolean): Promise<void> {

@@ -10,10 +10,12 @@ import {
   expiryLabel,
   hasErrors,
   keyCreateRequest,
+  keySearchFields,
   keyServers,
   lastUsedLabel,
   ptyExpiryAboveRecommended,
   ptyGrantRows,
+  removeKey,
   replaceKey,
   sortKeys,
   toggleBuilding,
@@ -23,6 +25,7 @@ import {
   validateKeyDraft,
   type KeyDraft,
 } from "../../src/components/admin/keys-model";
+import { filterByQuery } from "../../src/lib/text-search";
 import { AGENT_KEY_MAX_EXPIRY_DAYS, AGENT_KEY_NAME_MAX, AGENT_KEY_SCOPE_LABELS, AGENT_KEY_SCOPES, type AgentKeyInfo } from "../../src/lib/keys-protocol";
 
 const NOW = Date.parse("2026-12-09T12:00:00.000Z");
@@ -243,5 +246,36 @@ describe("ejemplo de uso", () => {
     });
     expect(example.note).toBe(MCP_USAGE_NOTE);
     expect(example.note).not.toContain("siguiente entrega");
+  });
+});
+
+describe("búsqueda y borrado en la lista", () => {
+  it("busca por nombre, prefijo, tipo, alcances, estado, servidores y creador", () => {
+    const a = key("a", { name: "despliegue nocturno", kind: "mcp", prefix: "ack_mcp_QWERTY", scopes: ["read", "terminal:pty"], buildingIds: ["srv-1", "borrado"], createdBy: "ana" });
+    const b = key("b", { name: "guardia", status: "revoked", revokedAt: iso(-DAY) });
+    const c = key("c", { name: "auditora", expiresAt: iso(-DAY), scopes: ["audit"] });
+    const list = [a, b, c];
+    const ids = (query: string): string[] => filterByQuery(list, query, (k) => keySearchFields(k, BUILDINGS, NOW)).map((k) => k.id);
+    expect(ids("")).toEqual(["a", "b", "c"]);
+    expect(ids("NOCTURNO")).toEqual(["a"]);
+    expect(ids("ack_mcp_qwe")).toEqual(["a"]);
+    expect(ids("mcp")).toEqual(["a"]);
+    expect(ids("terminal completa")).toEqual(["a"]);
+    expect(ids("leer auditoria")).toEqual(["c"]);
+    expect(ids("revocada")).toEqual(["b"]);
+    // El estado es el efectivo: una activa cuya caducidad pasó se busca como «caducada».
+    expect(ids("caducada")).toEqual(["c"]);
+    expect(ids("server-1")).toEqual(["a"]);
+    expect(ids("borrado")).toEqual(["a"]);
+    expect(ids("todos")).toEqual(["b", "c"]);
+    expect(ids("ana")).toEqual(["a"]);
+    expect(ids("no-existe")).toEqual([]);
+  });
+
+  it("quitar una clave de la lista conserva el orden y no muta la entrada", () => {
+    const list = [key("a"), key("b"), key("c")];
+    expect(removeKey(list, "b").map((k) => k.id)).toEqual(["a", "c"]);
+    expect(removeKey(list, "x").map((k) => k.id)).toEqual(["a", "b", "c"]);
+    expect(list).toHaveLength(3);
   });
 });

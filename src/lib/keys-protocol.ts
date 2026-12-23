@@ -6,7 +6,7 @@
 // - El secreto solo viaja una vez, en la respuesta de alta. El Worker guarda únicamente su SHA-256.
 // - Una clave se autentica con `Authorization: Bearer <secreto>`; nunca con cookie.
 // - Las rutas de gestión de claves (`KEY_ROUTES`) solo las usa una sesión humana: una clave no
-//   puede crear, listar ni revocar claves, ni concederse la terminal completa.
+//   puede crear, listar, revocar ni eliminar claves, ni concederse la terminal completa.
 
 /* ------------------------------------------------------------------ */
 /* Tipos de clave y alcances                                           */
@@ -128,6 +128,11 @@ export interface AgentKeyResponse {
   key: AgentKeyInfo;
 }
 
+/** Respuesta de `DELETE /api/keys/:id`: el id de la clave eliminada (fila y concesiones borradas). */
+export interface AgentKeyDeleteResponse {
+  id: string;
+}
+
 /**
  * Rutas de gestión. Solo sesión humana (cookie + `X-AC-Client` + Origin, como el resto de
  * mutaciones del panel); con una clave de agente responden 403.
@@ -136,5 +141,7 @@ export const KEY_ROUTES = {
   list: "/api/keys",
   create: "/api/keys",
   revoke: (id: string) => `/api/keys/${encodeURIComponent(id)}/revoke`,
+  /** Borra la clave (viva o no): deja de autenticar al instante, como una desconocida. */
+  delete: (id: string) => `/api/keys/${encodeURIComponent(id)}`,
   ptyGrant: (id: string, buildingId: string) => `/api/keys/${encodeURIComponent(id)}/pty/${encodeURIComponent(buildingId)}`,
 } as const;
