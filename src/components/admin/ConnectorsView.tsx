@@ -4,7 +4,7 @@
 // «Reinstalar» funciona igual, de uno en uno y con la contraseña (ver reinstall.ts).
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { getServerAdmin, pollAction, requestAction } from "../../lib/admin-api";
-import type { World } from "../../lib/types";
+import type { ConnectorInfo, World } from "../../lib/types";
 import { relativeTime } from "../../lib/notifications-model";
 import { CONNECTOR_STATUS_INFO, ConfirmDialog, StatusChip, errorText, labelClass, useTicker } from "../ConnectorPanel";
 import { ActionButton, exactTime } from "./views/parts";
@@ -12,20 +12,25 @@ import {
   allUpdatableSelected,
   batchSummary,
   connectorRows,
+  filterConnectorRows,
+  hiddenSelected,
   outcomeOfRecord,
   pruneSelection,
   runBatch,
-  selectAllUpdatable,
   startBatch,
+  toggleAllVisible,
   toggleSelection,
   updatableIds,
   type BatchItem,
   type BatchKind,
   type BatchItemStatus,
   type ConnectorRow,
+  type ConnectorRowStatus,
 } from "./connectors-model";
 import { inputClass } from "./parts";
 import { REINSTALL_STEP_TEXT, reinstallServer, stopsBatch } from "./reinstall";
+import SearchBox from "./SearchBox";
+import { UninstallFlow } from "./UninstallFlow";
 
 export interface ConnectorsViewProps {
   world: World;
@@ -33,6 +38,13 @@ export interface ConnectorsViewProps {
   isApi: boolean;
   /** Abre la vista «Instalar connector» del servidor. */
   onInstall: (buildingId: string) => void;
+  /** Resultado de revocar al desinstalar: el mundo se actualiza sin esperar al WebSocket. */
+  onConnectorChange?: (buildingId: string, connector: ConnectorInfo | null) => void;
+}
+
+/** Texto del estado tal y como se ve en la fila; también es lo que encuentra la búsqueda. */
+function statusLabel(status: ConnectorRowStatus): string {
+  return status === "none" ? "Sin connector" : CONNECTOR_STATUS_INFO[status].label;
 }
 
 const DEMO_REASON = "Modo demo: la actualización de connectors solo funciona con datos reales (modo API).";
@@ -74,6 +86,7 @@ function Row({
   result,
   onToggle,
   onInstall,
+  onUninstall,
 }: {
   row: ConnectorRow;
   now: number;
@@ -83,6 +96,7 @@ function Row({
   result: BatchItem | undefined;
   onToggle: () => void;
   onInstall: () => void;
+  onUninstall: () => void;
 }) {
   const selectable = row.updatable && isApi && !locked;
   return (
@@ -135,10 +149,24 @@ function Row({
           {row.blockedReason && (
             <p className="mt-2 text-[11px] text-ink-dim" data-testid="connector-row-blocked">{row.blockedReason}</p>
           )}
-          {row.status === "none" && (
+          {row.status === "none" ? (
             <div className="mt-2">
               <button type="button" data-testid="connector-row-install" className={smallButton} onClick={onInstall} disabled={!isApi}>
                 Instalar connector
+              </button>
+            </div>
+          ) : (
+            <div className="mt-2">
+              <button
+                type="button"
+                data-testid="connector-uninstall"
+                className={smallButton}
+                aria-label={`Desinstalar el connector de ${row.name}`}
+                title={isApi ? undefined : DEMO_REASON}
+                onClick={onUninstall}
+                disabled={!isApi || locked}
+              >
+                Desinstalar…
               </button>
             </div>
           )}
@@ -149,8 +177,11 @@ function Row({
   );
 }
 
-export default function ConnectorsView({ world, isApi, onInstall }: ConnectorsViewProps) {
+export default function ConnectorsView({ world, isApi, onInstall, onConnectorChange }: ConnectorsViewProps) {
   const rows = useMemo(() => connectorRows(world.buildings), [world.buildings]);
+  const [query, setQuery] = useState("");
+  const visible = useMemo(() => filterConnectorRows(rows, query, statusLabel), [rows, query]);
+  const [uninstallId, setUninstallId] = useState<string | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [batch, setBatch] = useState<BatchItem[] | null>(null);
   const [running, setRunning] = useState(false);
@@ -175,10 +206,14 @@ export default function ConnectorsView({ world, isApi, onInstall }: ConnectorsVi
 
   // La selección efectiva nunca incluye a quien dejó de ser actualizable (p. ej. el connector se cayó).
   const effective = pruneSelection(selected, rows);
-  const targets = startBatch(rows, effective);
+  // El lote actúa solo sobre lo seleccionado Y visible: lo que oculta la búsqueda sigue marcado,
+  // pero no se actualiza ni se reinstala hasta que vuelva a verse.
+  const targets = startBatch(visible, effective);
+  const hiddenCount = hiddenSelected(effective, visible).length;
   const updatableCount = updatableIds(rows).length;
+  const visibleUpdatable = updatableIds(visible).length;
   const installed = rows.filter((row) => row.status !== "none").length;
-  const canSelect = isApi && !running && updatableCount > 0;
+  const canSelect = isApi && !running && visibleUpdatable > 0;
   const canUpdate = isApi && !running && targets.length > 0;
   const reason = !isApi
     ? DEMO_REASON
@@ -187,9 +222,12 @@ export default function ConnectorsView({ world, isApi, onInstall }: ConnectorsVi
       : updatableCount === 0
         ? "No hay ningún connector en línea que actualizar."
         : targets.length === 0
-          ? "Selecciona al menos un connector en línea."
+          ? hiddenCount > 0
+            ? "Los seleccionados no se ven con esta búsqueda: el lote solo incluye los visibles."
+            : "Selecciona al menos un connector en línea."
           : null;
   const summary = batch ? batchSummary(batch, kind) : null;
+  const uninstallTarget = uninstallId ? world.buildings.find((b) => b.id === uninstallId) : undefined;
 
   const closeDialog = (): void => {
     setConfirming(null);
@@ -197,7 +235,7 @@ export default function ConnectorsView({ world, isApi, onInstall }: ConnectorsVi
   };
 
   const launch = (next: BatchKind): void => {
-    const items = startBatch(rows, effective);
+    const items = startBatch(visible, effective);
     const secret = password;
     closeDialog();
     if (items.length === 0) return;
@@ -259,6 +297,16 @@ export default function ConnectorsView({ world, isApi, onInstall }: ConnectorsVi
         {installed} de {rows.length} {rows.length === 1 ? "servidor" : "servidores"} con connector · {updatableCount} en línea
       </p>
 
+      <SearchBox
+        value={query}
+        onChange={setQuery}
+        label="Buscar conectores"
+        placeholder="Nombre, host, estado o versión"
+        testId="connectors-search"
+        shown={visible.length}
+        total={rows.length}
+      />
+
       <div className="flex flex-wrap items-center justify-between gap-2 border border-line p-2">
         <label htmlFor={selectAllId} className="inline-flex min-w-0 items-center gap-2 text-xs text-ink">
           <input
@@ -266,11 +314,11 @@ export default function ConnectorsView({ world, isApi, onInstall }: ConnectorsVi
             type="checkbox"
             data-testid="connectors-select-all"
             className={checkboxClass}
-            checked={allUpdatableSelected(rows, effective)}
+            checked={allUpdatableSelected(visible, effective)}
             disabled={!canSelect}
-            onChange={() => setSelected(selectAllUpdatable(rows, effective))}
+            onChange={() => setSelected(toggleAllVisible(rows, visible, effective))}
           />
-          Seleccionar todos los actualizables ({updatableCount})
+          Seleccionar todos los actualizables {query.trim() === "" ? `(${updatableCount})` : `visibles (${visibleUpdatable})`}
         </label>
         <div className="flex flex-wrap gap-2">
           <ActionButton testId="connectors-reinstall-selected" enabled={canUpdate} reason={reason} onClick={() => setConfirming("reinstall")}>
@@ -284,6 +332,13 @@ export default function ConnectorsView({ world, isApi, onInstall }: ConnectorsVi
       {!isApi && (
         <p className="text-[11px] text-ink-dim" data-testid="connectors-demo-note">{DEMO_REASON}</p>
       )}
+      {hiddenCount > 0 && (
+        <p className="text-[11px] text-ink-dim" data-testid="connectors-hidden-selected">
+          {hiddenCount === 1
+            ? "1 seleccionado queda oculto por la búsqueda y no entra en el lote."
+            : `${hiddenCount} seleccionados quedan ocultos por la búsqueda y no entran en el lote.`}
+        </p>
+      )}
 
       {summary && (
         <p
@@ -296,7 +351,7 @@ export default function ConnectorsView({ world, isApi, onInstall }: ConnectorsVi
       )}
 
       <ul className="space-y-2" data-testid="connectors-list">
-        {rows.map((row) => (
+        {visible.map((row) => (
           <Row
             key={row.buildingId}
             row={row}
@@ -307,9 +362,19 @@ export default function ConnectorsView({ world, isApi, onInstall }: ConnectorsVi
             result={batch?.find((item) => item.buildingId === row.buildingId)}
             onToggle={() => setSelected(toggleSelection(effective, rows, row.buildingId))}
             onInstall={() => onInstall(row.buildingId)}
+            onUninstall={() => setUninstallId(row.buildingId)}
           />
         ))}
       </ul>
+
+      {uninstallTarget?.connector && isApi && (
+        <UninstallFlow
+          building={uninstallTarget}
+          connector={uninstallTarget.connector}
+          onRevoked={(next) => onConnectorChange?.(uninstallTarget.id, next)}
+          onClose={() => setUninstallId(null)}
+        />
+      )}
 
       {confirming && (
         <ConfirmDialog

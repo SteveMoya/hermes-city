@@ -2,6 +2,7 @@
 // puede actualizar, la selección y el lote de actualización. Sin React ni red: el componente pinta
 // y pasa la función que pide la acción.
 import type { ActionRecord } from "../../lib/admin-protocol";
+import { filterByQuery } from "../../lib/text-search";
 import type { Building, ConnectorStatus } from "../../lib/types";
 
 /** Estado del connector de la fila; «none» = el servidor no tiene connector instalado. */
@@ -71,6 +72,38 @@ export function allUpdatableSelected(rows: readonly ConnectorRow[], selected: re
 /** «Seleccionar todos los actualizables»; si ya lo estaban todos, los desmarca. */
 export function selectAllUpdatable(rows: readonly ConnectorRow[], selected: readonly string[]): string[] {
   return allUpdatableSelected(rows, selected) ? [] : updatableIds(rows);
+}
+
+/* ------------------------------------------------------------------ */
+/* Búsqueda                                                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Filas que coinciden con la búsqueda: nombre, host, etiqueta del estado y versión. La etiqueta la
+ * pone la vista (`statusLabel`), que es quien tiene los textos que se ven en pantalla.
+ */
+export function filterConnectorRows(rows: readonly ConnectorRow[], query: string, statusLabel: (status: ConnectorRowStatus) => string): ConnectorRow[] {
+  return filterByQuery(rows, query, (row) => [row.name, row.host, statusLabel(row.status), row.version]);
+}
+
+/**
+ * Seleccionados que la búsqueda oculta. Siguen marcados (al borrar la búsqueda reaparecen
+ * marcados), pero el lote solo actúa sobre lo seleccionado y visible: `startBatch(visibles, …)`.
+ */
+export function hiddenSelected(selected: readonly string[], visible: readonly ConnectorRow[]): string[] {
+  const shown = new Set(visible.map((row) => row.buildingId));
+  return selected.filter((id) => !shown.has(id));
+}
+
+/**
+ * «Seleccionar todos» sobre lo visible: si ya estaban marcados todos los actualizables visibles se
+ * desmarcan; si no, se marcan. Los ocultos por la búsqueda no se tocan. Orden: el de la lista.
+ */
+export function toggleAllVisible(rows: readonly ConnectorRow[], visible: readonly ConnectorRow[], selected: readonly string[]): string[] {
+  const current = pruneSelection(selected, rows);
+  const ids = updatableIds(visible);
+  if (allUpdatableSelected(visible, current)) return current.filter((id) => !ids.includes(id));
+  return pruneSelection([...current, ...ids], rows);
 }
 
 /* ------------------------------------------------------------------ */

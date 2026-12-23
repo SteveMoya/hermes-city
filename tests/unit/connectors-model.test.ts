@@ -6,14 +6,18 @@ import {
   allUpdatableSelected,
   batchSummary,
   connectorRows,
+  filterConnectorRows,
+  hiddenSelected,
   outcomeOfRecord,
   pruneSelection,
   runBatch,
   selectAllUpdatable,
   startBatch,
+  toggleAllVisible,
   toggleSelection,
   updatableIds,
   type BatchItem,
+  type ConnectorRowStatus,
 } from "../../src/components/admin/connectors-model";
 import type { ActionRecord } from "../../src/lib/admin-protocol";
 import type { Building, ConnectorInfo, ConnectorStatus } from "../../src/lib/types";
@@ -127,6 +131,51 @@ describe("selección", () => {
   it("la selección pierde a los que dejan de ser actualizables (p. ej. el connector se cae)", () => {
     const later = connectorRows([building("a", connector("offline")), building("f", connector("online"))]);
     expect(pruneSelection(["a", "f", "z"], later)).toEqual(["f"]);
+  });
+});
+
+const STATUS_LABEL: Record<ConnectorRowStatus, string> = {
+  none: "Sin connector",
+  pending: "Pendiente",
+  online: "En línea",
+  offline: "Sin conexión",
+  revoked: "Revocado",
+};
+const label = (status: ConnectorRowStatus): string => STATUS_LABEL[status];
+
+describe("búsqueda en «Conectores»", () => {
+  const rows = connectorRows(WORLD);
+  const names = (list: readonly { buildingId: string }[]): string[] => list.map((r) => r.buildingId);
+
+  it("busca por nombre, host, etiqueta de estado y versión, sin tildes ni mayúsculas", () => {
+    expect(names(filterConnectorRows(rows, "SERVER-B", label))).toEqual(["b"]);
+    expect(names(filterConnectorRows(rows, "e.example.com", label))).toEqual(["e"]);
+    expect(names(filterConnectorRows(rows, "en linea", label))).toEqual(["a", "f"]);
+    expect(names(filterConnectorRows(rows, "sin connector", label))).toEqual(["c", "g"]);
+    expect(names(filterConnectorRows(rows, "0.4.0", label))).toEqual(["a", "b", "e"]);
+  });
+
+  it("la búsqueda vacía deja todas las filas y una sin coincidencias no deja ninguna", () => {
+    expect(filterConnectorRows(rows, "  ", label)).toHaveLength(rows.length);
+    expect(filterConnectorRows(rows, "no-existe-en-ningun-sitio", label)).toEqual([]);
+  });
+
+  it("el lote solo incluye lo seleccionado Y visible: lo que oculta la búsqueda no se actualiza", () => {
+    const visible = filterConnectorRows(rows, "server-f", label);
+    const batch = startBatch(visible, ["a", "f"]);
+    expect(batch.map((item) => item.buildingId)).toEqual(["f"]);
+    expect(hiddenSelected(["a", "f"], visible)).toEqual(["a"]);
+    expect(hiddenSelected(["a", "f"], rows)).toEqual([]);
+  });
+
+  it("«seleccionar todos» con búsqueda marca o desmarca solo los visibles y conserva los ocultos", () => {
+    const visible = filterConnectorRows(rows, "server-f", label);
+    const marked = toggleAllVisible(rows, visible, ["a"]);
+    expect(marked).toEqual(["a", "f"]);
+    expect(toggleAllVisible(rows, visible, marked)).toEqual(["a"]);
+    // Sin búsqueda se comporta como «seleccionar todos los actualizables» de siempre.
+    expect(toggleAllVisible(rows, rows, ["a"])).toEqual(["a", "f"]);
+    expect(toggleAllVisible(rows, rows, ["a", "f"])).toEqual([]);
   });
 });
 

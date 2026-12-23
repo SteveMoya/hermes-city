@@ -277,3 +277,91 @@ test("móvil 360 px: la lista cabe sin desbordamiento horizontal", async ({ page
   }
   await expect(page.getByTestId("connectors-update-selected")).toHaveText("Actualizar seleccionados (3)");
 });
+
+test("búsqueda: filtra por nombre, estado y versión en el cliente, y avisa si no hay resultados", async ({ page }) => {
+  const mock = await openConnectors(page);
+  const search = page.getByTestId("connectors-search");
+  const requestsBefore = mock.requests.length;
+
+  await search.fill("server-2");
+  await expect(page.getByTestId("connector-row-name")).toHaveText(["server-2"]);
+  await expect(page.getByTestId("connectors-search-count")).toHaveText("1 de 5");
+
+  // Sin tildes ni mayúsculas: «sin conexion» encuentra el estado «Sin conexión».
+  await search.fill("SIN CONEXION");
+  await expect(page.getByTestId("connector-row-name")).toHaveText(["server-3"]);
+  await search.fill("sin connector");
+  await expect(page.getByTestId("connector-row-name")).toHaveText(["server-4"]);
+  await search.fill("0.3.1");
+  await expect(page.getByTestId("connector-row-name")).toHaveText(["server-2"]);
+
+  await search.fill("no-existe");
+  await expect(page.getByTestId("connector-row")).toHaveCount(0);
+  await expect(page.getByTestId("connectors-search-count")).toHaveText("Sin resultados para esa búsqueda.");
+
+  await search.fill("");
+  await expect(page.getByTestId("connector-row")).toHaveCount(5);
+  // Filtrar es en el cliente: ninguna tecla pide nada a la API de conectores.
+  expect(mock.requests.slice(requestsBefore).filter((r) => r.path.startsWith("/api/connectors"))).toEqual([]);
+});
+
+test("búsqueda y lote: las acciones masivas solo actúan sobre lo seleccionado y visible", async ({ page }) => {
+  const mock = await openConnectors(page);
+  const button = page.getByTestId("connectors-update-selected");
+
+  await row(page, "srv-1").getByTestId("connector-row-select").check();
+  await row(page, "srv-2").getByTestId("connector-row-select").check();
+  await expect(button).toHaveText("Actualizar seleccionados (2)");
+
+  // server-1 queda oculto: sigue marcado, pero el lote ya no lo incluye y se avisa.
+  await page.getByTestId("connectors-search").fill("server-2");
+  await expect(button).toHaveText("Actualizar seleccionados (1)");
+  await expect(page.getByTestId("connectors-reinstall-selected")).toHaveText("Reinstalar seleccionados (1)");
+  await expect(page.getByTestId("connectors-hidden-selected")).toContainText("1 seleccionado queda oculto");
+
+  await button.click();
+  const dialog = page.getByTestId("connectors-batch-dialog");
+  await expect(dialog.getByTestId("connectors-batch-target")).toHaveText(["server-2"]);
+  await page.getByTestId("connectors-batch-dialog-confirm").click();
+  await expect(row(page, "srv-2").getByTestId("connector-row-result")).toHaveAttribute("data-result", "ok", { timeout: 30_000 });
+  expect(actionBodies(mock)).toEqual([{ buildingId: "srv-2", body: { action: "connector.update", confirm: "server-2" } }]);
+});
+
+test("búsqueda y «seleccionar todos»: marca solo los actualizables visibles", async ({ page }) => {
+  await openConnectors(page);
+  await page.getByTestId("connectors-search").fill("server-5");
+  await page.getByTestId("connectors-select-all").check();
+  await expect(page.getByTestId("connectors-update-selected")).toHaveText("Actualizar seleccionados (1)");
+
+  await page.getByTestId("connectors-search").fill("");
+  await expect(row(page, "srv-5").getByTestId("connector-row-select")).toBeChecked();
+  for (const id of ["srv-1", "srv-2"]) await expect(row(page, id).getByTestId("connector-row-select")).not.toBeChecked();
+});
+
+test("desinstalar desde «Conectores»: abre el flujo de siempre y la fila queda revocada", async ({ page }) => {
+  const errors = trackErrors(page);
+  const mock = await openConnectors(page);
+
+  // Solo las filas con connector lo ofrecen.
+  await expect(row(page, "srv-4").getByTestId("connector-uninstall")).toHaveCount(0);
+  await expect(page.getByTestId("connector-uninstall")).toHaveCount(4);
+
+  await row(page, "srv-1").getByTestId("connector-uninstall").click();
+  const flow = page.getByTestId("uninstall-flow");
+  await expect(flow).toBeVisible();
+  await expect(page.getByTestId("uninstall-step")).toContainText("Paso 1 de 3");
+  await page.getByTestId("uninstall-confirm-input").fill("server-1");
+  await page.getByTestId("uninstall-confirm").click();
+  await expect(page.getByTestId("uninstall-step")).toContainText("Paso 2 de 3");
+  expect(mock.requests.filter((r) => r.path === "/api/connectors/c-1/revoke" && r.method === "POST")).toHaveLength(1);
+
+  // La fila se actualiza en cuanto se revoca, sin esperar al WebSocket.
+  await expect(row(page, "srv-1")).toHaveAttribute("data-status", "revoked");
+
+  await page.getByTestId("uninstall-next").click();
+  await expect(page.getByTestId("uninstall-step")).toContainText("Paso 3 de 3");
+  await page.getByTestId("uninstall-done").click();
+  await expect(flow).toHaveCount(0);
+  await expect(page.getByTestId("connectors-view")).toBeVisible();
+  expect(errors).toEqual([]);
+});

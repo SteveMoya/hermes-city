@@ -1,15 +1,18 @@
 // Panel de gestión de servidores (Fase 4): lista, "Nuevo servidor", editar, instalar, auditoría,
 // conectores, claves de agente y eliminar con confirmación por nombre. Es un diálogo modal sobre la ciudad.
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { deleteBuilding, fetchAuditLog } from "../../lib/api-client";
 import type { AuditEntry, TerminalMode, WorldSourceKind } from "../../lib/protocol";
+import { filterByQuery } from "../../lib/text-search";
 import { DEPARTMENTS, SERVER_STATE_INFO, type Building, type ConnectorInfo, type World } from "../../lib/types";
 import { CONNECTOR_STATUS_INFO, ConfirmDialog, StatusChip, errorText, labelClass, primaryButton, secondaryButton, useModalDialog } from "../ConnectorPanel";
 import AgentsView from "./AgentsView";
+import { AUDIT_MODE_LABELS, auditKindLabel, filterAuditEntries, formatAuditTime, initialAuditBuilding } from "./audit-model";
 import ConnectorsView from "./ConnectorsView";
 import EditServer from "./EditServer";
 import InstallStep from "./InstallStep";
 import KeysView from "./KeysView";
+import SearchBox from "./SearchBox";
 import Wizard from "./Wizard";
 import ServerAdminView from "./views/ServerAdminView";
 import type { ViewTabId } from "./views/model";
@@ -21,7 +24,7 @@ export type ManagerView =
   | { kind: "connectors" }
   | { kind: "keys" }
   | { kind: "agents" }
-  | { kind: "wizard" } | { kind: "edit"; buildingId: string } | { kind: "install"; buildingId: string } | { kind: "audit" } | { kind: "admin"; buildingId: string; tab?: ViewTabId };
+  | { kind: "wizard" } | { kind: "edit"; buildingId: string } | { kind: "install"; buildingId: string } | { kind: "audit"; buildingId?: string } | { kind: "admin"; buildingId: string; tab?: ViewTabId };
 
 export interface ServerManagerProps {
   world: World;
@@ -57,18 +60,37 @@ function countAgents(building: Building): number {
   return building.floors.reduce((sum, floor) => sum + floor.agents.length, 0);
 }
 
-function AuditView({ world }: { world: World }) {
-  const [buildingId, setBuildingId] = useState(world.buildings[0]?.id ?? "");
+/** Lo que se busca en «Servidores»: nombre, host, proveedor, región y los estados que se ven en la fila. */
+function serverSearchFields(building: Building): string[] {
+  const connector = building.connector ?? null;
+  return [
+    building.name,
+    building.host,
+    building.provider,
+    building.region,
+    SERVER_STATE_INFO[building.state].label,
+    connector ? CONNECTOR_STATUS_INFO[connector.status].label : "Sin connector",
+  ];
+}
+
+const AUDIT_LIMIT = 50;
+
+/** Auditoría por servidor; `initialBuildingId` la abre en ese servidor (p. ej. desde el panel lateral). */
+function AuditView({ world, initialBuildingId }: { world: World; initialBuildingId?: string | undefined }) {
+  const [buildingId, setBuildingId] = useState(() => initialAuditBuilding(world.buildings, initialBuildingId));
   const [entries, setEntries] = useState<AuditEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
   const selectId = useId();
+  const shown = useMemo(() => (entries ? filterAuditEntries(entries, query) : []), [entries, query]);
   useEffect(() => {
     if (!buildingId) return;
     const controller = new AbortController();
     setEntries(null);
     setError(null);
-    fetchAuditLog(buildingId, 50, { signal: controller.signal })
-      .then(setEntries)
+    fetchAuditLog(buildingId, AUDIT_LIMIT, { signal: controller.signal })
+      // Más reciente primero, aunque el Worker ya las ordene.
+      .then((list) => setEntries([...list].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))))
       .catch((caught: unknown) => {
         if (!controller.signal.aborted) setError(errorText(caught));
       });
@@ -78,7 +100,7 @@ function AuditView({ world }: { world: World }) {
   return (
     <div className="space-y-3" data-testid="audit-view">
       <label htmlFor={selectId} className={labelClass}>Servidor</label>
-      <select id={selectId} value={buildingId} onChange={(event) => setBuildingId(event.target.value)} className={inputClass}>
+      <select id={selectId} data-testid="audit-building" value={buildingId} onChange={(event) => setBuildingId(event.target.value)} className={inputClass}>
         {world.buildings.map((b) => (
           <option key={b.id} value={b.id}>{b.name}</option>
         ))}
@@ -87,14 +109,28 @@ function AuditView({ world }: { world: World }) {
       {!error && entries === null && <p role="status" className="text-xs text-ink-dim">Cargando…</p>}
       {entries && entries.length === 0 && <p className="text-xs text-ink-dim">Sin entradas de auditoría para este servidor.</p>}
       {entries && entries.length > 0 && (
-        <ul className="space-y-1 text-[11px]">
-          {entries.map((entry) => (
-            <li key={entry.id} className="border border-line px-2 py-1">
-              <span className="text-ink-dim">{new Date(entry.createdAt).toLocaleString("es-DO", { hour12: false })}</span> · <span className="text-ink">{entry.kind}</span> · {entry.actor}
-              {entry.detail && <span className="block break-all text-ink-dim">{entry.detail}</span>}
-            </li>
-          ))}
-        </ul>
+        <>
+          <SearchBox
+            value={query}
+            onChange={setQuery}
+            label="Buscar en la auditoría"
+            placeholder="Actor, tipo, modo, detalle, sesión o fecha"
+            testId="audit-search"
+            shown={shown.length}
+            total={entries.length}
+          />
+          <ul className="space-y-1 text-[11px]" data-testid="audit-entries" aria-label={`Auditoría (últimas ${AUDIT_LIMIT})`}>
+            {shown.map((entry) => (
+              <li key={entry.id} data-testid="audit-row" data-kind={entry.kind} className="border border-line px-2 py-1">
+                <time dateTime={entry.createdAt} className="tabular-nums text-ink-dim">{formatAuditTime(entry.createdAt)}</time> ·{" "}
+                <span className="text-ink" title={entry.kind} data-testid="audit-row-kind">{auditKindLabel(entry.kind)}</span> · {entry.actor}
+                {entry.mode && <> · {AUDIT_MODE_LABELS[entry.mode]}</>}
+                {entry.sessionId && <span className="text-ink-dim"> · sesión {entry.sessionId}</span>}
+                {entry.detail && <span className="block break-all text-ink-dim">{entry.detail}</span>}
+              </li>
+            ))}
+          </ul>
+        </>
       )}
     </div>
   );
@@ -151,6 +187,8 @@ function DeleteServerDialog({ building, onCancel, onDeleted }: { building: Build
 export default function ServerManager({ world, sourceKind, initialView = { kind: "list" }, onClose, onMutated, onOpenTerminal, onConnectorChange }: ServerManagerProps) {
   const [view, setView] = useState<ManagerView>(initialView);
   const [toDelete, setToDelete] = useState<Building | null>(null);
+  const [serverQuery, setServerQuery] = useState("");
+  const visibleServers = useMemo(() => filterByQuery(world.buildings, serverQuery, serverSearchFields), [world.buildings, serverQuery]);
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const isApi = sourceKind === "api";
@@ -230,55 +268,71 @@ export default function ServerManager({ world, sourceKind, initialView = { kind:
                   Aún no hay servidores. Añade el primero y verás su edificio aparecer en la ciudad.
                 </p>
               ) : (
-                <ul className="space-y-2" data-testid="server-list">
-                  {world.buildings.map((building) => {
-                    const connector = building.connector ?? null;
-                    return (
-                      <li key={building.id} data-testid="server-row" className="border border-line p-3">
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="truncate text-sm font-semibold text-ink" data-testid="server-row-name">{building.name}</p>
-                            <p className="truncate text-[11px] text-ink-dim">{building.host || "sin host"}{building.provider ? ` · ${building.provider}` : ""}</p>
+                <>
+                  <SearchBox
+                    value={serverQuery}
+                    onChange={setServerQuery}
+                    label="Buscar servidores"
+                    placeholder="Nombre, host, proveedor, región o estado"
+                    testId="servers-search"
+                    shown={visibleServers.length}
+                    total={world.buildings.length}
+                  />
+                  <ul className="space-y-2" data-testid="server-list">
+                    {visibleServers.map((building) => {
+                      const connector = building.connector ?? null;
+                      return (
+                        <li key={building.id} data-testid="server-row" className="border border-line p-3">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-semibold text-ink" data-testid="server-row-name">{building.name}</p>
+                              <p className="truncate text-[11px] text-ink-dim">{building.host || "sin host"}{building.provider ? ` · ${building.provider}` : ""}</p>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              <StatusChip info={SERVER_STATE_INFO[building.state]} />
+                              {connector ? <StatusChip info={CONNECTOR_STATUS_INFO[connector.status]} /> : <span className="border border-line px-1.5 py-0.5 text-[11px] uppercase tracking-[0.12em] text-ink-dim">Sin connector</span>}
+                            </div>
                           </div>
-                          <div className="flex flex-wrap gap-1.5">
-                            <StatusChip info={SERVER_STATE_INFO[building.state]} />
-                            {connector ? <StatusChip info={CONNECTOR_STATUS_INFO[connector.status]} /> : <span className="border border-line px-1.5 py-0.5 text-[11px] uppercase tracking-[0.12em] text-ink-dim">Sin connector</span>}
+                          <p className="mt-1 text-[11px] text-ink-dim">
+                            {building.floors.length} pisos · {countAgents(building)} agentes
+                            {building.floors.length > 0 && (
+                              <span aria-hidden="true" className="ml-2 inline-flex gap-0.5 align-middle">
+                                {building.floors.map((f) => (
+                                  <span key={f.id} className="inline-block size-1.5" style={{ backgroundColor: DEPARTMENTS[f.kind].color }} />
+                                ))}
+                              </span>
+                            )}
+                          </p>
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            <button type="button" data-testid="server-admin" className={smallButton} onClick={() => setView({ kind: "admin", buildingId: building.id })} disabled={!isApi}>
+                              Administrar
+                            </button>
+                            <button type="button" data-testid="server-edit" className={smallButton} onClick={() => setView({ kind: "edit", buildingId: building.id })} disabled={!isApi}>
+                              Editar
+                            </button>
+                            <button type="button" data-testid="server-install" className={smallButton} onClick={() => setView({ kind: "install", buildingId: building.id })} disabled={!isApi}>
+                              Instalar
+                            </button>
+                            <button type="button" data-testid="server-delete" className={`${smallButton} border-alert text-alert`} onClick={() => setToDelete(building)} disabled={!isApi}>
+                              Eliminar
+                            </button>
                           </div>
-                        </div>
-                        <p className="mt-1 text-[11px] text-ink-dim">
-                          {building.floors.length} pisos · {countAgents(building)} agentes
-                          {building.floors.length > 0 && (
-                            <span aria-hidden="true" className="ml-2 inline-flex gap-0.5 align-middle">
-                              {building.floors.map((f) => (
-                                <span key={f.id} className="inline-block size-1.5" style={{ backgroundColor: DEPARTMENTS[f.kind].color }} />
-                              ))}
-                            </span>
-                          )}
-                        </p>
-                        <div className="mt-2 flex flex-wrap gap-1.5">
-                          <button type="button" data-testid="server-admin" className={smallButton} onClick={() => setView({ kind: "admin", buildingId: building.id })} disabled={!isApi}>
-                            Administrar
-                          </button>
-                          <button type="button" data-testid="server-edit" className={smallButton} onClick={() => setView({ kind: "edit", buildingId: building.id })} disabled={!isApi}>
-                            Editar
-                          </button>
-                          <button type="button" data-testid="server-install" className={smallButton} onClick={() => setView({ kind: "install", buildingId: building.id })} disabled={!isApi}>
-                            Instalar
-                          </button>
-                          <button type="button" data-testid="server-delete" className={`${smallButton} border-alert text-alert`} onClick={() => setToDelete(building)} disabled={!isApi}>
-                            Eliminar
-                          </button>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </>
               )}
             </div>
           )}
 
           {view.kind === "connectors" && (
-            <ConnectorsView world={world} isApi={isApi} onInstall={(buildingId) => setView({ kind: "install", buildingId })} />
+            <ConnectorsView
+              world={world}
+              isApi={isApi}
+              onInstall={(buildingId) => setView({ kind: "install", buildingId })}
+              {...(onConnectorChange ? { onConnectorChange } : {})}
+            />
           )}
 
           {view.kind === "keys" && <KeysView world={world} isApi={isApi} />}
@@ -309,7 +363,7 @@ export default function ServerManager({ world, sourceKind, initialView = { kind:
             <InstallStep buildingId={view.buildingId} connector={editing?.connector} buildingVisible={editing !== undefined} disabled={!isApi} />
           )}
 
-          {view.kind === "audit" && <AuditView world={world} />}
+          {view.kind === "audit" && <AuditView world={world} initialBuildingId={view.buildingId} />}
 
           {view.kind === "admin" && editing && <ServerAdminView key={editing.id} building={editing} {...(view.tab ? { initialTab: view.tab } : {})} />}
         </div>

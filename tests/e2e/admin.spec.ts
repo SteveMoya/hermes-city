@@ -300,3 +300,84 @@ test("modo limitado: el aviso solo aparece si el servidor sirve la copia local",
   await ready(page);
   await expect(page.getByTestId("storage-limited")).toContainText("modo limitado");
 });
+
+test("«Servidores»: la búsqueda filtra por nombre, host, proveedor y estado, y avisa sin resultados", async ({ page }) => {
+  const mock = await installMockApi(page, {
+    authed: true,
+    buildings: [makeBuilding(1, { connector: { id: "c-1", status: "online" } }), makeBuilding(2, { provider: "OVH" }), makeBuilding(3, { state: "offline" })],
+  });
+  await page.goto("/?source=api");
+  await ready(page);
+  void mock;
+  await page.getByTestId("admin-servers").click();
+  const search = page.getByTestId("servers-search");
+  const names = page.getByTestId("server-row-name");
+
+  await search.fill("server-2");
+  await expect(names).toHaveText(["server-2"]);
+  await expect(page.getByTestId("servers-search-count")).toHaveText("1 de 3");
+  await search.fill("ovh");
+  await expect(names).toHaveText(["server-2"]);
+  await search.fill("10.0.0.3");
+  await expect(names).toHaveText(["server-3"]);
+  // Estado del connector tal y como se ve en la fila, sin tildes.
+  await search.fill("en linea");
+  await expect(names).toHaveText(["server-1"]);
+  await search.fill("sin connector");
+  await expect(names).toHaveText(["server-2", "server-3"]);
+
+  await search.fill("no-existe");
+  await expect(page.getByTestId("server-row")).toHaveCount(0);
+  await expect(page.getByTestId("servers-search-count")).toHaveText("Sin resultados para esa búsqueda.");
+  await search.fill("");
+  await expect(page.getByTestId("server-row")).toHaveCount(3);
+});
+
+test("«Auditoría» del panel lateral abre la vista del gestor en ese servidor, con búsqueda", async ({ page }) => {
+  const errors = trackErrors(page);
+  const mock = await installMockApi(page, {
+    authed: true,
+    buildings: [makeBuilding(1, { connector: { id: "c-1", status: "online" } }), makeBuilding(2, { connector: { id: "c-2", status: "online" } })],
+  });
+  const base = { mode: null, detail: null, sessionId: null } as const;
+  mock.auditEntries = [
+    { ...base, id: "a1", buildingId: "srv-1", actor: "uno@example.com", kind: "connector.register", createdAt: "2026-11-26T10:00:00.000Z" },
+    { ...base, id: "a2", buildingId: "srv-2", actor: "ops@example.com", kind: "terminal.open", mode: "pty", sessionId: "sess-42", createdAt: "2026-11-26T11:00:00.000Z" },
+    { ...base, id: "a3", buildingId: "srv-2", actor: "ops@example.com", kind: "command", mode: "pty", sessionId: "sess-42", detail: "uptime", createdAt: "2026-11-26T11:01:00.000Z" },
+  ];
+  await page.goto("/?source=api");
+  await ready(page);
+
+  await page.getByTestId("building-card").nth(1).click();
+  await expect(page.getByTestId("connector-panel")).toBeVisible();
+  // La lista ya no se despliega dentro del panel lateral.
+  await expect(page.getByTestId("audit-toggle")).toHaveCount(0);
+  await page.getByTestId("open-audit").click();
+
+  const manager = page.getByTestId("server-manager");
+  await expect(manager.getByRole("heading", { level: 2 })).toHaveText("Auditoría");
+  await expect(page.getByTestId("audit-list")).toHaveCount(0);
+  await expect(page.getByTestId("audit-building")).toHaveValue("srv-2");
+  // Más reciente primero, con el tipo en español y el crudo a mano en el title.
+  const kinds = page.getByTestId("audit-row-kind");
+  await expect(kinds).toHaveText(["Comando", "Terminal abierta"]);
+  await expect(kinds.first()).toHaveAttribute("title", "command");
+
+  const search = page.getByTestId("audit-search");
+  await search.fill("terminal abierta");
+  await expect(kinds).toHaveText(["Terminal abierta"]);
+  await search.fill("uptime");
+  await expect(kinds).toHaveText(["Comando"]);
+  await search.fill("sess-42");
+  await expect(page.getByTestId("audit-row")).toHaveCount(2);
+  await search.fill("nada-que-ver");
+  await expect(page.getByTestId("audit-row")).toHaveCount(0);
+  await expect(page.getByTestId("audit-search-count")).toHaveText("Sin resultados para esa búsqueda.");
+
+  // El selector sigue disponible para cambiar de servidor.
+  await page.getByTestId("audit-building").selectOption("srv-1");
+  await search.fill("");
+  await expect(kinds).toHaveText(["Connector registrado"]);
+  expect(mock.requests.filter((r) => r.path === "/api/audit").length).toBeGreaterThanOrEqual(2);
+  expect(errors).toEqual([]);
+});

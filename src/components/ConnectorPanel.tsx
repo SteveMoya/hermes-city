@@ -13,12 +13,11 @@ import {
 } from "react";
 import {
   ApiError,
-  fetchAuditLog,
   requestConnectorToken,
   revokeConnector,
   setTerminalEnabled,
 } from "../lib/api-client";
-import type { AuditEntry, ConnectorTokenResponse, TerminalMode, WorldSourceKind } from "../lib/protocol";
+import type { ConnectorTokenResponse, TerminalMode, WorldSourceKind } from "../lib/protocol";
 import type { Building, ConnectorInfo, ConnectorStatus, StateInfo } from "../lib/types";
 import { UninstallFlow } from "./admin/UninstallFlow";
 
@@ -203,48 +202,6 @@ export const CONNECTOR_STATUS_INFO: Record<ConnectorStatus, StateInfo> = {
   revoked: { label: "Revocado", color: "#F87171" },
 };
 
-const AUDIT_KIND_LABELS: Record<AuditEntry["kind"], string> = {
-  "terminal.open": "Terminal abierta",
-  "terminal.close": "Terminal cerrada",
-  command: "Comando",
-  "connector.register": "Connector registrado",
-  "connector.revoke": "Connector revocado",
-  "terminal.toggle": "Terminal completa",
-  "auth.login": "Inicio de sesión",
-  "auth.fail": "Intento fallido",
-  "auth.logout": "Cierre de sesión",
-  "auth.lockout": "IP bloqueada",
-  "building.delete": "Servidor eliminado",
-  "action.request": "Acción solicitada",
-  "action.result": "Resultado de acción",
-  "settings.update": "Ajustes actualizados",
-  "permission.update": "Permisos cambiados",
-  "key.create": "Clave creada",
-  "key.revoke": "Clave revocada",
-  "key.pty.grant": "Terminal completa permitida a una clave",
-  "key.pty.revoke": "Terminal completa retirada a una clave",
-  "key.reject": "Clave rechazada",
-  "task.create": "Tarea enviada a un agente",
-  "task.cancel": "Tarea cancelada",
-  "task.result": "Tarea terminada",
-};
-
-const MODE_LABELS: Record<TerminalMode, string> = { readonly: "Solo lectura", pty: "Completa" };
-
-const auditTimeFormat = new Intl.DateTimeFormat("es-DO", {
-  day: "2-digit",
-  month: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hour12: false,
-});
-
-function formatAuditTime(iso: string): string {
-  const time = Date.parse(iso);
-  return Number.isNaN(time) ? "fecha desconocida" : auditTimeFormat.format(time);
-}
-
 /** Cuenta atrás "m:ss" hasta la caducidad del token. */
 export function formatCountdown(ms: number): string {
   const total = Math.max(0, Math.ceil(ms / 1000));
@@ -308,12 +265,13 @@ export interface ConnectorPanelProps {
   onConnectorChange?: (buildingId: string, connector: ConnectorInfo | null) => void;
   /** Abre la administración del servidor (Actualizaciones, Seguridad, Procesos, Energía). */
   onOpenAdmin?: (buildingId: string) => void;
+  /** Abre la vista «Auditoría» del panel de gestión con este servidor ya elegido. */
+  onOpenAudit?: (buildingId: string) => void;
 }
 
-type Pending = "token" | "toggle" | "revoke" | "audit" | null;
+type Pending = "token" | "toggle" | "revoke" | null;
 type Dialog = "toggle" | "revoke" | null;
 
-const AUDIT_LIMIT = 20;
 const DEMO_NOTE = "Disponible con datos reales (modo API)";
 
 export default function ConnectorPanel({
@@ -323,6 +281,7 @@ export default function ConnectorPanel({
   onOpenTerminal,
   onConnectorChange,
   onOpenAdmin,
+  onOpenAudit,
 }: ConnectorPanelProps) {
   const connector = building.connector ?? null;
   const isApi = sourceKind === "api";
@@ -335,13 +294,10 @@ export default function ConnectorPanel({
   const [token, setToken] = useState<ConnectorTokenResponse | null>(null);
   const [copyNote, setCopyNote] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [auditOpen, setAuditOpen] = useState(false);
-  const [audit, setAudit] = useState<AuditEntry[] | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const codeRef = useRef<HTMLElement>(null);
   const revokeInputRef = useRef<HTMLInputElement>(null);
   const noteId = useId();
-  const auditId = useId();
   const revokeInputId = useId();
 
   const now = useTicker(token !== null, 1000);
@@ -351,11 +307,9 @@ export default function ConnectorPanel({
   // Cualquier petición en curso se cancela al desmontar (cambio de nivel o de edificio).
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  // Cambio de edificio: el token y la auditoría eran del anterior; no se arrastran.
+  // Cambio de edificio: el token era del anterior; no se arrastra.
   useEffect(() => {
     setToken(null);
-    setAudit(null);
-    setAuditOpen(false);
     setError(null);
     setNotice(null);
     setDialog(null);
@@ -462,24 +416,6 @@ export default function ConnectorPanel({
     } catch (caught) {
       setDialogError(errorText(caught));
     }
-  };
-
-  const loadAudit = async () => {
-    try {
-      const entries = await run("audit", (signal) => fetchAuditLog(building.id, AUDIT_LIMIT, { signal }));
-      if (entries) {
-        // Más reciente primero, aunque el servidor ya las ordene.
-        setAudit([...entries].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0, AUDIT_LIMIT));
-      }
-    } catch (caught) {
-      setError(errorText(caught));
-    }
-  };
-
-  const toggleAudit = () => {
-    const next = !auditOpen;
-    setAuditOpen(next);
-    if (next && audit === null) void loadAudit();
   };
 
   const openDialog = (kind: Exclude<Dialog, null>) => {
@@ -697,61 +633,22 @@ export default function ConnectorPanel({
         </div>
       )}
 
-      {/* Auditoría bajo demanda */}
-      <div>
+      {/* Auditoría: se abre en la vista «Auditoría» del panel de gestión, ya filtrada a este servidor. */}
+      {onOpenAudit && (
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            data-testid="audit-toggle"
+            data-testid="open-audit"
             className={secondaryButton}
-            aria-expanded={auditOpen}
-            aria-controls={auditId}
+            aria-label={`Auditoría de ${building.name}`}
             disabled={!isApi}
             aria-describedby={isApi ? undefined : noteId}
-            onClick={toggleAudit}
+            onClick={() => onOpenAudit(building.id)}
           >
-            {auditOpen ? "Ocultar auditoría" : "Auditoría"}
+            Auditoría
           </button>
-          {auditOpen && (
-            <button
-              type="button"
-              className={secondaryButton}
-              disabled={pending === "audit"}
-              onClick={() => void loadAudit()}
-            >
-              Actualizar
-            </button>
-          )}
         </div>
-        {auditOpen && (
-          <div id={auditId} className="mt-2" aria-busy={pending === "audit"}>
-            {pending === "audit" && audit === null ? (
-              <p className="text-ink-dim">Cargando auditoría…</p>
-            ) : audit === null ? null : audit.length === 0 ? (
-              <p className="text-ink-dim">Sin registros todavía.</p>
-            ) : (
-              <ol className="space-y-1.5" data-testid="audit-list" aria-label={`Auditoría (últimas ${AUDIT_LIMIT})`}>
-                {audit.map((entry) => (
-                  <li key={entry.id} className="border border-line bg-panel-2/40 px-2.5 py-1.5" data-testid="audit-entry">
-                    <span className="flex flex-wrap items-baseline justify-between gap-x-2">
-                      <span className="font-semibold text-ink">{AUDIT_KIND_LABELS[entry.kind]}</span>
-                      <time dateTime={entry.createdAt} className="tabular-nums text-[11px] text-ink-dim">
-                        {formatAuditTime(entry.createdAt)}
-                      </time>
-                    </span>
-                    <span className="mt-0.5 block truncate text-[11px] text-ink-dim">
-                      {entry.actor} · {entry.mode ? MODE_LABELS[entry.mode] : "—"}
-                    </span>
-                    {entry.detail !== null && (
-                      <code className="mt-1 block whitespace-pre-wrap break-all text-[11px] text-ink">{entry.detail}</code>
-                    )}
-                  </li>
-                ))}
-              </ol>
-            )}
-          </div>
-        )}
-      </div>
+      )}
 
       {dialog === "toggle" && connector && (
         <ConfirmDialog

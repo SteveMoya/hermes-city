@@ -2,6 +2,7 @@
 // Guarda todo lo que el navegador pide (rutas y cuerpos) para comprobar qué toca cada rol.
 import type { Page, Route, WebSocketRoute } from "@playwright/test";
 import type { PermissionsUpdateRequest, ReinstallRequest, ActionRecord, AppNotification, ServerAdminBundle, ServerSettings, StorageAudit, StorageEntry, StorageListing, StorageRequest } from "../../../src/lib/admin-protocol";
+import type { AuditEntry } from "../../../src/lib/protocol";
 import { checkTaskRequest, isTerminalTask, type AgentRuntime, type AgentTask } from "../../../src/lib/tasks-protocol";
 
 const AT = "2026-11-26T12:00:00.000Z";
@@ -68,6 +69,8 @@ export interface MockApi {
   tasks: Map<string, AgentTask[]>;
   /** Interruptor «Colaboración» por id de edificio (parte B); ausente = apagado. */
   collaboration: Map<string, boolean>;
+  /** Registro de auditoría que sirve GET /api/audit, filtrado por `buildingId`. */
+  auditEntries: AuditEntry[];
 }
 
 /** POST /api/buildings/:id/storage simulado: datos plausibles y escrituras que se pueden comprobar. */
@@ -351,6 +354,7 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
     storage: defaultStorage(),
     tasks: new Map(),
     collaboration: new Map(),
+    auditEntries: [],
     pushToAdminSockets: (message) => {
       for (const s of api.sockets) if (s.path === "/ws/world") s.ws.send(JSON.stringify(message));
     },
@@ -673,6 +677,10 @@ export async function installMockApi(page: Page, init: { authed?: boolean; build
       const at = new Date().toISOString();
       for (const n of admin.notifications) if (n.readAt === null && (input?.all || input?.ids?.includes(n.id))) n.readAt = at;
       return json(route, 200, { notifications: admin.notifications, unreadCount: admin.notifications.filter((n) => n.readAt === null).length });
+    }
+    if (path === "/api/audit" && method === "GET") {
+      const buildingId = url.searchParams.get("buildingId");
+      return json(route, 200, { entries: api.auditEntries.filter((entry) => entry.buildingId === buildingId) });
     }
     if (path === "/api/connectors/token" && method === "POST") {
       return json(route, 201, { token: "tok_E2E_123", expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(), installCommand: "unused" });
