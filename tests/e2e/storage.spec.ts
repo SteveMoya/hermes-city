@@ -45,7 +45,7 @@ test("auditoría: mide, enseña uso con su hora y los mayores consumidores", asy
   const panel = page.getByTestId("panel-storage");
 
   // La pestaña existe y se anuncia como tal.
-  await expect(page.getByRole("tab")).toHaveCount(6);
+  await expect(page.getByRole("tab")).toHaveCount(7);
   await expect(page.getByTestId("tab-storage")).toHaveAttribute("aria-selected", "true");
 
   // Estado vacío honesto: nada de cifras sin fecha.

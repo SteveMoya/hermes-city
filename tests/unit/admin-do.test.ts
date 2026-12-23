@@ -966,3 +966,58 @@ describe("permisos gestionados desde el panel", () => {
     expect(storedCaps(r)).toEqual({ managed: 0, allow_actions: 1, allow_pty: 1, file_roots: "[]", files_write: 0 });
   });
 });
+
+// --- Connector v0.11.0: GPU y red en el latido -------------------------------------------------
+// Llegan al administrador (snapshot y mensaje `metrics`) y NUNCA a la vista pública.
+
+describe("métricas de GPU y red", () => {
+  const GPU_MARK = "MARCA-GPU-RTX";
+  const IFACE_MARK = "marcaif0";
+  const extras = {
+    gpu: [{ name: GPU_MARK, util: 64, memUsedBytes: 2_000, memTotalBytes: 8_000 }],
+    net: [{ iface: IFACE_MARK, rxBytesPerSec: 1_200_000, txBytesPerSec: 300_000 }],
+  };
+  type FullMetrics = { cpu: number; gpu?: unknown; net?: unknown };
+  const metricsOf = async (r: Rig): Promise<FullMetrics | null | undefined> =>
+    (await r.room.getSnapshot())?.buildings.find((b) => b.id === BUILDING)?.metrics as FullMetrics | null | undefined;
+
+  async function online(): Promise<{ r: Rig; ws: FakeSocket }> {
+    const r = await rig();
+    addConnector(r);
+    const ws = await connect(r);
+    await send(r, ws, hello());
+    return { r, ws };
+  }
+
+  it("un latido con gpu y net los deja en el mundo del administrador", async () => {
+    const { r, ws } = await online();
+    await send(r, ws, { type: "heartbeat", metrics: { ...metricsAt(Date.now(), 33), ...extras }, hermes: null });
+    const m = await metricsOf(r);
+    expect(m?.cpu).toBe(33);
+    expect(m?.gpu).toEqual(extras.gpu);
+    expect(m?.net).toEqual(extras.net);
+  });
+
+  it("un latido antiguo (sin los campos) sigue funcionando y no deja gpu ni net", async () => {
+    const { r, ws } = await online();
+    await send(r, ws, heartbeat(Date.now(), 21));
+    const m = await metricsOf(r);
+    expect(m?.cpu).toBe(21);
+    expect(m && "gpu" in m).toBe(false);
+    expect(m && "net" in m).toBe(false);
+  });
+
+  it("ni getPublicWorld, ni el socket público, ni la proyección pública exponen gpu o net", async () => {
+    const { r, ws } = await online();
+    const pub = await r.room.fetch(new Request("https://agents.test/ws/public", { headers: { ...UPGRADE, "X-AC-Route": "public", "X-AC-Ip": "b".repeat(24) } }));
+    expect(pub.status).toBe(101);
+    const wsPub = r.sockets[r.sockets.length - 1] as FakeSocket;
+    await send(r, ws, { type: "heartbeat", metrics: { ...metricsAt(Date.now(), 44), ...extras }, hermes: null });
+    expect((await metricsOf(r))?.gpu).toEqual(extras.gpu);
+    const snapshot = await r.room.getSnapshot();
+    if (!snapshot) throw new Error("sin mundo");
+    const projected = await projectPublicWorld({ ...(snapshot as unknown as Parameters<typeof projectPublicWorld>[0]), alerts: [] }, "secreto-de-prueba");
+    const text = JSON.stringify(await r.room.getPublicWorld()) + wsPub.sent.join("") + JSON.stringify(projected);
+    for (const leak of [GPU_MARK, IFACE_MARK, '"gpu"', '"net"', "rxBytesPerSec", "memTotalBytes"]) expect(text, leak).not.toContain(leak);
+  });
+});

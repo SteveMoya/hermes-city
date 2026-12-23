@@ -1,6 +1,9 @@
 package main
 
 import (
+	"encoding/json"
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -74,5 +77,68 @@ func TestSampleRealMachine(t *testing.T) {
 	at, err := time.Parse(time.RFC3339Nano, m.MeasuredAt)
 	if err != nil || time.Since(at) > time.Minute {
 		t.Fatalf("measuredAt inválido: %q %v", m.MeasuredAt, err)
+	}
+}
+
+func TestHeartbeatJSONIncludesOrOmitsGPUAndNet(t *testing.T) {
+	base := Metrics{CPU: 1, RAM: 2, Disk: 3, Load: 0.1, UptimeSec: 10, MeasuredAt: "2026-12-23T10:00:00.000Z"}
+	plain, err := json.Marshal(heartbeatMessage{Type: "heartbeat", Metrics: &base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(plain), "gpu") || strings.Contains(string(plain), "net") {
+		t.Fatalf("sin GPU ni red los campos se omiten: %s", plain)
+	}
+	used, total := uint64(1), uint64(2)
+	full := base
+	full.GPU = []GPUInfo{{Name: "Tesla T4", Util: 40, MemUsedBytes: &used, MemTotalBytes: &total}}
+	full.Net = []NetIface{{Iface: "eth0", RxBytesPerSec: 100, TxBytesPerSec: 50}}
+	data, err := json.Marshal(heartbeatMessage{Type: "heartbeat", Metrics: &full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"gpu":[{"name":"Tesla T4","util":40,"memUsedBytes":1,"memTotalBytes":2}]`, `"net":[{"iface":"eth0","rxBytesPerSec":100,"txBytesPerSec":50}]`} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("falta %s en %s", want, data)
+		}
+	}
+}
+
+// Sample incluye la red a partir del segundo latido y la GPU si el lector la encuentra.
+func TestSampleAttachesGPUAndNet(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root+"/stat", statFixture)
+	writeFile(t, root+"/meminfo", "MemTotal: 1000 kB\nMemAvailable: 500 kB\n")
+	writeFile(t, root+"/loadavg", "0.5 0.4 0.3 1/2 3\n")
+	writeFile(t, root+"/uptime", "100.0 50.0\n")
+	writeFile(t, root+"/net/dev", netDevA)
+	sysRoot := t.TempDir()
+	writeFile(t, sysRoot+"/class/drm/card0/device/gpu_busy_percent", "12\n")
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	s := NewMetricsSampler()
+	s.procRoot = root
+	s.now = func() time.Time { return now }
+	s.warmupGap = 0
+	s.net = &netSampler{procRoot: root}
+	s.gpu = &gpuReader{sysRoot: sysRoot, timeout: time.Second, lookPath: func(string) (string, error) { return "", os.ErrNotExist }}
+
+	// La primera lectura de CPU no avanza con un fichero fijo: se reescribe entre lecturas.
+	s.prev = &cpuTimes{idle: 0, total: 1}
+	first, err := s.Sample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Net != nil || len(first.GPU) != 1 || first.GPU[0].Util != 12 {
+		t.Fatalf("primer latido: net=%+v gpu=%+v", first.Net, first.GPU)
+	}
+	writeFile(t, root+"/stat", "cpu  9705 356 584 3699 23 0 9 0 0 0\n")
+	writeFile(t, root+"/net/dev", netDevB)
+	now = now.Add(30 * time.Second)
+	second, err := s.Sample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Net) != 1 || second.Net[0].Iface != "eth0" {
+		t.Fatalf("segundo latido: %+v", second.Net)
 	}
 }

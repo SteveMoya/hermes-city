@@ -78,6 +78,7 @@
     "../tests/unit/delegation-rest.test.ts",
     "../tests/unit/delegation-probes.test.ts",
     "../tests/unit/delegation-migration.test.ts",
-    "../tests/unit/tasks-do.test.ts"
+    "../tests/unit/tasks-do.test.ts",
+    "../tests/unit/worker-metrics-extras.test.ts"
   ]
 }

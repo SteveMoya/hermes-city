@@ -119,7 +119,7 @@ Después, en cada servidor existente: **actualiza el connector** a v0.10.0 (no h
 el servidor no recibe tareas delegadas. Un servidor que no esté en modo gestionado (los
 permisos los fija el host) no puede activar «Tareas»: pásalo antes con «Reinstalar».
 
-**Apagar desde el panel (migración 0016, connector v0.11.0):**
+**Apagar desde el panel y Monitoreo con GPU y red (migración 0016, connector v0.11.0):**
 
 1. Copia de seguridad de D1 y `pnpm cf:migrate`: `0016_shutdown_action.sql` reconstruye `server_actions` para aceptar
    `shutdown` (conserva filas e índices). Sin ella, la ruta de acciones responde 500 al insertar la fila.
@@ -128,7 +128,8 @@ permisos los fija el host) no puede activar «Tareas»: pásalo antes con «Rein
    Las instalaciones gestionadas autorizan todo el helper y les basta con actualizar. Las instaladas con `--locked`
    enumeran los subcomandos de sudo: reinstálalas con el `install.sh` de v0.11.0 para que tengan `$HELPER shutdown`;
    si no, sudo pide contraseña y la acción falla. «Apagar» no vuelve a encender el servidor: hay que hacerlo a mano o
-   desde el proveedor.
+   desde el proveedor. Con v0.11.0, «Monitoreo» muestra además GPU y red; la GPU NVIDIA necesita `nvidia-smi` en el
+   PATH del usuario del servicio (AMD/Intel van por sysfs).
 
 **Colaboración entre servidores (migración 0015, sin Release del connector):**
 

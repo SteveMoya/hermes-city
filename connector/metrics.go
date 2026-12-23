@@ -2,7 +2,8 @@ package main
 
 // Métricas REALES del sistema (RF-31, regla de oro del PRD): /proc/stat, /proc/meminfo,
 // /proc/loadavg, /proc/uptime y statfs("/"). Nada se estima: si una lectura falla, el heartbeat
-// viaja sin métricas y el Worker muestra "sin telemetría".
+// viaja sin métricas y el Worker muestra "sin telemetría". Desde v0.11.0, `gpu` (gpu.go) y `net`
+// (netstat.go) son opcionales: si no se pueden leer se omiten sin tumbar el resto.
 
 import (
 	"errors"
@@ -25,6 +26,9 @@ type Metrics struct {
 	Load       float64 `json:"load"`
 	UptimeSec  float64 `json:"uptimeSec"`
 	MeasuredAt string  `json:"measuredAt"`
+	// Opcionales (v0.11.0): un Worker anterior los ignora; sin GPU o sin segunda lectura de red, se omiten.
+	GPU []GPUInfo  `json:"gpu,omitempty"`
+	Net []NetIface `json:"net,omitempty"`
 }
 
 // MetricsSampler guarda la lectura anterior de CPU: el % es el uso medio entre heartbeats.
@@ -35,10 +39,19 @@ type MetricsSampler struct {
 	now       func() time.Time
 	prev      *cpuTimes
 	warmupGap time.Duration
+	gpu       *gpuReader
+	net       *netSampler
 }
 
 func NewMetricsSampler() *MetricsSampler {
-	return &MetricsSampler{procRoot: "/proc", diskPath: "/", now: time.Now, warmupGap: 250 * time.Millisecond}
+	return &MetricsSampler{
+		procRoot:  "/proc",
+		diskPath:  "/",
+		now:       time.Now,
+		warmupGap: 250 * time.Millisecond,
+		gpu:       newGPUReader(),
+		net:       &netSampler{procRoot: "/proc"},
+	}
 }
 
 // Sample lee todas las métricas. La primera llamada toma dos lecturas de CPU separadas 250 ms.
@@ -78,14 +91,22 @@ func (s *MetricsSampler) Sample() (Metrics, error) {
 	if err != nil {
 		return Metrics{}, err
 	}
-	return Metrics{
+	now := s.now()
+	m := Metrics{
 		CPU:        cpu,
 		RAM:        ram,
 		Disk:       disk,
 		Load:       math.Round(load*100) / 100,
 		UptimeSec:  math.Round(uptime),
-		MeasuredAt: s.now().UTC().Format("2006-01-02T15:04:05.000Z"),
-	}, nil
+		MeasuredAt: now.UTC().Format("2006-01-02T15:04:05.000Z"),
+	}
+	if s.gpu != nil {
+		m.GPU = s.gpu.Read()
+	}
+	if s.net != nil {
+		m.Net = s.net.sample(now)
+	}
+	return m, nil
 }
 
 func (s *MetricsSampler) readCPU() (cpuTimes, error) {

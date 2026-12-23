@@ -4,6 +4,7 @@ import type { Page, Route, WebSocketRoute } from "@playwright/test";
 import type { PermissionsUpdateRequest, ReinstallRequest, ActionRecord, AppNotification, ServerAdminBundle, ServerSettings, StorageAudit, StorageEntry, StorageListing, StorageRequest } from "../../../src/lib/admin-protocol";
 import type { AuditEntry } from "../../../src/lib/protocol";
 import { checkTaskRequest, isTerminalTask, type AgentRuntime, type AgentTask } from "../../../src/lib/tasks-protocol";
+import type { MonitoredMetrics } from "../../../src/lib/types";
 
 const AT = "2026-11-26T12:00:00.000Z";
 
@@ -21,6 +22,8 @@ export interface MockBuilding {
   connector: { id: string; status: "online" | "pending" | "offline" | "revoked"; version?: string | null; terminalEnabled?: boolean } | null;
   /** Agentes descubiertos por el connector (`source: "hermes"`), en el segundo piso (o el primero si solo hay uno). */
   agents?: MockAgent[];
+  /** Última medición del latido (con `gpu`/`net` si el connector es v0.11.0); sin ella, `null`. */
+  metrics?: MonitoredMetrics | null;
 }
 
 /** Agente descubierto por el connector, como lo sirve el Worker. */
@@ -286,7 +289,7 @@ function fullBuilding(b: MockBuilding, index: number) {
     state: b.state,
     skin: skinOf(b),
     position: { x: (index - 1) * 7, z: 0 },
-    metrics: null,
+    metrics: b.metrics ?? null,
     connector: b.connector
       ? { id: b.connector.id, status: b.connector.status, version: b.connector.version === undefined ? "0.4.0" : b.connector.version, hostname: b.host, lastHeartbeatAt: AT, terminalEnabled: b.connector.terminalEnabled === true }
       : null,

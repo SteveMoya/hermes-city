@@ -13,7 +13,7 @@
 //   capabilities {allowActions, packageManager, clamav, managed?, allowPty?, fileRoots?, filesWrite?}   (Fase 7: el connector vuelve a anunciarse sin reconectar)
 //   state       {kind: "updates"|"security"|"processes", data}  (Fase 5; forma en src/lib/admin-protocol.ts)
 //   action.result {actionId, status: ok|failed|rejected, summary, data?}   (data: canal de almacenamiento)
-//   heartbeat   {metrics: {cpu, ram, disk, load, uptimeSec, measuredAt} | null, hermes?}   cada 15 s
+//   heartbeat   {metrics: {cpu, ram, disk, load, uptimeSec, measuredAt, gpu?, net?} | null, hermes?}   cada 30 s
 //   agents      {hermes}                                                  al cambiar (sondeo 4 s)
 //   exec.output {sessionId, b64} · exec.exit {sessionId, code, reason}
 //   pty.opened  {sessionId} · pty.data {sessionId, b64} · pty.exit {sessionId, code, reason}
@@ -30,7 +30,7 @@
 // HermesSnapshot: {available, gatewayRunning, codeVersion, agents: HermesAgentReport[]}.
 // Módulo PURO: validación de todo lo que llega del connector (nunca se confía en su forma).
 import { isAgentRuntime, parseTaskUpdate, type AgentRuntime, type TaskUpdate, type WorkerTaskMessage } from "../../src/lib/tasks-protocol";
-import { AGENT_STATES, type AgentState } from "../../src/lib/types";
+import { AGENT_STATES, type AgentState, type GpuUsage, type MonitoredMetrics, type NetInterfaceUsage } from "../../src/lib/types";
 import type { ReadonlyCommand } from "../../src/lib/protocol";
 import type {
   ConnectorActionMessage,
@@ -57,6 +57,9 @@ export interface ConnectorMetrics {
   load: number;
   uptimeSec: number;
   measuredAt: string;
+  /** Connector v0.11.0: opcionales; un latido sin ellos (connector antiguo) vale igual. */
+  gpu?: GpuUsage[];
+  net?: NetInterfaceUsage[];
 }
 
 /** `profile`/`subagent` son de Hermes; `app` (programa instalado) y `session` (sesión viva), de los demás. */
@@ -180,7 +183,78 @@ function parseMetrics(value: unknown): ConnectorMetrics | null {
   const uptimeSec = finite(value["uptimeSec"], 0, 1e10);
   const measuredAt = value["measuredAt"];
   if (cpu === null || ram === null || disk === null || load === null || uptimeSec === null || typeof measuredAt !== "string") return null;
-  return { cpu, ram, disk, load, uptimeSec, measuredAt };
+  const metrics: ConnectorMetrics = { cpu, ram, disk, load, uptimeSec, measuredAt };
+  // Campo a campo: una GPU o una interfaz inválida se descarta sin rechazar el latido.
+  const gpu = parseGpuList(value["gpu"]);
+  if (gpu) metrics.gpu = gpu;
+  const net = parseNetList(value["net"]);
+  if (net) metrics.net = net;
+  return metrics;
+}
+
+export const MAX_GPUS = 8;
+export const MAX_NET_IFACES = 16;
+const GPU_NAME_MAX = 64;
+/** 1 PB: cualquier memoria de GPU mayor es una lectura absurda. */
+const GPU_MEM_MAX = 1e15;
+/** 1 TB/s por interfaz: por encima, lectura absurda (o un contador reiniciado mal restado). */
+const NET_RATE_MAX = 1e12;
+/** Nombres de interfaz de Linux (IFNAMSIZ = 16) y algo de holgura; sin espacios ni controles. */
+const IFACE_NAME = /^[A-Za-z0-9_.:@-]{1,32}$/;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
+
+function gpuName(value: unknown): string | null {
+  if (typeof value !== "string" || CONTROL_CHARS.test(value)) return null;
+  const name = value.trim();
+  return name.length > 0 && name.length <= GPU_NAME_MAX ? name : null;
+}
+
+function parseGpuList(value: unknown): GpuUsage[] | null {
+  if (!Array.isArray(value)) return null;
+  const out: GpuUsage[] = [];
+  for (const raw of value.slice(0, MAX_GPUS)) {
+    if (!isObject(raw)) continue;
+    const name = gpuName(raw["name"]);
+    const util = finite(raw["util"], 0, 100);
+    if (name === null || util === null) continue;
+    const gpu: GpuUsage = { name, util };
+    const used = finite(raw["memUsedBytes"], 0, GPU_MEM_MAX);
+    const total = finite(raw["memTotalBytes"], 0, GPU_MEM_MAX);
+    // La memoria va en pareja y coherente; si no, se quita la memoria y la GPU se conserva.
+    if (used !== null && total !== null && total > 0 && used <= total) {
+      gpu.memUsedBytes = used;
+      gpu.memTotalBytes = total;
+    }
+    out.push(gpu);
+  }
+  return out.length > 0 ? out : null;
+}
+
+function parseNetList(value: unknown): NetInterfaceUsage[] | null {
+  if (!Array.isArray(value)) return null;
+  const out: NetInterfaceUsage[] = [];
+  const seen = new Set<string>();
+  for (const raw of value.slice(0, MAX_NET_IFACES)) {
+    if (!isObject(raw)) continue;
+    const iface = raw["iface"];
+    const rx = finite(raw["rxBytesPerSec"], 0, NET_RATE_MAX);
+    const tx = finite(raw["txBytesPerSec"], 0, NET_RATE_MAX);
+    if (typeof iface !== "string" || !IFACE_NAME.test(iface) || seen.has(iface) || rx === null || tx === null) continue;
+    seen.add(iface);
+    out.push({ iface, rxBytesPerSec: rx, txBytesPerSec: tx });
+  }
+  return out.length > 0 ? out : null;
+}
+
+/**
+ * Campos opcionales ya validados para añadir a MonitoredMetrics (parseMetricsEvent valida solo los
+ * base y reconstruye el objeto). Solo lleva las claves presentes (exactOptionalPropertyTypes).
+ */
+export function metricsExtras(metrics: ConnectorMetrics): Pick<MonitoredMetrics, "gpu" | "net"> {
+  const extras: Pick<MonitoredMetrics, "gpu" | "net"> = {};
+  if (metrics.gpu) extras.gpu = metrics.gpu.map((g) => ({ ...g }));
+  if (metrics.net) extras.net = metrics.net.map((n) => ({ ...n }));
+  return extras;
 }
 
 function parseAgentReport(value: unknown, now: number): HermesAgentReport | null {

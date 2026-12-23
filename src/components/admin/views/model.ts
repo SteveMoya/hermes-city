@@ -227,6 +227,9 @@ export function tasksToggleBlock(connectorVersion: string | null): string | null
 
 export const VIEW_TABS = [
   { id: "updates", label: "Actualizaciones" },
+  // Justo tras «Actualizaciones» (que sigue siendo la pestaña inicial: lo que pide acción) y antes de las
+  // pestañas que actúan: Monitoreo es la lectura de salud que da contexto a Procesos y Almacenamiento.
+  { id: "monitoring", label: "Monitoreo" },
   { id: "security", label: "Seguridad" },
   { id: "processes", label: "Procesos" },
   { id: "storage", label: "Almacenamiento" },

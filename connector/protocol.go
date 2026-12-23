@@ -48,7 +48,9 @@
 //	{"type":"task.cancel","taskId"}               `hermes kanban archive`; vale con allowTasks apagado
 //	{"type":"connector.reinstall","actionId"}     sin --managed: pasa el servidor a gestionado (reinstall.go)
 //
-// Metrics: {"cpu","ram","disk" (%),"load" (1 min),"uptimeSec","measuredAt" (ISO 8601 UTC)}.
+// Metrics: {"cpu","ram","disk" (%),"load" (1 min),"uptimeSec","measuredAt" (ISO 8601 UTC)} y, desde
+// v0.11.0 y solo si se pudieron medir, "gpu":[{"name","util" (%),"memUsedBytes"?,"memTotalBytes"?}]
+// (≤ 8) y "net":[{"iface","rxBytesPerSec","txBytesPerSec"}] (≤ 16, sin lo; falta en el primer latido).
 // HermesSnapshot: {"available","gatewayRunning","codeVersion"|null,"agents":[HermesAgent]} con
 // HermesAgent: {"key","kind":"profile|subagent","name","profile","state","model","task"|null,
 // "tool"|null,"tokensToday","lastSeenAt"}. Nunca lleva cuerpos de mensaje, argumentos de

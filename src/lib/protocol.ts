@@ -3,6 +3,7 @@
 import type {
   AgentState,
   BuildingMetrics,
+  MonitoredMetrics,
   BuildingSkin,
   ConnectorInfo,
   FloorKind,
@@ -54,8 +55,8 @@ export interface AgentStateMessage {
 export interface MetricsMessage {
   type: "metrics";
   buildingId: string;
-  /** measuredAt es obligatorio: ninguna métrica sin hora (regla de oro del PRD). */
-  metrics: BuildingMetrics;
+  /** measuredAt es obligatorio: ninguna métrica sin hora (regla de oro del PRD). gpu/net solo al administrador. */
+  metrics: MonitoredMetrics;
   at: string;
 }
 

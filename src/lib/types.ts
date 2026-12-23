@@ -40,7 +40,25 @@ export const SPRITE_PALETTES = [
 ] as const;
 export type SpritePaletteName = (typeof SPRITE_PALETTES)[number];
 
-/** Métricas de un servidor. Toda métrica lleva su hora de medición (regla de oro del PRD). */
+/** Uso de una GPU (connector v0.11.0): `nvidia-smi` o sysfs de AMD/Intel. La memoria solo si se pudo leer. */
+export interface GpuUsage {
+  name: string;
+  util: number; // %
+  memUsedBytes?: number;
+  memTotalBytes?: number;
+}
+
+/** Tráfico de una interfaz de red (connector v0.11.0), en bytes/s entre dos latidos. */
+export interface NetInterfaceUsage {
+  iface: string;
+  rxBytesPerSec: number;
+  txBytesPerSec: number;
+}
+
+/**
+ * Métricas base de un servidor: el contrato de ingesta (`parseMetricsEvent`, /api/ingest/metrics).
+ * Toda métrica lleva su hora de medición (regla de oro del PRD).
+ */
 export interface BuildingMetrics {
   cpu: number; // %
   ram: number; // %
@@ -48,6 +66,19 @@ export interface BuildingMetrics {
   load: number; // load average 1 min
   uptimeDays: number;
   measuredAt: string; // ISO 8601
+}
+
+/**
+ * Métricas vivas del servidor tal como las ve el administrador: las base y, desde el connector
+ * v0.11.0, `gpu` y `net` opcionales. Van aparte de BuildingMetrics para que la ingesta base (que
+ * valida campo a campo con `collect`) no cambie. La proyección pública no copia métricas
+ * (worker/src/public-world.ts construye por lista blanca).
+ */
+export interface MonitoredMetrics extends BuildingMetrics {
+  /** Ausente: sin GPU, o connector anterior a v0.11.0. */
+  gpu?: GpuUsage[];
+  /** Ausente: connector anterior a v0.11.0 o primer latido (todavía sin tasa). */
+  net?: NetInterfaceUsage[];
 }
 
 export interface Agent {
@@ -115,7 +146,7 @@ export interface Building {
   /** Posición en el suelo de la ciudad (unidades de mundo). */
   position: { x: number; z: number };
   /** null = sin telemetría: se muestra así, nunca un número inventado. */
-  metrics: BuildingMetrics | null;
+  metrics: MonitoredMetrics | null;
   floors: Floor[];
   /** Connector instalado en el servidor (Fase 3). Ausente o null = sin connector. */
   connector?: ConnectorInfo | null;

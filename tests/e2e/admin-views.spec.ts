@@ -137,7 +137,7 @@ test("vistas: pestañas accesibles con flechas y datos de cada una (con capturas
   await openAdminView(page);
 
   const tablist = page.getByRole("tablist");
-  await expect(tablist.getByRole("tab")).toHaveCount(6);
+  await expect(tablist.getByRole("tab")).toHaveCount(7);
   await expect(page.getByTestId("tab-updates")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("tabpanel")).toHaveCount(1);
 
@@ -151,8 +151,10 @@ test("vistas: pestañas accesibles con flechas y datos de cada una (con capturas
   await expect(page.getByTestId("action-history")).toContainText("Buscar actualizaciones");
   await page.screenshot({ path: `${CAPTURES}/21-vista-actualizaciones.png` });
 
-  // Flechas de teclado: Seguridad
+  // Flechas de teclado: Monitoreo y luego Seguridad
   await page.getByTestId("tab-updates").focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByTestId("tab-monitoring")).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("ArrowRight");
   await expect(page.getByTestId("tab-security")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByTestId("tab-security")).toBeFocused();

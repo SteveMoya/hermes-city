@@ -127,8 +127,10 @@ describe("advanceReboot", () => {
 
 describe("pestañas con teclado", () => {
   it("flechas, Home y End con vuelta circular", () => {
-    expect(VIEW_TABS.map((t) => t.id)).toEqual(["updates", "security", "processes", "storage", "power", "permissions"]);
-    expect(tabAfterKey("updates", "ArrowRight")).toBe("security");
+    expect(VIEW_TABS.map((t) => t.id)).toEqual(["updates", "monitoring", "security", "processes", "storage", "power", "permissions"]);
+    expect(VIEW_TABS.find((t) => t.id === "monitoring")?.label).toBe("Monitoreo");
+    expect(tabAfterKey("updates", "ArrowRight")).toBe("monitoring");
+    expect(tabAfterKey("monitoring", "ArrowRight")).toBe("security");
     expect(tabAfterKey("permissions", "ArrowRight")).toBe("updates");
     expect(tabAfterKey("processes", "ArrowRight")).toBe("storage");
     expect(tabAfterKey("storage", "ArrowRight")).toBe("power");

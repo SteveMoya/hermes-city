@@ -45,7 +45,7 @@ import {
   type TerminalServerMessage,
   type WorldSnapshot,
 } from "../../src/lib/protocol";
-import type { Agent, Building, BuildingMetrics, ConnectorStatus, ServerState, World } from "../../src/lib/types";
+import type { Agent, Building, BuildingMetrics, ConnectorStatus, MonitoredMetrics, ServerState, World } from "../../src/lib/types";
 import type {
   ServerAction,
   ActionArgs,
@@ -75,7 +75,7 @@ import {
 } from "./admin-rules";
 import { sealAuditRecord, type AuditInput } from "./audit";
 import { D1ConnectorRepository } from "./connector-db";
-import { metricsEventBody, parseConnectorMessage, type ConnectorInbound, type ConnectorOutbound, type HermesSnapshot } from "./connector-protocol";
+import { metricsEventBody, metricsExtras, parseConnectorMessage, type ConnectorInbound, type ConnectorOutbound, type HermesSnapshot } from "./connector-protocol";
 import { base64ToBytes, importAuditKey } from "./crypto";
 import { derivedSecret } from "./derived";
 import { projectPublicWorld } from "./public-world";
@@ -352,7 +352,7 @@ export class WorldRoom extends DurableObject<Env> {
   private publicPushSeq = 0;
   // --- Presupuesto del plan gratuito: estado EN MEMORIA que no se guarda en D1 ---
   /** Última medición por servidor (las métricas no se persisten: las da el servidor en cada latido). */
-  private readonly metricsMemo = new Map<string, BuildingMetrics>();
+  private readonly metricsMemo = new Map<string, MonitoredMetrics>();
   /** Último latido por connector (memoria); a D1 solo se persiste cada PERSIST_REFRESH_MS. */
   private readonly heartbeatMemo = new Map<string, string>();
   private readonly connectorPersisted = new Map<string, { status: string; at: number }>();
@@ -856,7 +856,7 @@ export class WorldRoom extends DurableObject<Env> {
    * Las métricas NO se guardan en D1 (plan gratuito): el servidor las da en cada latido y aquí solo se
    * conserva la última de cada servidor, en memoria, con su `measuredAt`.
    */
-  async ingestMetrics(buildingId: string, metrics: BuildingMetrics): Promise<RoomResult> {
+  async ingestMetrics(buildingId: string, metrics: MonitoredMetrics): Promise<RoomResult> {
     const world = await this.ensureLoaded();
     if (!world) return { ok: false, status: 503, error: "Mundo no cargado (¿migraciones aplicadas?)" };
     const building = world.buildings.find((b) => b.id === buildingId);
@@ -1182,7 +1182,8 @@ export class WorldRoom extends DurableObject<Env> {
         if (message.metrics) {
           // Misma validación que /api/ingest/metrics: measuredAt obligatorio y no futuro.
           const parsed = parseMetricsEvent(metricsEventBody(building.id, message.metrics), now);
-          if (parsed.ok) await this.ingestMetrics(building.id, parsed.value.metrics);
+          // gpu/net (v0.11.0) ya vienen validados por parseConnectorMessage; solo los ve el administrador.
+          if (parsed.ok) await this.ingestMetrics(building.id, { ...parsed.value.metrics, ...metricsExtras(message.metrics) });
         }
         await this.setConnectorStatus(building, "online", nowIso);
         if (message.hermes) await this.queueHermes(building.id, message.hermes);

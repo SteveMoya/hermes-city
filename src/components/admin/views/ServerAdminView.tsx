@@ -1,5 +1,5 @@
-// Vista de administración de un servidor: pestañas accesibles (Actualizaciones, Seguridad, Procesos,
-// Almacenamiento, Energía, Permisos), acciones con sondeo hasta estado final e historial. Sin allowActions es
+// Vista de administración de un servidor: pestañas accesibles (Actualizaciones, Monitoreo, Seguridad,
+// Procesos, Almacenamiento, Energía, Permisos), acciones con sondeo hasta estado final e historial. Sin allowActions es
 // solo lectura. La pestaña de almacenamiento vive aquí: su canal síncrono no pasa por D1.
 import { useCallback, useEffect, useId, useReducer, useRef, useState, type KeyboardEvent } from "react";
 import { getServerAdmin, pollAction, requestAction, type ActionRequest } from "../../../lib/admin-api";
@@ -8,6 +8,7 @@ import { ApiError } from "../../../lib/api-client";
 import type { Building } from "../../../lib/types";
 import { errorText } from "../../ConnectorPanel";
 import { ErrorLine } from "../parts";
+import MonitoringTab from "./MonitoringTab";
 import PermissionsTab from "./PermissionsTab";
 import PowerTab from "./PowerTab";
 import ProcessesTab from "./ProcessesTab";
@@ -239,6 +240,17 @@ export default function ServerAdminView({ building, initialTab = "updates" }: { 
                   availability={availability}
                   connectorVersion={building.connector?.version ?? null}
                   onSettings={(settings) => setBundle({ ...bundle, settings })}
+                />
+              )}
+              {tab === t.id && t.id === "monitoring" && (
+                <MonitoringTab
+                  buildingId={building.id}
+                  metrics={building.metrics}
+                  connectorVersion={building.connector?.version ?? null}
+                  bundle={bundle}
+                  availability={availability}
+                  busy={common.busy}
+                  refresh={refreshProcesses}
                 />
               )}
               {tab === t.id && t.id === "security" && <SecurityTab {...common} bundle={bundle} availability={availability} />}
