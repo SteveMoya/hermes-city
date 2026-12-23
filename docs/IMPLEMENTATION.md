@@ -467,7 +467,7 @@ Fase 5 (migración 0007) y ampliaciones posteriores. Contrato en `src/lib/admin-
   connector ofrece «Desinstalar…» (el mismo `UninstallFlow` del panel lateral). En el panel lateral y en «Editar»,
   «Auditoría» abre la vista «Auditoría» del gestor con ese servidor elegido (`ManagerView` `audit` lleva `buildingId`),
   que muestra el tipo en español. «Claves» lista una fila corta (nombre, tipo, prefijo, estado) y el detalle se abre
-  al pulsarla. En «Administrar servidor», a partir de `lg` las «Acciones recientes» van en una columna lateral
+  al pulsarla. En «Administrar servidor», a partir de `xl` (el diálogo pasa a `max-w-6xl`) las «Acciones recientes» van en una columna lateral
   (`<aside aria-label="Acciones recientes">`) y debajo en pantallas estrechas. «Almacenamiento» tiene cinco apartados
   numerados con índice (Resumen, Directorios más grandes, Archivos más grandes, Explorador, Editor) y gráficos SVG propios
   (`views/storage-charts.ts`): anillo usado/libre y barras de directorios (longitud relativa al mayor, etiqueta con su

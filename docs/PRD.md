@@ -174,7 +174,7 @@ Prioridad MoSCoW (M = debe, S = debería, C = podría, W = no en esta versión).
 | RF-94 | Búsqueda en «Servidores», «Conectores», «Claves» y «Auditoría» | S | Filtra en el cliente sin tildes ni mayúsculas, con todas las palabras; sin resultados lo dice; en «Conectores» las acciones en lote solo actúan sobre lo seleccionado y visible |
 | RF-95 | Claves: vista corta, detalle al pulsar y eliminar | S | La fila muestra nombre, tipo, prefijo y estado; el detalle, alcances, servidores, caducidad, uso, concesiones y acciones; eliminar pide escribir el nombre, corta el acceso en el acto, audita antes de borrar y es solo de personas |
 | RF-96 | Auditoría del servidor desde el panel lateral y desinstalar desde «Conectores» | S | «Auditoría» abre la vista del gestor con ese servidor elegido; cada fila de «Conectores» con connector ofrece «Desinstalar…» con el flujo guiado |
-| RF-97 | «Administrar servidor»: acciones recientes en columna lateral y Almacenamiento con gráficos | S | Columna lateral desde `lg` (debajo en móvil); Almacenamiento en apartados numerados con índice, anillo usado/libre y barras de directorios accesibles; iconos en los botones de acción |
+| RF-97 | «Administrar servidor»: acciones recientes en columna lateral y Almacenamiento con gráficos | S | Columna lateral desde `xl` (debajo en móvil); Almacenamiento en apartados numerados con índice, anillo usado/libre y barras de directorios accesibles; iconos en los botones de acción |
 
 ### Servidores y connector
 

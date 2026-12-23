@@ -184,10 +184,10 @@ export default function ServerAdminView({ building, initialTab = "updates" }: { 
   const common = { serverName: building.name, busy: busy || reboot.phase !== "idle", request, trigger };
   const running = active && !isFinalStatus(active.status) ? active : null;
 
-  // En pantallas anchas (lg, donde el diálogo ya mide max-w-4xl) las acciones recientes pasan a una
+  // En pantallas anchas (xl, donde el diálogo pasa a max-w-6xl y la tabla de procesos conserva sus 640 px) las acciones recientes pasan a una
   // columna lateral con scroll propio; en móvil siguen debajo del panel.
   return (
-    <div className={bundle ? "lg:grid lg:grid-cols-[minmax(0,1fr)_15rem] lg:items-start lg:gap-4" : ""} data-testid="admin-view">
+    <div className={bundle ? "xl:grid xl:grid-cols-[minmax(0,1fr)_15rem] xl:items-start xl:gap-4" : ""} data-testid="admin-view">
       <div className="min-w-0 space-y-3" data-testid="admin-main">
         {!availability.enabled && bundle && (
           <div role="note" data-testid="readonly-notice" className="border border-line px-3 py-2 text-xs text-ink-dim">
@@ -260,7 +260,7 @@ export default function ServerAdminView({ building, initialTab = "updates" }: { 
         <aside
           aria-label="Acciones recientes"
           data-testid="actions-aside"
-          className="mt-5 min-w-0 lg:sticky lg:top-0 lg:mt-0 lg:max-h-[calc(92dvh-7rem)] lg:overflow-y-auto lg:overscroll-contain lg:border-l lg:border-line lg:pl-4"
+          className="mt-5 min-w-0 xl:sticky xl:top-0 xl:mt-0 xl:max-h-[calc(92dvh-7rem)] xl:overflow-y-auto xl:overscroll-contain xl:border-l xl:border-line xl:pl-4"
         >
           <ActionHistory actions={bundle.actions} />
         </aside>
