@@ -282,7 +282,7 @@ export default function ServerManager({ world, sourceKind, initialView = { kind:
 
           {view.kind === "keys" && <KeysView world={world} isApi={isApi} />}
 
-          {view.kind === "agents" && <AgentsView world={world} isApi={isApi} onOpenPermissions={(buildingId) => setView({ kind: "admin", buildingId, tab: "permissions" })} />}
+          {view.kind === "agents" && <AgentsView world={world} isApi={isApi} onOpenTab={(buildingId, tab) => setView({ kind: "admin", buildingId, tab })} />}
 
           {view.kind === "wizard" && (
             <Wizard

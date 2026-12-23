@@ -22,6 +22,7 @@ import {
   taskSendBlock,
 } from "./agents-model";
 import { ErrorLine, inputClass, useAction } from "./parts";
+import type { ViewTabId } from "./views/model";
 
 /** Intervalo del sondeo de tareas mientras el detalle de un perfil está abierto. */
 const TASK_POLL_MS = 4_000;
@@ -182,14 +183,15 @@ function AgentDetail({
   buildings,
   isApi,
   capabilities,
-  onOpenPermissions,
+  onOpenTab,
 }: {
   agent: Agent;
   building: Building;
   buildings: readonly Building[];
   isApi: boolean;
   capabilities: ServerCapabilities | null;
-  onOpenPermissions: () => void;
+  /** Abre una pestaña de la ficha de este servidor. */
+  onOpenTab: (tab: ViewTabId) => void;
 }) {
   const profile = isHermesProfile(agent);
   const [tasks, setTasks] = useState<AgentTask[] | null>(null);
@@ -262,8 +264,13 @@ function AgentDetail({
         <div role="note" data-testid="task-send-block" data-code={sendBlock.code} className="space-y-2 border border-line px-3 py-2 text-xs text-ink-dim">
           <p>{sendBlock.text}</p>
           {sendBlock.code === "permission" && (
-            <button type="button" data-testid="open-permissions" className={primaryButton} onClick={onOpenPermissions}>
+            <button type="button" data-testid="open-permissions" className={primaryButton} onClick={() => onOpenTab("permissions")}>
               Abrir «Permisos»
+            </button>
+          )}
+          {sendBlock.code === "outdated" && (
+            <button type="button" data-testid="open-connector-update" className={primaryButton} onClick={() => onOpenTab("updates")}>
+              Actualizar el connector
             </button>
           )}
         </div>
@@ -352,7 +359,7 @@ function CollaborationSwitch({ buildingId }: { buildingId: string }) {
   );
 }
 
-export default function AgentsView({ world, isApi, onOpenPermissions }: { world: World; isApi: boolean; onOpenPermissions: (buildingId: string) => void }) {
+export default function AgentsView({ world, isApi, onOpenTab }: { world: World; isApi: boolean; onOpenTab: (buildingId: string, tab: ViewTabId) => void }) {
   const [buildingId, setBuildingId] = useState(() => (world.buildings.find((b) => listedAgents(b).length > 0) ?? world.buildings[0])?.id ?? "");
   const [agentId, setAgentId] = useState<string | null>(null);
   const [capabilities, setCapabilities] = useState<ServerCapabilities | null>(null);
@@ -417,7 +424,7 @@ export default function AgentsView({ world, isApi, onOpenPermissions }: { world:
       )}
 
       {building && agent && (
-        <AgentDetail key={`${building.id}:${agent.id}`} agent={agent} building={building} buildings={world.buildings} isApi={isApi} capabilities={capabilities} onOpenPermissions={() => onOpenPermissions(building.id)} />
+        <AgentDetail key={`${building.id}:${agent.id}`} agent={agent} building={building} buildings={world.buildings} isApi={isApi} capabilities={capabilities} onOpenTab={(tab) => onOpenTab(building.id, tab)} />
       )}
     </div>
   );

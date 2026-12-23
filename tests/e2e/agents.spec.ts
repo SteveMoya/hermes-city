@@ -144,6 +144,13 @@ test("connector antiguo o caído: se dice cuál es el motivo", async ({ page }) 
   await page.getByTestId("admin-agents").click();
   await page.getByTestId("agent-row").first().click();
   await expect(page.getByTestId("task-send-block")).toContainText("actualiza el connector");
+  await expect(page.getByTestId("open-permissions")).toHaveCount(0);
+  // El botón lleva a «Actualizaciones» de ese servidor, donde se actualiza sin reinstalar.
+  await page.getByTestId("open-connector-update").click();
+  await expect(page.getByTestId("tab-updates")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("btn-connector-update")).toBeVisible();
+  await page.getByTestId("manager-back").click();
+  await expect(page.getByTestId("agents-view")).toBeVisible();
   await page.getByTestId("agents-server").selectOption("srv-2");
   await page.getByTestId("agent-row").first().click();
   await expect(page.getByTestId("task-send-block")).toHaveAttribute("data-code", "offline");
