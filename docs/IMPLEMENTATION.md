@@ -368,7 +368,7 @@ recibe 403. Contratos de cuerpo y respuesta en `src/lib/protocol.ts`, `src/lib/a
 | `POST /api/notifications/read` | Adm | `{ids}` o `{all:true}` |
 | `POST /api/notifications/clear-read` | Adm | `{}`: borra las leídas del mundo (papelera de la campanita); las claves de agente reciben 403 |
 | `GET /api/audit?buildingId=…&limit=…` | Adm · Clave `audit` | Auditoría descifrada, más reciente primero |
-| `GET`/`POST /api/keys` · `POST /api/keys/:id/revoke` · `PUT /api/keys/:id/pty/:buildingId` | Solo humano | Claves de agente y concesión de la PTY por servidor |
+| `GET`/`POST /api/keys` · `POST /api/keys/:id/revoke` · `DELETE /api/keys/:id` · `PUT /api/keys/:id/pty/:buildingId` | Solo humano | Claves de agente (eliminar borra la fila y sus concesiones, con auditoría previa) y concesión de la PTY por servidor |
 | `GET`/`PUT /api/buildings/:id/collaboration` | Solo humano | Interruptor «Colaboración»: `{serverId, enabled}`; `PUT {enabled}` (auditado `permission.update`, `colaboración=sí\|no`) |
 | `GET /api/delegation/targets` · `POST /api/delegation/tasks` · `GET /api/delegation/tasks/:taskId` | Solo clave con `tasks:delegate` | Delegar en otros servidores (ver «Colaboración entre servidores»); una sesión humana recibe 403 |
 | `POST /api/buildings/:id/terminal/exec` | Solo Clave `terminal:readonly` | Un comando de `READONLY_COMMANDS` → `{command, output, truncated, exitCode}` |
@@ -460,6 +460,18 @@ Fase 5 (migración 0007) y ampliaciones posteriores. Contrato en `src/lib/admin-
   `server.reboot_required`, `action.failed` y `permission.changed`, con severidad `info`, `warn` o `critical` y como mucho
   500 por servidor. Se leen con `GET /api/notifications` y se marcan con `POST /api/notifications/read`; la papelera de la campanita borra las leídas con `POST /api/notifications/clear-read`;
   no viajan por WebSocket.
+- **Listas y vistas del panel (2026-12-23).** «Servidores», «Conectores», «Claves» y «Auditoría» tienen búsqueda en
+  el cliente (`filterByQuery` de `src/lib/text-search.ts`, sin tildes ni mayúsculas; todas las palabras deben
+  aparecer), sin peticiones por tecla. En «Conectores», una fila seleccionada que la búsqueda oculta sigue marcada, pero
+  las acciones en lote solo actúan sobre lo seleccionado y visible, y un aviso dice cuántas quedan fuera; cada fila con
+  connector ofrece «Desinstalar…» (el mismo `UninstallFlow` del panel lateral). En el panel lateral y en «Editar»,
+  «Auditoría» abre la vista «Auditoría» del gestor con ese servidor elegido (`ManagerView` `audit` lleva `buildingId`),
+  que muestra el tipo en español. «Claves» lista una fila corta (nombre, tipo, prefijo, estado) y el detalle se abre
+  al pulsarla. En «Administrar servidor», a partir de `lg` las «Acciones recientes» van en una columna lateral
+  (`<aside aria-label="Acciones recientes">`) y debajo en pantallas estrechas. «Almacenamiento» tiene cinco apartados
+  numerados con índice (Resumen, Directorios más grandes, Archivos más grandes, Explorador, Editor) y gráficos SVG propios
+  (`views/storage-charts.ts`): anillo usado/libre y barras de directorios (longitud relativa al mayor, etiqueta con su
+  parte del espacio usado), solo con datos medidos, con `role="img"` y `aria-label` con las cifras.
 - **Almacenamiento.** `POST /api/buildings/:id/storage` reutiliza el cable de acciones
   (`storage.audit|list|read|text|write|remove` como `action`, respuesta en `action.result.data`), pero
   es síncrono y no crea filas en `server_actions`; auditoría y límites en §12 (fases 7 y 8).
@@ -865,3 +877,4 @@ autenticación es la sesión propia de §12.
 | 2026-12-22 | Límites de delegación: 3 vivas por destino, 5 por origen y 50 en 24 h por origen; se cuentan antes de insertar (dos simultáneas pueden pasarse por una, acotado por las 120 peticiones por minuto de la clave). No hay comprobación de profundidad | El Worker no puede saber si quien delega está resolviendo a su vez una tarea delegada; los límites frenan un bucle entre dos servidores. Prueba: «límites» en `delegation-rest.test.ts` |
 | 2026-12-22 | Las instrucciones delegadas llegan con una marca delante (servidor de origen y «contenido de terceros»); el nombre del origen se limpia de saltos, controles, `«»` y `[]` para que no pueda cerrar la marca | Reduce, pero no elimina, la inyección entre agentes: el límite real son los permisos del perfil de destino. Prueba: `delegation-protocol.test.ts` |
 | 2026-12-22 | «Abrir terminal con este agente» escribe `hermes -p <perfil>` en la terminal completa. El nombre del perfil lo declara el connector y acaba en un shell: solo `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$` produce comando (sin espacios, `;`, `$()`, comillas ni saltos; no empieza por `-` ni `.`); con otro nombre no hay botón. `Terminal` ignora además un `launch` con caracteres de control. La terminal sigue exigiendo `terminalEnabled`, el permiso del connector y la confirmación por sesión | Inyección de comandos con un nombre de perfil manipulado en el host; pruebas `agents-model.test.ts` (caso de ataque) y `agents.spec.ts` |
+| 2026-12-23 | Eliminar una clave de agente (`DELETE /api/keys/:id`): solo sesión humana (sin regla en `key-scopes.ts` → 403 a cualquier clave con cualquier alcance; mismo CSRF de cookie + `X-AC-Client` + `Origin`). Exige `AES_KEY` (503) y audita ANTES de borrar con el tipo `key.revoke` y detalle `… eliminada` (no se reconstruye `audit_log`); si la auditoría falla, 500 y no se borra nada. Borra la fila y sus concesiones de terminal en un lote, cierra sus terminales abiertas, y su secreto pasa a 401 como uno desconocido | Retirar claves que ya no sirven sin dejar acceso; pruebas en `agent-keys-routes.test.ts` («DELETE /api/keys/:id») y la matriz de `agent-keys-guard.test.ts` |

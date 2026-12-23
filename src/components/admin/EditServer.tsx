@@ -17,6 +17,8 @@ export interface EditServerProps {
   onMutated: () => void;
   onOpenTerminal?: (buildingId: string, mode: TerminalMode, trigger: HTMLElement | null) => void;
   onConnectorChange?: (buildingId: string, connector: ConnectorInfo | null) => void;
+  /** Abre la vista «Auditoría» del gestor con este servidor elegido. */
+  onOpenAudit?: (buildingId: string) => void;
 }
 
 const smallButton =
@@ -305,7 +307,7 @@ function AddFloor({ building, onMutated }: { building: Building; onMutated: () =
   );
 }
 
-export default function EditServer({ building, sourceKind, onMutated, onOpenTerminal, onConnectorChange }: EditServerProps) {
+export default function EditServer({ building, sourceKind, onMutated, onOpenTerminal, onConnectorChange, onOpenAudit }: EditServerProps) {
   const [floorToDelete, setFloorToDelete] = useState<Floor | null>(null);
   const deletion = useAction();
   const floors = [...building.floors].sort((a, b) => b.position - a.position);
@@ -313,6 +315,7 @@ export default function EditServer({ building, sourceKind, onMutated, onOpenTerm
   const connectorActions = {
     ...(onOpenTerminal ? { onOpenTerminal } : {}),
     ...(onConnectorChange ? { onConnectorChange } : {}),
+    ...(onOpenAudit ? { onOpenAudit } : {}),
   };
 
   return (

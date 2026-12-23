@@ -20,7 +20,7 @@ Interesa especialmente lo que permita, sin ser administrador:
 - abrir o usar la terminal, o ejecutar comandos sin que queden auditados;
 - suplantar o secuestrar un connector;
 - con una clave de agente: salirse de sus alcances o de sus servidores, gestionar claves (crear,
-  listar, revocar, concederse la terminal completa), habilitar la PTY de un servidor, abrir un
+  listar, revocar, eliminar, concederse la terminal completa), habilitar la PTY de un servidor, abrir un
   WebSocket, o seguir usándola después de revocarla o de que caduque;
 - con una clave de agente y la terminal: abrir un shell sin las cinco condiciones de abajo, usar la
   sesión de otra clave, ejecutar algo que no quede auditado antes de ejecutarse, o conservar un shell
@@ -39,7 +39,8 @@ Interesa especialmente lo que permita, sin ser administrador:
   demás, 403) y nunca puede gestionar claves, connectors o servidores, habilitar la PTY ni abrir un
   WebSocket. Una petición con clave se evalúa solo como clave (no cae a la sesión), se rechaza si
   lleva `Origin` y, si la base no responde, se deniega. Crear y revocar quedan auditados (la auditoría
-  de la revocación es de mejor esfuerzo: si falla, la revocación sigue en pie). Los rechazos se auditan
+  de la revocación es de mejor esfuerzo: si falla, la revocación sigue en pie). Eliminar una clave, en cambio,
+  audita antes de borrar: sin `AES_KEY` responde 503 y, si la auditoría falla, no se borra nada. Los rechazos se auditan
   con tope (uno por clave y motivo por minuto; diez por minuto en total para secretos desconocidos);
   un Bearer mal formado, un `429` y una base caída no se auditan.
 - Escribir y borrar archivos exige el alcance propio `files:write`; `actions` solo ejecuta acciones de

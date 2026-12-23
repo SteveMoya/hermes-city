@@ -356,6 +356,7 @@ export default function ServerManager({ world, sourceKind, initialView = { kind:
               onMutated={onMutated}
               {...(onOpenTerminal ? { onOpenTerminal } : {})}
               {...(onConnectorChange ? { onConnectorChange } : {})}
+              onOpenAudit={(buildingId) => setView({ kind: "audit", buildingId })}
             />
           )}
 
