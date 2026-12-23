@@ -48,7 +48,7 @@ function count(h: Harness, table: string, where = "1 = 1"): number {
   return Number(h.d1.sql.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`).all()[0]?.["n"]);
 }
 
-const WATCHED = ["buildings", "floors", "agents", "connectors", "connector_tokens", "server_actions", "server_settings", "agent_keys", "agent_key_pty_grants"];
+const WATCHED = ["buildings", "floors", "agents", "connectors", "connector_tokens", "server_actions", "server_settings", "agent_keys", "agent_key_pty_grants", "notifications"];
 const snapshot = (h: Harness): Record<string, number> => Object.fromEntries(WATCHED.map((t) => [t, count(h, t)]));
 
 /** Sentencias que el Worker prepara contra D1 mientras corre `run` (para afirmar «sin escrituras»). */
@@ -193,6 +193,8 @@ describe("matriz ruta × alcance × credencial", () => {
     const key = await seedKey(h, scopes);
     // El alcance terminal:pty no basta: escribir en una sesión exige además la concesión humana del servidor.
     if (scopes.includes("terminal:pty")) h.d1.sql.prepare("INSERT INTO agent_key_pty_grants (key_id, building_id, granted_by, granted_at) VALUES (?, ?, 'steve', '2026-12-10T00:00:00.000Z')").run(key.id, B);
+    // Una notificación leída: si una clave pudiera llegar a clear-read, el recuento bajaría.
+    h.d1.sql.prepare("INSERT INTO notifications (id, building_id, kind, severity, title, body, created_at, read_at) VALUES ('n-leida', ?, 'updates.available', 'info', 't', 'b', '2026-12-10T00:00:00.000Z', '2026-12-10T01:00:00.000Z')").run(B);
     const before = snapshot(h);
     const denied = CASES.filter((c) => c.scope === null || !scopes.includes(c.scope));
     const allowed = CASES.filter((c) => c.scope !== null && scopes.includes(c.scope));

@@ -374,7 +374,8 @@ export type WorkerActionMessage =
 //   POST /api/notifications/read               {ids?: string[], all?: boolean} → NotificationList
 //   POST /api/notifications/clear-read         {} → NotificationList (borra las leídas)
 //
-// Todas se auditan como el resto de mutaciones; nada de esto llega a la vista pública.
+// Las acciones y los ajustes se auditan; marcar leídas y borrar las leídas no (son avisos del propio panel).
+// Nada de esto llega a la vista pública.
 
 /** Una acción sin respuesta pasado este plazo se marca `timeout`. */
 export const ACTION_TIMEOUT_MS: Record<ServerAction, number> = {
