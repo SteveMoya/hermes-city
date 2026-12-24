@@ -491,7 +491,8 @@ Fase 5 (migración 0007) y ampliaciones posteriores. Contrato en `src/lib/admin-
   `crowdsec-status` devuelve versión, alertas (≤ 50) y decisiones (≤ 100); el connector las acota y sanea y emite el
   estado `crowdsec` (solo admin). Capacidad `crowdsec`: `cscli` en el PATH o `/etc/crowdsec`. La sección «CrowdSec» de
   Seguridad muestra alertas y decisiones con búsqueda, «Todos los servidores» (lee los paquetes de admin de dos en dos)
-  y la inscripción opcional en CrowdSec Console. Migraciones 0017 (capacidad + CHECK de acciones) y 0018 (CHECK de
+  y la inscripción opcional en CrowdSec Console (humano o clave con `actions`; el Worker responde 409 si la
+  capacidad `crowdsec` del servidor no es verdadera). Migraciones 0017 (capacidad + CHECK de acciones) y 0018 (CHECK de
   `server_state.kind`).
 - **Almacenamiento.** `POST /api/buildings/:id/storage` reutiliza el cable de acciones
   (`storage.audit|list|read|text|write|remove` como `action`, respuesta en `action.result.data`), pero

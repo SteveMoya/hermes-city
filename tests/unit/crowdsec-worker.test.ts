@@ -277,6 +277,23 @@ describe("REST: acciones de CrowdSec", () => {
     expect(bundle).not.toContain(ENROLL_KEY);
   });
 
+  it("crowdsec.enroll: 409 si el servidor no tiene CrowdSec instalado, sin fila ni despacho (humano y clave de agente)", async () => {
+    const r = await rig();
+    connect(r.h);
+    r.h.d1.sql.prepare("UPDATE server_capabilities SET crowdsec = 0").run();
+    const res = await post(r, { action: "crowdsec.enroll", args: { key: ENROLL_KEY }, confirm: BUILDING });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toBe("CrowdSec no está instalado en este servidor: instálalo antes de inscribirlo en la Console.");
+    const minted = await mintAgentKey({ worldId: "demo", name: "agente", kind: "api", scopes: ["actions"], buildingIds: null, expiresInDays: 30, createdBy: "steve" }, Date.now());
+    expect(await new D1AgentKeyRepository(r.h.env.DB).insertIfBelowLimit(minted.row, new Date(0).toISOString(), 1000)).toBe(true);
+    const agent = await post(r, { action: "crowdsec.enroll", args: { key: ENROLL_KEY }, confirm: BUILDING }, { Authorization: `Bearer ${minted.secret}`, "Content-Type": "application/json" });
+    expect(agent.status).toBe(409);
+    expect(r.dispatched).toEqual([]);
+    expect(r.h.d1.sql.prepare("SELECT * FROM server_actions").all()).toEqual([]);
+    // Instalar y actualizar siguen disponibles sin CrowdSec: son las que lo instalan o lo comprueban.
+    expect((await post(r, { action: "crowdsec.refresh" })).status).toBe(202);
+  });
+
   it("el bundle trae la capacidad crowdsec y el último estado crowdsec guardado", async () => {
     const r = await rig();
     connect(r.h);

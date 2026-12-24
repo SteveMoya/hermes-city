@@ -500,6 +500,10 @@ app.post("/api/buildings/:id/actions", async (c) => {
   const [capabilities, online] = await Promise.all([store.getCapabilities(buildingId), store.connectorOnline(buildingId)]);
   if (!online) return c.json({ error: "El connector de este servidor no está en línea." }, 409);
   if (!capabilities.allowActions) return c.json({ error: "Las acciones de administración están desactivadas en este servidor: actívalas en la pestaña «Permisos»." }, 409);
+  // Inscribir en la Console solo tiene sentido con CrowdSec instalado (lo informa el connector en su capacidad).
+  if (action === "crowdsec.enroll" && !capabilities.crowdsec) {
+    return c.json({ error: "CrowdSec no está instalado en este servidor: instálalo antes de inscribirlo en la Console." }, 409);
+  }
 
   // Una acción abandonada que ya pasó su plazo no debe bloquear el servidor.
   await store.expireStale(c.env.WORLD_ID, Date.now(), buildingId);
