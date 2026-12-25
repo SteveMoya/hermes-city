@@ -68,6 +68,7 @@ interface Room {
   fetch(request: Request): Promise<Response>;
   webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void>;
   webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void>;
+  flushPending(): Promise<void>;
   alarm(): Promise<void>;
   dispatchAction(buildingId: string, actionId: string, action: ServerAction, args: unknown): Promise<boolean>;
   applyPermissions(buildingId: string, permissions: ConnectorPermissions, passwordVerified: boolean): Promise<PermissionsResult>;
@@ -703,6 +704,31 @@ describe("presupuesto del plan gratuito", () => {
     expect(pendingRows()).toBe(first);
     await r.room.ingestAgentState({ agentId, state: "idle", at: now(), task: null });
     expect(pendingRows()).toBe(first + 1);
+  });
+
+  it("tras despertar el objeto, un agente sin cambios con lastSeen reciente en D1 no se vuelve a escribir", async () => {
+    const first = await rig();
+    const agentId = (all(first, "SELECT a.id FROM agents a JOIN floors f ON f.id = a.floor_id WHERE f.building_id = ? LIMIT 1", BUILDING)[0] as { id: string }).id;
+    await first.room.getSnapshot();
+    await first.room.ingestAgentState({ agentId, state: "working", at: now(), task: "tarea", tokensToday: 1 });
+    await first.room.flushPending();
+    // Despertar: objeto nuevo sobre el mismo almacenamiento (la memoria del anterior se pierde).
+    const woken = await rig({ d1: first.d1, storage: first.storage });
+    await woken.room.getSnapshot();
+    const pendingRows = (): number => (woken.storage.prepare("SELECT count(*) AS n FROM pending").all()[0] as { n: number }).n;
+    vi.setSystemTime(new Date(Date.now() + 30_000));
+    await woken.room.ingestAgentState({ agentId, state: "working", at: now(), task: "tarea", tokensToday: 2 });
+    expect(pendingRows()).toBe(0);
+    // Un cambio real se sigue escribiendo siempre.
+    await woken.room.ingestAgentState({ agentId, state: "idle", at: now(), task: null });
+    expect(pendingRows()).toBe(1);
+  });
+
+  it("la limpieza de `pending` al despertar usa un índice por kind (no recorre toda la cola)", async () => {
+    const r = await rig();
+    await r.room.getSnapshot();
+    const plan = r.storage.prepare("EXPLAIN QUERY PLAN DELETE FROM pending WHERE kind = 'metrics'").all() as Array<{ detail: string }>;
+    expect(plan.map((p) => p.detail).join(" | ")).toMatch(/USING (COVERING )?INDEX/);
   });
 
   it("proc.list es efímero: no crea acción, ni auditoría, ni estado en D1; los procesos quedan en memoria", async () => {

@@ -384,6 +384,9 @@ export class WorldRoom extends DurableObject<Env> {
            payload TEXT NOT NULL
          )`,
       );
+      // Índice por kind: la limpieza de abajo corre en cada despertar y, sin él, recorre toda la cola
+      // (cada fila recorrida cuenta en el cupo diario de filas leídas del plan gratuito).
+      this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS pending_kind ON pending (kind)");
       // Copia local del último mundo cargado de D1: si D1 se agota, el objeto sigue sirviendo la vista.
       this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS world_cache (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL, saved_at TEXT NOT NULL)`);
       // Sesiones PTY de claves de agente (entrega 3): sobreviven a que el objeto se descargue de memoria.
@@ -457,6 +460,20 @@ export class WorldRoom extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Tras despertar, la memoria de «cuándo se persistió cada agente» está vacía y cada agente se volvería a
+   * escribir con su siguiente latido de Hermes. Su `lastSeenAt` cargado de D1 es la última persistencia: se usa
+   * como punto de partida (nunca en el futuro, por si el reloj del servidor va adelantado).
+   */
+  private seedAgentPersistedAt(world: World): void {
+    const nowMs = Date.now();
+    for (const agent of allAgents(world)) {
+      if (this.agentPersistedAt.has(agent.id)) continue;
+      const seen = Date.parse(agent.lastSeenAt);
+      if (Number.isFinite(seen)) this.agentPersistedAt.set(agent.id, Math.min(seen, nowMs));
+    }
+  }
+
   /** Lee el mundo de D1 (o de la copia local si D1 falla), reaplica lo pendiente y reconstruye alertas y "error desde". */
   private async loadFromStore(): Promise<void> {
     const worldId = this.env.WORLD_ID;
@@ -480,6 +497,7 @@ export class WorldRoom extends DurableObject<Env> {
       return;
     }
     this.restoreLive(world, new Date().toISOString());
+    this.seedAgentPersistedAt(world);
     const pending = this.readPending();
     for (const { entry } of pending) applyEntry(world, entry);
 

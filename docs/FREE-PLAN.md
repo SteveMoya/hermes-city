@@ -11,6 +11,12 @@ puede dar en vivo no se guarda**.
 | D1: filas leídas / escritas | 5 000 000 / 100 000 |
 | Durable Objects: peticiones | 100 000 (un mensaje entrante de WebSocket cuenta 1/20) |
 | Durable Objects: duración | 13 000 GB·s |
+| Durable Objects (SQLite): filas leídas / escritas | 5 000 000 / 100 000 (al agotarse, toda petición al objeto falla hasta las 00:00 UTC) |
+
+El objeto se descarga de memoria y se despierta varias veces por minuto. Al despertar no debe recorrer la
+cola `pending` entera (índice `pending_kind`) ni reescribir cada agente: el límite de una persistencia cada
+5 min por agente parte del `lastSeenAt` cargado de D1. Incidente del 2026-12-25: el cupo de filas del objeto se
+agotó y `/api/world`, `/api/public/world` y `/ws/connector` respondieron 500 hasta las 00:00 UTC.
 
 ## Qué se guarda y dónde
 
