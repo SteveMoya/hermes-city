@@ -23,8 +23,9 @@ package main
 // Los subagentes delegados con turno en curso aparecen como agentes transitorios.
 //
 // Todos los agentes de Hermes llevan runtime "hermes". Tras ellos se añaden los de otros
-// lectores (opencode.go y antigravity.go, cada uno con su propia cabecera de qué lee); que
-// Hermes no esté no oculta a los demás: `available` sigue refiriéndose solo a Hermes.
+// lectores (opencode.go, antigravity.go, claude.go y codex.go, cada uno con su propia cabecera
+// de qué lee); que Hermes no esté no oculta a los demás: `available` sigue refiriéndose solo a
+// Hermes.
 
 import (
 	"bufio"
@@ -57,7 +58,7 @@ const (
 // HermesAgent es lo único que sale de esta máquina sobre cada agente.
 type HermesAgent struct {
 	Key         string  `json:"key"`
-	Kind        string  `json:"kind"` // profile | subagent (hermes) · app | session (opencode, antigravity)
+	Kind        string  `json:"kind"` // profile | subagent (hermes) · app | session (opencode, antigravity) · app (claude, codex)
 	Name        string  `json:"name"`
 	Profile     string  `json:"profile"`
 	State       string  `json:"state"` // working | thinking | idle | error | offline
@@ -66,7 +67,7 @@ type HermesAgent struct {
 	Tool        *string `json:"tool"`
 	TokensToday int64   `json:"tokensToday"`
 	LastSeenAt  string  `json:"lastSeenAt"`
-	Runtime     string  `json:"runtime"` // hermes | opencode | antigravity
+	Runtime     string  `json:"runtime"` // hermes | opencode | antigravity | claude | codex
 }
 
 type HermesSnapshot struct {
@@ -88,20 +89,25 @@ type HermesReader struct {
 	sources  []agentSource // otros runtimes, en este orden tras los agentes de Hermes
 }
 
-// agentSource es otro lector de agentes del servidor (OpenCode, Antigravity).
+// agentSource es otro lector de agentes del servidor (OpenCode, Antigravity, Claude Code, Codex).
 type agentSource interface {
 	Agents(ctx context.Context) []HermesAgent
 	Close()
 }
 
-// defaultAgentSources: OpenCode y Antigravity en sus rutas reales. Es variable para que las
-// pruebas no lean la máquina en la que corren.
-var defaultAgentSources = func() []agentSource {
+// realAgentSources: OpenCode, Antigravity, Claude Code y Codex en sus rutas reales. Construirlos
+// no lee nada: cada lector mira la máquina en su propio sondeo.
+func realAgentSources() []agentSource {
 	return []agentSource{
 		newOpenCodeReader(openCodeDBPath(), "/proc", defaultLookPath, time.Now),
 		newAntigravityReader(antigravityDataDirs(), "/proc", defaultLookPath, time.Now),
+		newClaudeReader(claudeConfigDirs(), "/proc", defaultLookPath, time.Now),
+		newCodexReader(codexConfigDirs(), "/proc", defaultLookPath, time.Now),
 	}
 }
+
+// defaultAgentSources es variable para que las pruebas no lean la máquina en la que corren.
+var defaultAgentSources = realAgentSources
 
 // NewHermesReader lee Hermes en `home` y, además, los demás runtimes (defaultAgentSources).
 func NewHermesReader(home string) *HermesReader {

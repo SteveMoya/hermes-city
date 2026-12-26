@@ -397,3 +397,25 @@ func TestLiveHermesSnapshot(t *testing.T) {
 	}
 	t.Logf("gatewayRunning=%v agentes=%d lectura=%s", snap.GatewayRunning, len(snap.Agents), elapsed)
 }
+
+// Construir los lectores reales no lee nada: solo calcula rutas.
+func TestRealAgentSourcesIncludeEveryRuntime(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var opencode, antigravity, claude, codex bool
+	for _, s := range realAgentSources() {
+		switch s.(type) {
+		case *OpenCodeReader:
+			opencode = true
+		case *AntigravityReader:
+			antigravity = true
+		case *ClaudeReader:
+			claude = true
+		case *CodexReader:
+			codex = true
+		}
+		s.Close()
+	}
+	if !opencode || !antigravity || !claude || !codex {
+		t.Fatalf("faltan lectores: opencode=%v antigravity=%v claude=%v codex=%v", opencode, antigravity, claude, codex)
+	}
+}
