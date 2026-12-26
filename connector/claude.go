@@ -9,7 +9,7 @@ package main
 //     `node|bun …/claude`).
 //
 // Solo hay una ficha `claude:app`, "working" si hay un proceso vivo y si no "idle", sin tarea
-// ni modelo (el panel muestra «En ejecución, sin detalle»).
+// ni modelo (el panel muestra «Sin tarea en curso»).
 
 import (
 	"context"
