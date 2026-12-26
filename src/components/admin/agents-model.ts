@@ -51,10 +51,10 @@ export function agentActivity(agent: Agent): string {
  */
 const SAFE_PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
-/** Comando que lanza el agente en la terminal completa; null si no es un perfil de Hermes o su nombre no es seguro. */
+/** Comando que lanza el agente en su TUI en la terminal completa; null si no es un perfil de Hermes o su nombre no es seguro. */
 export function agentLaunchCommand(agent: Agent): string | null {
   if (!isHermesProfile(agent) || !SAFE_PROFILE_NAME.test(agent.name)) return null;
-  return `hermes -p ${agent.name}`;
+  return `hermes -p ${agent.name} --tui`;
 }
 
 /** Por qué este agente no se abre en una terminal; null si es un perfil de Hermes con un nombre seguro. */

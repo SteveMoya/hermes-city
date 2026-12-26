@@ -7,6 +7,7 @@ import type { Terminal as XTerm } from "@xterm/xterm";
 import type { FitAddon as XFitAddon } from "@xterm/addon-fit";
 import { READONLY_COMMANDS, type TerminalMode } from "../lib/protocol";
 import type { Building, StateInfo } from "../lib/types";
+import { createLaunchGate, type LaunchGate } from "../lib/launch-gate";
 import {
   describeIdleTimeout,
   isAtBottom,
@@ -33,7 +34,7 @@ export interface TerminalProps {
   /** Prefijo de la API (por defecto, el mismo origen). */
   baseUrl?: string;
   /**
-   * Solo pty: comando que se escribe al abrirse la sesión (p. ej. `hermes -p default` desde «Agentes»). Debe venir
+   * Solo pty: comando que se escribe al abrirse la sesión (p. ej. `hermes -p default --tui` desde «Agentes»). Debe venir
    * ya validado (`agentLaunchCommand`); por si acaso, uno con saltos de línea o caracteres de control se ignora.
    */
   launch?: string | undefined;
@@ -372,6 +373,7 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
     setSession(null);
     const host = building.connector?.hostname ?? building.host;
     term.writeln(`${DIM}Conectando con ${host} (${MODE_INFO[mode].label.toLowerCase()})…${RESET}`);
+    let gate: LaunchGate | null = null;
     const client = openTerminalSession({
       url: terminalSocketUrl(building.id, window.location, baseUrl),
       mode,
@@ -385,10 +387,15 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
         if (mode === "pty") term.focus();
         if (mode === "pty" && launch && isSafeLaunch(launch) && launchedRef.current !== info.sessionId) {
           launchedRef.current = info.sessionId;
-          client.input(`${launch}\r`);
+          // Se escribe cuando el shell terminó de arrancar: lo tecleado antes del prompt se pierde.
+          gate = createLaunchGate(() => client.input(`${launch}\r`));
+          gate.start();
         }
       },
-      onOutput: (bytes) => term.write(bytes),
+      onOutput: (bytes) => {
+        term.write(bytes);
+        gate?.output();
+      },
       onExit: (code, reason) => {
         const text = `La sesión terminó${code === null ? "" : ` (código ${code})`}: ${reason}`;
         setBanner({ kind: "exit", text });
@@ -402,6 +409,7 @@ export default function Terminal({ building, mode, onClose, returnFocusTo = null
     clientRef.current = client;
     setStatus(client.getStatus());
     return () => {
+      gate?.cancel();
       client.close();
       if (clientRef.current === client) clientRef.current = null;
     };

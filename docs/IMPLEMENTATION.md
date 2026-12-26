@@ -499,7 +499,7 @@ Fase 5 (migración 0007) y ampliaciones posteriores. Contrato en `src/lib/admin-
   es síncrono y no crea filas en `server_actions`; auditoría y límites en §12 (fases 7 y 8).
 - **Terminal con un agente (pestaña «Agentes»).** Desde el 2026-12-22 la pestaña no envía ni lista tareas: en
   cada perfil de Hermes, «Abrir terminal con este agente» abre la terminal completa (`Terminal.tsx`, prop
-  `launch`) y, en `term.ready`, escribe `agentLaunchCommand(agent)` + `\r` (`hermes -p <perfil>`). Sin cambios
+  `launch`) y escribe `agentLaunchCommand(agent)` + `\r` (`hermes -p <perfil> --tui`, la TUI de Hermes) cuando el shell terminó de arrancar: `createLaunchGate` (`src/lib/launch-gate.ts`) espera, tras `term.ready`, a que la salida quede quieta 600 ms (2,5 s si no llega nada; 8 s como máximo), porque lo tecleado antes del prompt se pierde (p. ej. tras un fastfetch). Sin cambios
   en el Worker ni en el connector: valen los mismos controles que la terminal completa. `terminalBlock` explica
   por qué no se puede abrir (connector caído, terminal completa apagada en el servidor o en el connector).
 - **Tareas a agentes (API y delegación, migración 0014).** Contrato en `src/lib/tasks-protocol.ts`, rutas en

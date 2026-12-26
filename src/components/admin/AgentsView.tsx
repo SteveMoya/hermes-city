@@ -1,6 +1,6 @@
 // Pestaña «Agentes»: los agentes que el connector descubre en cada servidor (Hermes, OpenCode, Antigravity),
 // qué hacen ahora y, para los perfiles de Hermes, el botón que abre la terminal completa con ese agente
-// (`hermes -p <perfil>`). También el interruptor «Colaboración» del servidor (parte B).
+// (`hermes -p <perfil> --tui`). También el interruptor «Colaboración» del servidor (parte B).
 import { useEffect, useId, useState } from "react";
 import { getCollaboration, getServerAdmin, setCollaboration } from "../../lib/admin-api";
 import type { ServerCapabilities } from "../../lib/admin-protocol";

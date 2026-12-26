@@ -154,9 +154,9 @@ describe("agentTerminalBlock: qué agentes se abren en una terminal", () => {
 });
 
 describe("agentLaunchCommand: el comando que se escribe en la terminal", () => {
-  it("un perfil de Hermes se lanza con hermes -p <perfil>", () => {
-    expect(agentLaunchCommand(agent())).toBe("hermes -p default");
-    expect(agentLaunchCommand(agent({ name: "coder_2.dev-x" }))).toBe("hermes -p coder_2.dev-x");
+  it("un perfil de Hermes se lanza en su TUI con hermes -p <perfil> --tui", () => {
+    expect(agentLaunchCommand(agent())).toBe("hermes -p default --tui");
+    expect(agentLaunchCommand(agent({ name: "coder_2.dev-x" }))).toBe("hermes -p coder_2.dev-x --tui");
   });
 
   it("caso de ataque: un nombre con metacaracteres de shell nunca produce un comando", () => {

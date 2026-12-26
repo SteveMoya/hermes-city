@@ -71,7 +71,7 @@ test("perfil de Hermes: abre la terminal completa con el agente y no hay formula
   await page.getByTestId("agent-row").first().click();
   const detail = page.getByTestId("agent-detail");
   await expect(detail.getByTestId("agent-now")).toHaveText("Revisar los registros");
-  await expect(detail.getByTestId("agent-launch-command")).toHaveText("hermes -p default");
+  await expect(detail.getByTestId("agent-launch-command")).toHaveText("hermes -p default --tui");
   await expect(page.getByTestId("task-form")).toHaveCount(0);
   await expect(page.locator("[data-testid^='task-group-']")).toHaveCount(0);
 
@@ -83,11 +83,11 @@ test("perfil de Hermes: abre la terminal completa con el agente y no hay formula
   await page.getByTestId("terminal-pty-checkbox").check();
   await page.getByTestId("terminal-pty-open").click();
   await expect(dialog).toHaveAttribute("data-phase", "ready");
-  await expect.poll(() => typed(term)).toBe("hermes -p default\r");
+  await expect.poll(() => typed(term)).toBe("hermes -p default --tui\r");
   // Un term.ready repetido en la misma sesión no vuelve a escribir el comando.
   term.send({ type: "term.ready", sessionId: "sess-e2e", mode: "pty", allowlist: [], idleTimeoutSec: 600 });
   await page.waitForTimeout(500);
-  expect(typed(term)).toBe("hermes -p default\r");
+  expect(typed(term)).toBe("hermes -p default --tui\r");
   expect(term.received.find((m) => m["type"] === "term.open")).toMatchObject({ mode: "pty", confirm: true });
   // La pestaña ya no consulta tareas.
   expect(mock.requests.filter((r) => r.path.endsWith("/tasks"))).toEqual([]);
