@@ -239,7 +239,7 @@ CREATE TABLE agents (
   last_seen_at   TEXT,
   source         TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('demo','manual','hermes')), -- 0003
   runtime        TEXT NOT NULL DEFAULT 'hermes'
-                 CHECK (runtime IN ('hermes','opencode','antigravity'))                    -- 0014
+                 CHECK (runtime IN ('hermes','opencode','antigravity','claude','codex'))  -- 0014, ampliado en 0019
 );
 
 CREATE TABLE connectors (
@@ -498,9 +498,8 @@ Fase 5 (migración 0007) y ampliaciones posteriores. Contrato en `src/lib/admin-
   (`storage.audit|list|read|text|write|remove` como `action`, respuesta en `action.result.data`), pero
   es síncrono y no crea filas en `server_actions`; auditoría y límites en §12 (fases 7 y 8).
 - **Terminal con un agente (pestaña «Agentes»).** Desde el 2026-12-22 la pestaña no envía ni lista tareas: en
-  cada perfil de Hermes, «Abrir terminal con este agente» abre la terminal completa (`Terminal.tsx`, prop
-  `launch`) y escribe `agentLaunchCommand(agent)` + `\r` (`hermes -p <perfil> --tui`, la TUI de Hermes) cuando el shell terminó de arrancar: `createLaunchGate` (`src/lib/launch-gate.ts`) espera, tras `term.ready`, a que la salida quede quieta 600 ms (2,5 s si no llega nada; 8 s como máximo), porque lo tecleado antes del prompt se pierde (p. ej. tras un fastfetch). Sin cambios
-  en el Worker ni en el connector: valen los mismos controles que la terminal completa. `terminalBlock` explica
+  cada perfil de Hermes y en cada agente (app o sesión) de OpenCode, Antigravity, Claude Code o Codex, «Abrir terminal con este agente» abre la terminal completa (`Terminal.tsx`, prop
+  `launch`) y escribe `agentLaunchCommand(agent)` + `\r` (`hermes -p <perfil> --tui` para Hermes; el binario fijo `opencode`, `agy`, `claude` o `codex` de la constante `RUNTIME_BINARY` para los demás, nunca construido con datos del agente; los subagentes de Hermes no tienen botón) cuando el shell terminó de arrancar: `createLaunchGate` (`src/lib/launch-gate.ts`) espera, tras `term.ready`, a que la salida quede quieta 600 ms (2,5 s si no llega nada; 8 s como máximo), porque lo tecleado antes del prompt se pierde (p. ej. tras un fastfetch). El Worker solo amplía el runtime (migración 0019): valen los mismos controles que la terminal completa. `terminalBlock` explica
   por qué no se puede abrir (connector caído, terminal completa apagada en el servidor o en el connector).
 - **Tareas a agentes (API y delegación, migración 0014).** Contrato en `src/lib/tasks-protocol.ts`, rutas en
   `worker/src/tasks-route.ts`, filas en `worker/src/tasks-db.ts`, envío y seguimiento en `WorldRoom` y
@@ -621,7 +620,7 @@ Connector → Worker:
 | `hello` | `version`, `hostname`, `os`, `arch`, `allowPty`, `allowActions`, `packageManager`, `clamav`, `managed`, `fileRoots`, `filesWrite`, `allowTasks` (≥ v0.10.0) | Al conectar; el Worker responde con `settings` |
 | `capabilities` | `data: {allowActions, allowPty, packageManager, clamav, managed, fileRoots, filesWrite, allowTasks}` | Reanuncio sin reconectar (tras `clamav.install` o `permissions.set`) |
 | `heartbeat` | `metrics: {cpu, ram, disk, load, uptimeSec, measuredAt} \| null`, `hermes: HermesSnapshot \| null` | Cada 30 s; sin latido 90 s → `offline`. Métricas sin `uptimeSec` o `measuredAt` se descartan (`metrics: null`) |
-| `agents` | `hermes: {available, gatewayRunning, codeVersion, agents[]}` | Cambios de agentes de Hermes entre latidos (≤ 40 agentes). Desde v0.10.0 cada agente lleva `runtime` (`hermes`\|`opencode`\|`antigravity`; sin él, `hermes`): los de Hermes son `profile`\|`subagent` y los demás `app`\|`session` |
+| `agents` | `hermes: {available, gatewayRunning, codeVersion, agents[]}` | Cambios de agentes de Hermes entre latidos (≤ 40 agentes). Desde v0.10.0 cada agente lleva `runtime` (`hermes`\|`opencode`\|`antigravity`\|`claude`\|`codex`; `claude` y `codex` desde v0.12.0; sin él, `hermes`): los de Hermes son `profile`\|`subagent` y los demás `app`\|`session`; un runtime desconocido o un tipo que no le corresponde se descarta |
 | `exec.output` · `exec.exit` | `sessionId`, `b64` · `sessionId`, `code`, `reason` | Comando de solo lectura |
 | `pty.opened` · `pty.data` · `pty.exit` | `sessionId` (+ `b64` · `code`, `reason`) | PTY |
 | `error` | `sessionId \| null`, `message` | Fallo de una sesión |
@@ -905,3 +904,5 @@ autenticación es la sesión propia de §12.
 | 2026-12-23 | CrowdSec, repositorio y claves: solo el repositorio oficial firmado (packagecloud), nunca `curl \| sh`; la huella primaria de cada clave está fijada en el helper y una diferencia aborta antes de escribir nada; en rpm las claves se instalan como ficheros locales (`gpgkey=file://`) tras comprobarlas. Las huellas son de primer uso (CrowdSec no las publica): si rota una clave, la instalación falla hasta actualizar el helper | No instalar paquetes de un origen no verificado; pruebas `TestHelperInstallCrowdSecAbortsOnFingerprintMismatch` y `TestHelperCrowdSecNeverPipesRemoteScripts` |
 | 2026-12-23 | CrowdSec, clave de inscripción: llega al connector, pero D1 (`server_actions.args`), la auditoría y la respuesta REST solo guardan `…` + sus 4 últimos caracteres. El connector la pasa al helper por stdin (no por argv, que sudo registra) y la borra de cualquier resumen; el formato se valida en Worker, connector y helper | No filtrar el secreto de la Console; pruebas en `crowdsec-worker.test.ts` (D1, auditoría cruda y descifrada, respuesta, paquete), `TestCrowdSecEnrollPassesKeyOnStdinOnly`, `TestCrowdSecEnrollScrubsKeyFromFailure` |
 | 2026-12-23 | CrowdSec, datos: alertas y decisiones (IPs de origen) son solo de admin y nunca llegan a la proyección pública ni a `/ws/public` | No exponer quién ataca a qué servidor; prueba en `admin-do.test.ts` |
+| 2026-12-26 | «Abrir terminal con este agente» para OpenCode, Antigravity, Claude Code y Codex escribe un binario fijo (`opencode`, `agy`, `claude`, `codex`) tomado de una constante por runtime; nombre, modelo y tarea los declara el connector y nunca se interpolan en el comando. El runtime pasa por la lista blanca `isAgentRuntime` y los que no son Hermes solo se aceptan como `app`\|`session`. La migración 0019 no reconstruye `agents`: en D1 un `DROP TABLE` borraría en cascada `agent_events` y `alerts` (columna nueva → copia → `DROP COLUMN` → `RENAME`) | Inyección de comandos con un nombre manipulado y pérdida de datos al migrar; pruebas `agents-model.test.ts` (caso de ataque), `agents.spec.ts` (nombre hostil → solo `claude\r`), `agent-runtimes-migration.test.ts` |
+| 2026-12-26 | Claude Code y Codex en el connector: solo `stat` de `~/.claude` y `$CODEX_HOME` (o `~/.codex`); nunca se lista, abre ni lee nada dentro (credenciales, conversaciones, sesiones); de /proc solo comm, cmdline y stat | No exponer credenciales ni conversaciones de esos programas; prueba con el directorio en modo 000 y ficheros secretos: se detecta igual y la ficha no contiene ni el marcador ni nombres de ficheros (`connector/claude_test.go`, `connector/codex_test.go`) |

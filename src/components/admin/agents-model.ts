@@ -1,16 +1,18 @@
 // Lógica pura de la pestaña «Agentes» (sin React ni red): qué agentes se listan y con qué insignia, qué
 // hacen ahora, cuáles se abren en una terminal, con qué comando y por qué la terminal no se puede abrir.
 import type { ServerCapabilities } from "../../lib/admin-protocol";
-import { isAgentRuntime, type AgentRuntime } from "../../lib/tasks-protocol";
+import { AGENT_RUNTIMES, isAgentRuntime, type AgentRuntime } from "../../lib/tasks-protocol";
 import type { Agent, Building } from "../../lib/types";
 
 export const AGENT_RUNTIME_LABELS: Record<AgentRuntime, string> = {
   hermes: "Hermes",
   opencode: "OpenCode",
   antigravity: "Antigravity",
+  claude: "Claude Code",
+  codex: "Codex",
 };
 
-/** Rol que el Worker pone a los perfiles de Hermes: los únicos que se abren en una terminal. */
+/** Rol que el Worker pone a los perfiles de Hermes (los únicos de Hermes que se abren en una terminal). */
 export const HERMES_PROFILE_ROLE = "Hermes agent";
 const HERMES_SUBAGENT_ROLE = "Hermes subagent";
 
@@ -22,8 +24,10 @@ export function runtimeOf(agent: Agent): AgentRuntime | null {
   if (agent.source !== "hermes") return null;
   if (isAgentRuntime(agent.runtime)) return agent.runtime;
   if (agent.role.startsWith("Hermes")) return "hermes";
-  if (agent.role.startsWith("OpenCode")) return "opencode";
-  if (agent.role.startsWith("Antigravity")) return "antigravity";
+  // El rol es la etiqueta del programa (+ « session»): mismo texto que AGENT_RUNTIME_LABELS y el Worker.
+  for (const runtime of AGENT_RUNTIMES) {
+    if (runtime !== "hermes" && agent.role.startsWith(AGENT_RUNTIME_LABELS[runtime])) return runtime;
+  }
   return null;
 }
 
@@ -51,18 +55,33 @@ export function agentActivity(agent: Agent): string {
  */
 const SAFE_PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
-/** Comando que lanza el agente en su TUI en la terminal completa; null si no es un perfil de Hermes o su nombre no es seguro. */
+/**
+ * Binario que abre la TUI de cada programa que no es Hermes. Es una constante: el comando nunca se construye con
+ * datos del agente (nombre, modelo, tarea…), que los declara el connector y no son de fiar.
+ */
+const RUNTIME_BINARY: Readonly<Record<Exclude<AgentRuntime, "hermes">, string>> = {
+  opencode: "opencode",
+  antigravity: "agy",
+  claude: "claude",
+  codex: "codex",
+};
+
+/**
+ * Comando que lanza el agente en su TUI en la terminal completa. Un perfil de Hermes → `hermes -p <perfil> --tui`
+ * (null si su nombre no es seguro); OpenCode, Antigravity, Claude Code y Codex → su binario fijo; null en el resto.
+ */
 export function agentLaunchCommand(agent: Agent): string | null {
+  const runtime = runtimeOf(agent);
+  if (runtime === null) return null;
+  if (runtime !== "hermes") return RUNTIME_BINARY[runtime];
   if (!isHermesProfile(agent) || !SAFE_PROFILE_NAME.test(agent.name)) return null;
   return `hermes -p ${agent.name} --tui`;
 }
 
-/** Por qué este agente no se abre en una terminal; null si es un perfil de Hermes con un nombre seguro. */
+/** Por qué este agente no se abre en una terminal; null si se abre (tiene comando). */
 export function agentTerminalBlock(agent: Agent): string | null {
   const runtime = runtimeOf(agent);
-  if (runtime === "opencode" || runtime === "antigravity") {
-    return `${AGENT_RUNTIME_LABELS[runtime]} es solo visible por ahora: no se abre desde el panel.`;
-  }
+  if (runtime !== null && runtime !== "hermes") return null;
   if (runtime === "hermes" && agent.role === HERMES_SUBAGENT_ROLE) {
     return "Es un subagente: lo lanza su perfil de Hermes. Abre la terminal con el perfil.";
   }

@@ -131,6 +131,13 @@ permisos los fija el host) no puede activar «Tareas»: pásalo antes con «Rein
    desde el proveedor. Con v0.11.0, «Monitoreo» muestra además GPU y red; la GPU NVIDIA necesita `nvidia-smi` en el
    PATH del usuario del servicio (AMD/Intel van por sysfs).
 
+**Claude Code y Codex (migración 0019, connector v0.12.0):**
+
+1. Copia de seguridad de D1 y `pnpm cf:migrate` antes de desplegar el Worker: `0019_agent_runtimes.sql` amplía el CHECK
+   de `agents.runtime` para admitir `claude` y `codex` sin reconstruir la tabla (columna nueva → copia → `DROP COLUMN`
+   → `RENAME`), así que no borra agentes ni sus eventos y alertas.
+2. Sin la migración, el Worker no podría guardar los agentes `claude`/`codex` que envía el connector v0.12.0.
+
 **CrowdSec (migraciones 0017 y 0018, connector v0.11.0):**
 
 1. Copia de seguridad de D1 y `pnpm cf:migrate` antes de desplegar el Worker: `0017_crowdsec.sql` añade la capacidad

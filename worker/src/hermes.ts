@@ -38,7 +38,13 @@ export function hermesAgentId(buildingId: string, key: string): string {
   return `hermes-${hash64Hex(`${buildingId}|${key}`)}`;
 }
 
-const RUNTIME_LABEL: Readonly<Record<AgentRuntime, string>> = { hermes: "Hermes", opencode: "OpenCode", antigravity: "Antigravity" };
+const RUNTIME_LABEL: Readonly<Record<AgentRuntime, string>> = {
+  hermes: "Hermes",
+  opencode: "OpenCode",
+  antigravity: "Antigravity",
+  claude: "Claude Code",
+  codex: "Codex",
+};
 
 export function hermesRole(kind: HermesAgentKind, runtime: AgentRuntime = "hermes"): string {
   if (kind === "profile") return "Hermes agent";

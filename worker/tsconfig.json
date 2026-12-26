@@ -80,6 +80,7 @@
     "../tests/unit/delegation-migration.test.ts",
     "../tests/unit/tasks-do.test.ts",
     "../tests/unit/worker-metrics-extras.test.ts",
-    "../tests/unit/crowdsec-worker.test.ts"
+    "../tests/unit/crowdsec-worker.test.ts",
+    "../tests/unit/agent-runtimes-migration.test.ts"
   ]
 }

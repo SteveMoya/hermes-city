@@ -14,9 +14,13 @@ import {
 const ID = "4b6f0c2e-1d2a-4c3b-9e8f-0a1b2c3d4e5f";
 
 describe("runtime de un agente", () => {
-  it("admite solo los tres conocidos", () => {
-    expect(AGENT_RUNTIMES).toEqual(["hermes", "opencode", "antigravity"]);
+  it("admite solo los cinco conocidos", () => {
+    expect(AGENT_RUNTIMES).toEqual(["hermes", "opencode", "antigravity", "claude", "codex"]);
     expect(isAgentRuntime("opencode")).toBe(true);
+    expect(isAgentRuntime("claude")).toBe(true);
+    expect(isAgentRuntime("codex")).toBe(true);
+    expect(isAgentRuntime("Claude")).toBe(false);
+    expect(isAgentRuntime("gemini")).toBe(false);
     expect(isAgentRuntime("Hermes")).toBe(false);
     expect(isAgentRuntime(undefined)).toBe(false);
   });

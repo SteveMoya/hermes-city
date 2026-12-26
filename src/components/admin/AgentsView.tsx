@@ -1,6 +1,7 @@
-// Pestaña «Agentes»: los agentes que el connector descubre en cada servidor (Hermes, OpenCode, Antigravity),
-// qué hacen ahora y, para los perfiles de Hermes, el botón que abre la terminal completa con ese agente
-// (`hermes -p <perfil> --tui`). También el interruptor «Colaboración» del servidor (parte B).
+// Pestaña «Agentes»: los agentes que el connector descubre en cada servidor (Hermes, OpenCode, Antigravity,
+// Claude Code, Codex), qué hacen ahora y el botón que abre la terminal completa con ese agente: un perfil de Hermes
+// con `hermes -p <perfil> --tui`; los demás con su binario fijo (`opencode`, `agy`, `claude`, `codex`). Los
+// subagentes de Hermes no tienen botón. También el interruptor «Colaboración» del servidor (parte B).
 import { useEffect, useId, useState } from "react";
 import { getCollaboration, getServerAdmin, setCollaboration } from "../../lib/admin-api";
 import type { ServerCapabilities } from "../../lib/admin-protocol";
@@ -249,7 +250,7 @@ export default function AgentsView({
 
       {building && agents.length === 0 && (
         <p data-testid="agents-empty" className="border border-line p-4 text-center text-xs text-ink-dim">
-          El connector no ha encontrado agentes de Hermes, OpenCode ni Antigravity en este servidor.
+          El connector no ha encontrado agentes de Hermes, OpenCode, Antigravity, Claude Code ni Codex en este servidor.
         </p>
       )}
       {agents.length > 0 && (

@@ -3,7 +3,7 @@
 // valida la petición, se traducen los estados del tablero y se decide qué cambio de estado es válido.
 
 /** Programas de agentes que el connector sabe leer. Solo `hermes` recibe tareas. */
-export const AGENT_RUNTIMES = ["hermes", "opencode", "antigravity"] as const;
+export const AGENT_RUNTIMES = ["hermes", "opencode", "antigravity", "claude", "codex"] as const;
 export type AgentRuntime = (typeof AGENT_RUNTIMES)[number];
 
 export function isAgentRuntime(value: unknown): value is AgentRuntime {

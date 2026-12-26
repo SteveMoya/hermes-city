@@ -204,6 +204,55 @@ describe("parseHermesSnapshot / parseConnectorMessage", () => {
     ]);
   });
 
+  it("runtime: Claude Code y Codex se aceptan como app o sesión; un runtime desconocido o un tipo de Hermes no", () => {
+    const app = { ...profile, key: "claude:app", kind: "app", name: "Claude Code", runtime: "claude", task: null };
+    const snap = parseHermesSnapshot(
+      {
+        available: true,
+        agents: [
+          app,
+          { ...app, key: "claude:session:s1", kind: "session" },
+          { ...app, key: "codex:app", name: "Codex", runtime: "codex" },
+          { ...app, key: "codex:session:s1", kind: "session", name: "Codex", runtime: "codex" },
+          { ...app, key: "y1", kind: "profile" }, // Claude no tiene perfiles de Hermes
+          { ...app, key: "y2", runtime: "codex", kind: "subagent" },
+          { ...app, key: "y3", runtime: "gemini" },
+          { ...app, key: "y4", runtime: "Claude" },
+        ],
+      },
+      NOW,
+    );
+    expect(snap?.agents.map((a) => [a.key, a.kind, a.runtime])).toEqual([
+      ["claude:app", "app", "claude"],
+      ["claude:session:s1", "session", "claude"],
+      ["codex:app", "app", "codex"],
+      ["codex:session:s1", "session", "codex"],
+    ]);
+    const plan = planHermesUpsert(building(), snap?.agents ?? []);
+    expect(plan.inserts.map((a) => [a.role, a.runtime])).toEqual([
+      ["Claude Code", "claude"],
+      ["Claude Code session", "claude"],
+      ["Codex", "codex"],
+      ["Codex session", "codex"],
+    ]);
+  });
+
+  it("D1 guarda los runtimes claude y codex y el mundo los devuelve", async () => {
+    const d1 = createTestD1();
+    const worlds = new D1WorldRepository(d1.db);
+    const before = (await worlds.getWorld("demo"))?.buildings.find((b) => b.id === "hermes-local");
+    if (!before) throw new Error("falta el edificio del seed");
+    const claude: HermesAgentReport = { ...profile, key: "claude:app", kind: "app", name: "Claude Code", runtime: "claude" };
+    const codex: HermesAgentReport = { ...profile, key: "codex:app", kind: "app", name: "Codex", runtime: "codex" };
+    await new D1ConnectorRepository(d1.db).applyHermesPlan(planHermesUpsert(before, [claude, codex]));
+    const after = (await worlds.getWorld("demo"))?.buildings.find((b) => b.id === "hermes-local");
+    const agents = after?.floors.flatMap((f) => f.agents) ?? [];
+    expect(agents.filter((a) => a.source === "hermes").map((a) => [a.name, a.role, a.runtime])).toEqual([
+      ["Claude Code", "Claude Code", "claude"],
+      ["Codex", "Codex", "codex"],
+    ]);
+  });
+
   it("D1 guarda el runtime y el mundo lo devuelve solo en los agentes descubiertos por el connector", async () => {
     const d1 = createTestD1();
     const worlds = new D1WorldRepository(d1.db);
